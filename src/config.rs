@@ -126,6 +126,12 @@ pub struct TerminalOptions {
 }
 
 impl Enforcement {
+    pub fn parse(s: &str) -> Option<Self> {
+        [Enforcement::Off, Enforcement::Warn, Enforcement::Strict]
+            .into_iter()
+            .find(|e| e.as_str() == s)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Enforcement::Off => "off",

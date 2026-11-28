@@ -1,0 +1,586 @@
+use super::*;
+use crate::config::{Apply, Enforcement};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+fn app(text: &str) -> (tempfile::TempDir, App) {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("config.toml");
+    std::fs::write(&p, text).unwrap();
+    let mut a = app_at(&p).unwrap();
+    a.from_session = false;
+    a.recorded = Some(Vec::new());
+    (t, a)
+}
+
+const CFG: &str = "# mine\n[[seat]]\nname = \"w\"\nconfig_dir = \"~/.cw\"\n\n[[group]]\nname = \"g\"\npaths = [\"~/code\"]\npreset = \"build\"\n";
+
+const TEAM: &str = "[[seat]]\nname = \"w\"\nconfig_dir = \"~/.cw\"\n[[seat]]\nname = \"p\"\nconfig_dir = \"~/.cp\"\n\
+    [[folder]]\npath = \"~/code/app\"\nowner = \"w\"\n\
+    [role.dev]\nseats = [\"w\"]\n\
+    [vault.TOKEN]\ngrant = [\"dev\"]\n";
+
+fn goto(a: &mut App, tab: Tab) {
+    while a.current() != tab {
+        a.key(KeyCode::Right);
+    }
+}
+
+fn typed(a: &mut App, text: &str) {
+    for c in text.chars() {
+        a.key(KeyCode::Char(c));
+    }
+    a.key(KeyCode::Enter);
+}
+
+fn term() -> Terminal<TestBackend> {
+    Terminal::new(TestBackend::new(140, 40)).unwrap()
+}
+
+fn draw(a: &mut App, t: &mut Terminal<TestBackend>) {
+    t.draw(|f| a.draw(f)).unwrap();
+}
+
+fn mouse(a: &mut App, kind: MouseEventKind, (column, row): (u16, u16)) {
+    a.handle(Input::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }));
+}
+
+fn at(a: &App, r: &Region) -> (u16, u16) {
+    let rect = a
+        .hits
+        .find(r)
+        .unwrap_or_else(|| panic!("{r:?} isn't on the screen"));
+    (rect.x + rect.width / 2, rect.y)
+}
+
+fn click(a: &mut App, r: &Region) {
+    let p = at(a, r);
+    mouse(a, MouseEventKind::Down(MouseButton::Left), p);
+    mouse(a, MouseEventKind::Up(MouseButton::Left), p);
+}
+
+/// Drag the row onto the drop target labelled `label`, with the mouse.
+fn drag(a: &mut App, t: &mut Terminal<TestBackend>, row: ItemId, label: &str) {
+    draw(a, t);
+    let from = at(a, &Region::Row(row));
+    mouse(a, MouseEventKind::Down(MouseButton::Left), from);
+    mouse(
+        a,
+        MouseEventKind::Drag(MouseButton::Left),
+        (from.0 + 3, from.1),
+    );
+    let d = a.dragging().expect("dragging").clone();
+    let i = d
+        .drops
+        .iter()
+        .position(|x| x.label == label)
+        .unwrap_or_else(|| {
+            panic!(
+                "no target '{label}': {:?}",
+                d.drops.iter().map(|x| &x.label).collect::<Vec<_>>()
+            )
+        });
+    draw(a, t);
+    let to = at(a, &Region::Drop(i));
+    mouse(a, MouseEventKind::Drag(MouseButton::Left), to);
+    draw(a, t);
+    mouse(a, MouseEventKind::Up(MouseButton::Left), to);
+    assert!(a.dragging().is_none(), "dropped");
+}
+
+#[test]
+fn the_vault_tab_adds_entries_sets_values_and_grants_them() {
+    let (t, mut a) = app(CFG);
+    goto(&mut a, Tab::Vault);
+    assert!(a.detail().contains("vault is empty"));
+    a.key(KeyCode::Char('n'));
+    typed(&mut a, "REGION placeholder");
+    assert!(a.cfg.vault.contains_key("REGION"), "{}", a.msg);
+    assert_eq!(a.cfg.vault["REGION"].kind, crate::vault::Kind::Placeholder);
+    a.key(KeyCode::Char('s'));
+    typed(&mut a, "eu");
+    a.key(KeyCode::Char('g'));
+    typed(&mut a, "w");
+    a.key(KeyCode::Char('o'));
+    typed(&mut a, "w");
+    assert!(
+        a.prompt().is_some_and(|p| !p.masked),
+        "a placeholder shows as typed"
+    );
+    typed(&mut a, "us");
+    let e = &a.cfg.vault["REGION"];
+    assert_eq!(e.value.as_deref(), Some("eu"));
+    assert_eq!(e.values["w"], "us");
+    assert_eq!(e.grant, ["w"]);
+    assert!(a.detail().contains("own: us"), "{}", a.detail());
+    // A secret is typed as dots, and its value never goes into the config.
+    a.key(KeyCode::Char('n'));
+    typed(&mut a, "TOKEN secret");
+    a.key(KeyCode::Char('s'));
+    assert!(a.prompt().is_some_and(|p| p.masked));
+    a.handle(Input::Paste("hunter2".into()));
+    assert_eq!(a.prompt().unwrap().text, "hunter2", "pasted");
+    a.key(KeyCode::Enter);
+    assert_eq!(
+        a.recorded.as_deref().unwrap(),
+        ["set the shared value of TOKEN"],
+        "acts now, never staged"
+    );
+    a.key(KeyCode::Char('w'));
+    let text = std::fs::read_to_string(t.path().join("config.toml")).unwrap();
+    assert!(
+        text.starts_with("# mine") && text.contains("[vault.REGION]") && !text.contains("hunter2"),
+        "{text}"
+    );
+}
+
+#[test]
+fn toggles_cycle_and_write_keeping_comments() {
+    let (t, mut a) = app(CFG);
+    a.key(KeyCode::Char(' ')); // seat w off
+    assert!(!a.cfg.seats[0].enabled);
+    a.key(KeyCode::Char('e')); // enforcement global → off
+    assert_eq!(a.cfg.seats[0].enforcement, Some(Enforcement::Off));
+    goto(&mut a, Tab::Agents);
+    a.key(KeyCode::Down);
+    a.key(KeyCode::Char(' ')); // codex off
+    assert!(!a.cfg.agents.codex);
+    goto(&mut a, Tab::Presets); // explore first
+    a.key(KeyCode::Char(' '));
+    assert!(!crate::preset::get(&a.cfg, "explore").unwrap().enabled);
+    assert_eq!(
+        crate::preset::get(&a.cfg, "explore").unwrap().profiles,
+        ["light"],
+        "a disabled built-in keeps its content"
+    );
+    goto(&mut a, Tab::Groups);
+    a.key(KeyCode::Char('p')); // build → review
+    a.key(KeyCode::Char('a')); // default → session
+    a.key(KeyCode::Char('s')); // all → user,local
+    let g = &a.cfg.groups[0];
+    assert_eq!(g.preset, "review");
+    assert_eq!(g.apply, Some(Apply::Session));
+    assert_eq!(
+        g.sources.as_deref(),
+        Some(&["user".to_string(), "local".to_string()][..])
+    );
+    goto(&mut a, Tab::General);
+    a.key(KeyCode::Char(' '));
+    a.key(KeyCode::Down);
+    a.key(KeyCode::Enter); // 24h → 7d
+    assert!(a.cfg.sentinel.enabled);
+    assert_eq!(a.cfg.sentinel.interval, "7d");
+    a.key(KeyCode::Char('q'));
+    assert!(!a.quit && a.question().is_some(), "asks first");
+    a.key(KeyCode::Char('w')); // not an answer: the question goes, w writes
+    a.key(KeyCode::Char('q'));
+    assert!(a.quit);
+    let text = std::fs::read_to_string(t.path().join("config.toml")).unwrap();
+    assert!(text.starts_with("# mine"), "{text}");
+    assert!(
+        text.contains("[preset.explore]") && !text.contains("\n[preset]\n"),
+        "{text}"
+    );
+    let back = Config::load_from(&t.path().join("config.toml")).unwrap();
+    assert_eq!(back.groups[0].preset, "review");
+    assert!(!back.seats[0].enabled);
+}
+
+#[test]
+fn the_editor_only_takes_valid_settings() {
+    let (t, mut a) = app(CFG);
+    goto(&mut a, Tab::Presets);
+    a.key(KeyCode::Down); // build
+    a.key(KeyCode::Char('e'));
+    for c in "effortlevel".chars() {
+        a.key(KeyCode::Char(c));
+    }
+    let o = a.editor_options();
+    assert_eq!(o[0].entry.name, "effortLevel");
+    a.key(KeyCode::Enter); // → low
+    a.key(KeyCode::Enter); // → medium
+    assert_eq!(a.editor().unwrap().draft.settings["effortLevel"], "medium");
+    // A typed value Claude Code wouldn't take is refused.
+    for _ in 0.."effortlevel".len() {
+        a.key(KeyCode::Backspace);
+    }
+    for c in "max_thinking".chars() {
+        a.key(KeyCode::Char(c));
+    }
+    a.key(KeyCode::Enter);
+    for c in "lots".chars() {
+        a.key(KeyCode::Char(c));
+    }
+    a.key(KeyCode::Enter);
+    assert!(
+        a.editor().unwrap().note.contains("not set"),
+        "{}",
+        a.editor().unwrap().note
+    );
+    a.key(KeyCode::Esc);
+    assert!(a.editor().is_none());
+    a.key(KeyCode::Char('w'));
+    let text = std::fs::read_to_string(t.path().join("config.toml")).unwrap();
+    assert!(
+        text.contains("[preset.build.settings]") && text.contains("effortLevel = \"medium\""),
+        "{text}"
+    );
+}
+
+fn running_window(a: &mut App) {
+    a.snap.desktops = vec![desktop::Instance {
+        pid: 42,
+        started: "now".into(),
+        app: desktop::DEFAULT_APP.into(),
+        data_dir: Some(paths::home().join("Library/Application Support/Claude-w")),
+        seat: Some("w".into()),
+        config_dir: Some(paths::home().join(".cw").display().to_string()),
+        browser: None,
+    }];
+    a.snap.generation += 1;
+}
+
+#[test]
+fn the_running_tab_starts_and_asks_before_it_quits() {
+    let (_t, mut a) = app(&format!(
+        "{CFG}\n[[seat]]\nname = \"x\"\nagent = \"codex\"\nconfig_dir = \"~/.cx\"\n"
+    ));
+    goto(&mut a, Tab::Running);
+    assert_eq!(a.rows().len(), 2, "{:?}", a.rows());
+    assert!(a.rows()[0].contains("desktop off"), "{:?}", a.rows());
+    assert!(a.rows()[1].contains("no desktop"), "{:?}", a.rows());
+    assert!(
+        a.detail().contains("d starts it on the seat"),
+        "{}",
+        a.detail()
+    );
+    a.key(KeyCode::Char('d'));
+    a.key(KeyCode::Char('t'));
+    a.key(KeyCode::Char('x')); // nothing runs: nothing to quit
+    assert!(a.msg.contains("isn't running"), "{}", a.msg);
+    a.key(KeyCode::Char('R')); // nothing runs: a restart is a start
+    // A running window: x and R ask first; another key cancels.
+    running_window(&mut a);
+    assert!(a.rows()[0].contains("desktop on"), "{:?}", a.rows());
+    a.key(KeyCode::Char('x'));
+    assert!(
+        a.msg.contains("pid 42") && a.msg.contains("x again"),
+        "{}",
+        a.msg
+    );
+    a.key(KeyCode::Down); // cancels, and moves
+    assert!(a.question().is_none());
+    a.key(KeyCode::Up);
+    a.key(KeyCode::Char('R'));
+    a.key(KeyCode::Char('R'));
+    a.key(KeyCode::Down);
+    a.key(KeyCode::Char('d')); // the Codex seat
+    assert!(a.msg.contains("Codex"), "{}", a.msg);
+    assert_eq!(
+        a.recorded.as_deref().unwrap(),
+        [
+            "start seat 'w' desktop".to_string(),
+            "open a terminal on seat 'w' in ~".to_string(),
+            "start seat 'w' desktop".into(),
+            "restart seat 'w' desktop".into(),
+        ]
+    );
+}
+
+#[test]
+fn the_mouse_clicks_tabs_rows_actions_and_buttons() {
+    let (_t, mut a) = app(TEAM);
+    let mut t = term();
+    draw(&mut a, &mut t);
+    // A tab.
+    click(&mut a, &Region::Tab(5));
+    assert_eq!(a.current(), Tab::Vault);
+    click(&mut a, &Region::Tab(0));
+    assert_eq!(a.current(), Tab::Seats);
+    // A row, then an action of the bar.
+    draw(&mut a, &mut t);
+    click(&mut a, &Region::Row(ItemId::Seat("p".into())));
+    assert_eq!(a.selected(), Some(ItemId::Seat("p".into())));
+    draw(&mut a, &mut t);
+    let disable = a
+        .frame_actions
+        .iter()
+        .position(|x| x.label == "disable")
+        .unwrap();
+    click(&mut a, &Region::Action(disable));
+    assert!(!a.cfg.seat("p").unwrap().enabled, "{}", a.msg);
+    // A double-click is the first action.
+    draw(&mut a, &mut t);
+    click(&mut a, &Region::Row(ItemId::Seat("p".into())));
+    click(&mut a, &Region::Row(ItemId::Seat("p".into())));
+    assert!(a.cfg.seat("p").unwrap().enabled, "enabled again: {}", a.msg);
+    // The wheel moves in the list.
+    let row = at(&a, &Region::Row(ItemId::Seat("w".into())));
+    mouse(&mut a, MouseEventKind::ScrollDown, row);
+    assert_eq!(a.selected(), Some(ItemId::Seat("p".into())));
+    mouse(&mut a, MouseEventKind::ScrollUp, row);
+    assert_eq!(a.selected(), Some(ItemId::Seat("w".into())));
+    // A right-click opens the menu; a click on an entry does it.
+    mouse(&mut a, MouseEventKind::Down(MouseButton::Right), row);
+    draw(&mut a, &mut t);
+    let screen = format!("{:?}", t.backend().buffer());
+    assert!(screen.contains("enforcement"), "the menu is drawn");
+    click(&mut a, &Region::Menu(1)); // enforcement → off
+    assert_eq!(a.cfg.seat("w").unwrap().enforcement, Some(Enforcement::Off));
+    // The bar's global keys: quit asks, and its question is answered with a click.
+    draw(&mut a, &mut t);
+    click(&mut a, &Region::Key('q'));
+    assert!(a.question().is_some());
+    draw(&mut a, &mut t);
+    click(&mut a, &Region::No);
+    assert!(!a.quit && a.question().is_none());
+    click(&mut a, &Region::Key('q'));
+    draw(&mut a, &mut t);
+    click(&mut a, &Region::Yes);
+    assert!(a.quit);
+}
+
+#[test]
+fn a_question_asked_by_a_key_is_answered_by_a_click() {
+    let (_t, mut a) = app(CFG);
+    goto(&mut a, Tab::Running);
+    running_window(&mut a);
+    a.key(KeyCode::Char('x'));
+    let mut t = term();
+    draw(&mut a, &mut t);
+    let screen = format!("{:?}", t.backend().buffer());
+    assert!(screen.contains("confirm"), "a popup");
+    click(&mut a, &Region::Yes);
+    assert_eq!(a.recorded.as_deref().unwrap(), ["quit seat 'w' desktop"]);
+}
+
+#[test]
+fn dragging_grants_links_and_fills_roles() {
+    let (_t, mut a) = app(TEAM);
+    let mut t = term();
+    // A vault entry onto a seat grants it; onto it again takes it back.
+    goto(&mut a, Tab::Vault);
+    drag(&mut a, &mut t, ItemId::Vault("TOKEN".into()), "+ p");
+    assert_eq!(a.cfg.vault["TOKEN"].grant, ["dev", "p"], "{}", a.msg);
+    drag(&mut a, &mut t, ItemId::Vault("TOKEN".into()), "− role dev");
+    assert_eq!(a.cfg.vault["TOKEN"].grant, ["p"]);
+    // A project onto a seat gives it the folder.
+    goto(&mut a, Tab::Projects);
+    let folder = paths::home().join("code/app");
+    drag(&mut a, &mut t, ItemId::Folder(folder.clone()), "p");
+    assert_eq!(a.cfg.folders_of("p"), vec![folder.clone()], "{}", a.msg);
+    assert!(a.cfg.folders_of("w").is_empty());
+    // A seat onto a role puts it in; its sandbox too.
+    goto(&mut a, Tab::Seats);
+    drag(&mut a, &mut t, ItemId::Seat("p".into()), "+ dev");
+    assert_eq!(a.cfg.roles["dev"].seats, ["w", "p"]);
+    drag(&mut a, &mut t, ItemId::Seat("p".into()), "sandbox read");
+    assert_eq!(
+        a.cfg.seat("p").unwrap().sandbox,
+        Some(crate::sandbox::Level::Read)
+    );
+    // Dropped on nothing: nothing changes.
+    draw(&mut a, &mut t);
+    let from = at(&a, &Region::Row(ItemId::Seat("w".into())));
+    mouse(&mut a, MouseEventKind::Down(MouseButton::Left), from);
+    mouse(
+        &mut a,
+        MouseEventKind::Drag(MouseButton::Left),
+        (from.0 + 5, from.1 + 1),
+    );
+    let before = a.file.clone().config().unwrap().roles;
+    mouse(&mut a, MouseEventKind::Up(MouseButton::Left), (60, 20));
+    assert!(a.dragging().is_none());
+    assert_eq!(a.cfg.roles, before);
+    assert_eq!(a.msg, "not moved");
+    assert!(a.dirty);
+}
+
+#[test]
+fn the_keyboard_drags_too() {
+    let (_t, mut a) = app(TEAM);
+    goto(&mut a, Tab::Vault);
+    a.key(KeyCode::Char('m'));
+    let labels: Vec<String> = a
+        .dragging()
+        .unwrap()
+        .drops
+        .iter()
+        .map(|d| d.label.clone())
+        .collect();
+    assert_eq!(labels, ["+ w", "+ p", "− role dev", "+ everyone"]);
+    a.key(KeyCode::Right);
+    a.key(KeyCode::Enter); // + p
+    assert_eq!(a.cfg.vault["TOKEN"].grant, ["dev", "p"]);
+    a.key(KeyCode::Char('m'));
+    a.key(KeyCode::Char('4')); // + everyone, by number
+    assert_eq!(a.cfg.vault["TOKEN"].grant, ["dev", "p", "*"]);
+    a.key(KeyCode::Char('m'));
+    a.key(KeyCode::Esc);
+    assert!(a.dragging().is_none());
+    assert_eq!(a.msg, "not moved");
+}
+
+fn task(id: &str, status: crate::board::Status) -> crate::board::Task {
+    crate::board::Task {
+        id: id.into(),
+        from: "you".into(),
+        to: "w".into(),
+        title: format!("do {id}"),
+        body: "the body".into(),
+        project: None,
+        then: vec!["dev".into()],
+        parent: None,
+        status,
+        owner: None,
+        result: None,
+        at: 1,
+        updated: 1,
+    }
+}
+
+#[test]
+fn tasks_and_requests_are_handed_over_and_decided_by_dragging() {
+    use crate::board::{Decision, Request, Status};
+    let (_t, mut a) = app(TEAM);
+    a.snap.tasks = vec![task("t-1", Status::Open), task("t-2", Status::Cancelled)];
+    a.snap.requests = vec![Request {
+        id: "r-1".into(),
+        seat: "p".into(),
+        kind: crate::team::Ask::Grant,
+        name: "TOKEN".into(),
+        why: Some("needs it".into()),
+        at: 1,
+        status: Decision::Pending,
+        reason: None,
+        decided: None,
+    }];
+    a.snap.generation += 1;
+    let mut t = term();
+    goto(&mut a, Tab::Tasks);
+    assert_eq!(a.rows().len(), 2);
+    assert!(
+        a.detail().contains("then") && a.detail().contains("the body"),
+        "{}",
+        a.detail()
+    );
+    draw(&mut a, &mut t);
+    let screen = format!("{:?}", t.backend().buffer());
+    assert!(screen.contains("Tasks 1"), "the tab counts what waits");
+    drag(&mut a, &mut t, ItemId::Task("t-1".into()), "role dev");
+    drag(&mut a, &mut t, ItemId::Task("t-2".into()), "reopen");
+    goto(&mut a, Tab::Requests);
+    drag(&mut a, &mut t, ItemId::Request("r-1".into()), "deny");
+    assert!(a.prompt().is_some(), "asks why");
+    typed(&mut a, "not now");
+    // Approving asks first, and waits for unsaved changes.
+    a.key(KeyCode::Char('a'));
+    assert!(a.question().is_some());
+    a.key(KeyCode::Char('a'));
+    assert_eq!(
+        a.recorded.as_deref().unwrap(),
+        [
+            "hand task t-1 to dev",
+            "reopen task t-2",
+            "deny request r-1",
+            "approve request r-1"
+        ]
+    );
+    goto(&mut a, Tab::Seats);
+    a.key(KeyCode::Char(' '));
+    goto(&mut a, Tab::Requests);
+    a.key(KeyCode::Char('a'));
+    assert!(
+        a.question().is_none() && a.msg.contains("write (w)"),
+        "{}",
+        a.msg
+    );
+}
+
+#[test]
+fn the_selection_follows_its_item_and_the_divider_resizes() {
+    let (_t, mut a) = app(CFG);
+    goto(&mut a, Tab::Vault);
+    a.key(KeyCode::Char('n'));
+    typed(&mut a, "BETA placeholder");
+    assert_eq!(a.selected(), Some(ItemId::Vault("BETA".into())));
+    a.key(KeyCode::Char('n'));
+    typed(&mut a, "ALPHA placeholder");
+    a.go(Cmd::Select(ItemId::Vault("BETA".into())));
+    a.key(KeyCode::Char('n'));
+    typed(&mut a, "AARDVARK placeholder");
+    a.go(Cmd::Select(ItemId::Vault("BETA".into())));
+    // An entry sorted before it moves it down the list; it stays picked.
+    assert_eq!(a.rows().len(), 3);
+    assert_eq!(a.selected(), Some(ItemId::Vault("BETA".into())));
+    let mut t = term();
+    draw(&mut a, &mut t);
+    let d = a.hits.find(&Region::Divider).unwrap();
+    mouse(
+        &mut a,
+        MouseEventKind::Down(MouseButton::Left),
+        (d.x, d.y + 2),
+    );
+    mouse(
+        &mut a,
+        MouseEventKind::Drag(MouseButton::Left),
+        (70, d.y + 2),
+    );
+    mouse(&mut a, MouseEventKind::Up(MouseButton::Left), (70, d.y + 2));
+    assert_eq!(a.split, 50);
+}
+
+#[test]
+fn every_tab_draws() {
+    let (_t, mut a) = app(TEAM);
+    let mut t = term();
+    for _ in TABS {
+        draw(&mut a, &mut t);
+        a.key(KeyCode::Right);
+    }
+    a.key(KeyCode::Char('?'));
+    draw(&mut a, &mut t);
+    assert!(
+        format!("{:?}", t.backend().buffer()).contains("mouse"),
+        "help drawn"
+    );
+    a.key(KeyCode::Esc);
+    goto(&mut a, Tab::Presets);
+    a.key(KeyCode::Char('e'));
+    draw(&mut a, &mut t);
+    assert!(format!("{:?}", t.backend().buffer()).contains("editing preset"));
+    // The editor's rows answer the mouse too.
+    click(&mut a, &Region::EditorRow(2));
+    assert_eq!(a.editor().unwrap().sel, 2);
+    // A tiny screen still draws.
+    let mut small = Terminal::new(TestBackend::new(30, 8)).unwrap();
+    a.key(KeyCode::Esc);
+    for _ in TABS {
+        small.draw(|f| a.draw(f)).unwrap();
+        a.key(KeyCode::Right);
+    }
+}
+
+#[test]
+#[ignore = "prints the screens: cargo test -- --ignored --nocapture show_screens"]
+fn show_screens() {
+    let (_t, mut a) = app(TEAM);
+    let mut t = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    for _ in TABS {
+        draw(&mut a, &mut t);
+        let b = t.backend().buffer().clone();
+        for y in 0..b.area.height {
+            let line: String = (0..b.area.width)
+                .map(|x| b[(x, y)].symbol().to_string())
+                .collect();
+            println!("{line}");
+        }
+        a.key(KeyCode::Right);
+    }
+}

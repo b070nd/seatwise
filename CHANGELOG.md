@@ -7,6 +7,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- The TUI takes the mouse: click tabs, rows, the actions in the bar and the buttons of a question; scroll with the
+  wheel; right-click a row for its menu; drag a row onto a target (a vault entry onto a seat or role grants or revokes
+  it, a project onto a seat gives it the folder, a seat onto a role or a sandbox level, a task onto a seat or role hands
+  it over, a request onto approve or deny); drag the list's edge to resize it. `m` drags with the keyboard, `.` opens
+  the menu, `?` lists every key, and the bar shows only what the selected row can do.
+- A Tasks tab: cancel, reopen and hand over tasks. Tabs show how many tasks and requests wait.
+- Pasting into a prompt.
+
+### Changed
+- Quitting the TUI with unsaved changes, approving a request, and quitting or restarting a running desktop app ask
+  first, in a popup.
+- The selection follows its item when the list changes order, and the board and the running processes refresh on
+  their own every 2 seconds.
+- Every change a person makes, from the CLI or the TUI, goes through one module (`intent`), so they validate and settle
+  the same way.
+
 ## [0.11.0] - 2026-11-28
 
 ### Added

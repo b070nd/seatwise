@@ -67,7 +67,9 @@ seatwise handles these. If you only need to switch accounts, a plain alias
   its projects) and per project (seat, preset, sessions, last used, what a session there runs with). It also has an
   editor for preset settings that only takes valid choices, and switches for agents, groups and the sentinel. Its
   Running tab shows what runs on each seat (desktop window, CLI sessions) and starts, quits and restarts the desktop
-  app on a seat, or opens a terminal on it.
+  app on a seat, or opens a terminal on it. It works with the mouse as well as the keys: click tabs, rows and the
+  actions in the bar, scroll with the wheel, right-click for a row's menu, and drag a row onto a target (a vault
+  entry onto a seat grants it, a seat onto a role puts it in, a task onto a seat or role hands it over).
 - **Teams of seats** ([Teams](#teams)): seats fill roles (an org chart, cross-functional teams, a chain of experts),
   and talk through built-in MCP tools: messages to seats, roles or topics, a task board with chains of steps, shared
   sources, a heartbeat of every session, and pause and resume mid-run. Rules decide who may do what; a seat that finds
@@ -579,7 +581,7 @@ Inside the desktop app, `/seatwise:terminal` or `/seatwise:hybrid` does the same
 | `seat sentinel rules` | The rules it checks |
 | `seat sentinel install [--dry-run]` / `seat sentinel uninstall` | Runs it every `sentinel.interval` in the background (launchd, a systemd user timer, or Task Scheduler) |
 | `seat sync restore <seat>` | Swaps the files listed in `track` back to their previous snapshot; run it again to undo |
-| `seat tui` | Full-screen settings: seats, agents, presets, folder groups and the sentinel. `w` writes, keeping comments. The Running tab starts (`d`), quits (`x`) and restarts (`R`) a seat's desktop app and opens a terminal on it (`t`) |
+| `seat tui` | Full-screen settings: seats, agents, presets, folder groups and the sentinel, and the team's tasks, requests and vault. `w` writes, keeping comments; quitting with unsaved changes asks first. The bar shows what the selected row can do, `.` (or a right-click) opens it as a menu, `m` (or dragging the row) moves it onto a target, `?` lists every key. The mouse clicks tabs, rows, actions and buttons, scrolls, and resizes the list by its edge. The Running tab starts (`d`), quits (`x`) and restarts (`R`) a seat's desktop app and opens a terminal on it (`t`); quitting and restarting a running app ask first |
 
 ```sh
 seat sentinel --here                  # just this project and its seat
@@ -965,7 +967,7 @@ What this gives you:
   live, offline or paused, and what each one says it is doing.
 - **Shared and designated sources.** Folders roles may read (`read`) or read and write (`write`), through the `source`
   tool, whatever the seats' folder guards say.
-- **Seats on and off mid-run.** `seat team pause <seat>` (or `p` in the TUI, or a manager's `manage` tool) stops
+- **Seats on and off mid-run.** `seat team pause <seat>` (or `p` in the TUI's Team tab, or a manager's `manage` tool) stops
   role, topic and `*` messages and tasks from reaching the seat, and it can't claim tasks. Its session is told to finish
   its step and stop. `seat team resume` brings it back. Config changes, such as roles, rules or grants, reach running
   sessions on their next tool call.
@@ -1024,7 +1026,7 @@ grant = ["dev"]
 - **`export = true`** also puts a placeholder or secret into the environment of the seat's `seat run` sessions, for
   tools such as `gh`. The agent can read it there.
 - **Manage it** in `seat tui` (Vault tab: `n` new, `s` the shared value, `o` a seat's own, `x` remove, `g` grant,
-  `e` export) or with `seat vault list|add|set|unset|grant|revoke`. `seat doctor` names granted entries a seat has no
+  `e` export, or drag an entry onto a seat or role to grant or revoke it) or with `seat vault list|add|set|unset|grant|revoke`. `seat doctor` names granted entries a seat has no
   value for.
 
 ### Limits of teams

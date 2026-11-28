@@ -42,7 +42,7 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
     /// Grant a vault entry to a seat, a role or "*" (kept once).
     Grant {
@@ -113,6 +113,8 @@ pub enum Intent {
         seat: Option<String>,
         value: Option<Val>,
     },
+    /// A preset's description, profiles and settings, as the preset editor drafted them.
+    Preset(Box<crate::draft::Draft>),
     /// Any other setting: a table path (empty for the top) and a key.
     Set {
         table: Vec<String>,
@@ -214,6 +216,7 @@ impl Intent {
                 Some(s) => format!("{entry} for seat '{s}': {}", shown(value.as_ref())),
                 None => format!("{entry} {key}: {}", shown(value.as_ref())),
             },
+            Intent::Preset(d) => format!("preset '{}' settings", d.name),
             Intent::Set { table, key, value } => {
                 let mut at = table.clone();
                 at.push(key.clone());
@@ -396,6 +399,7 @@ fn change(f: &mut ConfigFile, cfg: &Config, i: &Intent) -> Result<()> {
                 None => f.set(&["vault", n], key, value.as_ref().map(Val::toml)),
             }
         }
+        Intent::Preset(d) => d.save(cfg, f),
         Intent::Set { table, key, value } => {
             let path: Vec<&str> = table.iter().map(String::as_str).collect();
             f.set(&path, key, value.as_ref().map(Val::toml))
