@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-28
+
 ### Added
 - The TUI takes the mouse: click tabs, rows, the actions in the bar and the buttons of a question; scroll with the
   wheel; right-click a row for its menu; drag a row onto a target (a vault entry onto a seat or role grants or revokes
@@ -368,7 +370,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/b070nd/seatwise/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/b070nd/seatwise/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/b070nd/seatwise/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/b070nd/seatwise/compare/v0.9.1...v0.9.2
