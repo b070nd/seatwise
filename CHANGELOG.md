@@ -7,6 +7,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Teams of seats. Seats fill roles (`[role.<name>]`: seats, instructions, topics, readable and writable sources), and
+  rules (`[[rule]]` from, to, allow) decide who may message, hand tasks to or manage whom. Nothing is allowed without
+  a rule; no roles means no team.
+- `seat mcp`, the team tools for every seat in a role: `team`, `inbox`, `send`, `task`, `source`, `request` and
+  `manage`, as an MCP server on stdio (protocol 2026-07-28, and the earlier `initialize` handshake).
+  - Tasks can be chains of steps: each step gets the previous result.
+  - Messages go to a seat, a role, a `#topic` or everyone.
+  - Every session beats, so the team sees who is live.
+  - Config changes reach running sessions on their next call.
+  - The tools are wired into each seat with the agent's own `mcp add` command, kept current by `seat run`,
+    `seat desktop`, `seat team sync` and `seat doctor --fix`.
+- `seat team`: who is in the team and how they are doing, `sync`, `send`, `assign`, `tasks`, `done`, `fail`,
+  `cancel`, `reopen`, `inbox`, `pause`, `resume`, `requests`, `approve`, `deny`, and `work` (run a seat's CLI on its
+  waiting tasks, unattended).
+- Requests: a session asks for a missing role, vault entry or rule; you approve (the config changes) or deny it in
+  `seat tui` or with `seat team approve|deny`. Sessions can't decide requests.
+- The vault (`[vault.<name>]`): placeholders, secrets and connectors, granted to seats or roles, each seat with its own
+  value if you like.
+  - Secret values live in the macOS keychain (elsewhere a private file), never in the config or a seat's files.
+  - Connectors get the values when they start (`seat vault run`); `export = true` puts an entry into the sessions'
+    environment.
+  - Managed with `seat vault list|add|set|unset|grant|revoke`.
+- `seat tui` has Team, Requests and Vault tabs: pause and resume seats, approve and deny requests, add entries, set
+  shared and per-seat values (secrets typed as dots), grant and export.
+- `seat doctor` reports team wiring that is missing or outdated, and granted vault entries a seat has no value for.
+
 ## [0.9.2] - 2026-11-28
 
 ### Added

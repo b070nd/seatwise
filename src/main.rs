@@ -296,6 +296,166 @@ enum Cmd {
     Sentinel(SentinelArgs),
     /// Full-screen settings: seats, agents, presets, folder groups and the sentinel
     Tui,
+    /// Teams of seats: roles, messages, the task board, pauses and requests (see [role.*] and [[rule]])
+    Team {
+        #[command(subcommand)]
+        cmd: Option<TeamCmd>,
+        /// Print JSON (schema in docs/json.md)
+        #[arg(long)]
+        json: bool,
+    },
+    /// The vault: placeholders, secrets and connectors granted to seats and roles
+    #[command(subcommand)]
+    Vault(VaultCmd),
+    /// The team tools for a seat's sessions, an MCP server on stdio (wired by `seat team sync`)
+    #[command(hide = true)]
+    Mcp {
+        #[arg(long)]
+        seat: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum TeamCmd {
+    /// Wire the team tools and granted connectors into the seats' agents (all seats, or the ones named)
+    Sync { seats: Vec<String> },
+    /// Send a message to a seat, a role, a #topic or * (as you, or as the seat whose session runs this)
+    Send {
+        to: String,
+        #[arg(required = true)]
+        body: Vec<String>,
+        #[arg(long)]
+        subject: Option<String>,
+    },
+    /// Put a task on the board for a seat, a role or a #topic
+    Assign {
+        to: String,
+        title: String,
+        #[arg(long, default_value = "")]
+        body: String,
+        /// The folder to work in
+        #[arg(long)]
+        project: Option<String>,
+        /// The next step of a chain (repeatable, in order)
+        #[arg(long)]
+        then: Vec<String>,
+    },
+    /// The task board (open and claimed tasks; --all for every task)
+    Tasks {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark a task done
+    Done { id: String, result: Vec<String> },
+    /// Mark a task failed
+    Fail { id: String, result: Vec<String> },
+    /// Cancel a task
+    Cancel { id: String },
+    /// Put a task back on the board
+    Reopen { id: String },
+    /// Your messages (task results, request decisions), or a seat's unread ones (left unread)
+    Inbox { seat: Option<String> },
+    /// Pause a seat: nothing reaches it through roles or topics and it takes no tasks
+    Pause {
+        seat: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Resume a paused seat
+    Resume { seat: String },
+    /// The seats' requests (pending ones; --all for every one)
+    Requests {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Approve a request: the config changes and the seat is wired again
+    Approve { id: String },
+    /// Deny a request
+    Deny {
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Run the seat's CLI on its waiting tasks, one after another, without anyone typing (further arguments go to
+    /// the agent, e.g. -- --permission-mode acceptEdits)
+    Work {
+        seat: String,
+        /// One task, then stop
+        #[arg(long)]
+        once: bool,
+        /// Seconds between looks at the board when nothing waits
+        #[arg(long, default_value_t = 20)]
+        every: u64,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum VaultCmd {
+    /// The entries, who has them, and whether each seat has its own value
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add an entry: a placeholder, a secret or a connector (--command with its arguments after --, or --url;
+    /// env and headers go in the config)
+    Add {
+        name: String,
+        #[arg(long, default_value = "secret")]
+        kind: String,
+        /// Seats or roles that get it (repeatable; "*" for every team seat)
+        #[arg(long)]
+        grant: Vec<String>,
+        #[arg(long)]
+        note: Option<String>,
+        /// A connector's command (its arguments follow after --)
+        #[arg(long)]
+        command: Option<String>,
+        /// A connector's URL
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Set a value: the shared one, or a seat's own with --seat. A secret is read from the terminal without echo
+    /// (or from stdin), never from the command line
+    Set {
+        name: String,
+        #[arg(long)]
+        seat: Option<String>,
+        /// A placeholder's value (secrets are never taken from the command line)
+        #[arg(long)]
+        value: Option<String>,
+    },
+    /// Remove a value (the shared one, or a seat's own with --seat)
+    Unset {
+        name: String,
+        #[arg(long)]
+        seat: Option<String>,
+    },
+    /// Grant an entry to a seat or role
+    Grant { name: String, to: String },
+    /// Take an entry back from a seat or role
+    Revoke { name: String, from: String },
+    /// Start a connector with the seat's values (what the seats' agents run)
+    #[command(hide = true)]
+    Run {
+        name: String,
+        #[arg(long)]
+        seat: String,
+    },
+    /// A URL connector's headers with the seat's values (Claude Code's headersHelper)
+    #[command(hide = true)]
+    Headers {
+        name: String,
+        #[arg(long)]
+        seat: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -618,6 +778,28 @@ fn real_main() -> ExitCode {
         let key = std::env::var_os("ANTHROPIC_API_KEY").is_some();
         println!("KEY={}", if key { "set" } else { "none" });
         println!("ARGS={}", argv[1..].join(" "));
+        // `claude mcp add-json --scope user <name> <json>` / `mcp remove` keep the servers in the state file, as
+        // Claude Code does; `codex mcp add|remove` in config.toml.
+        if argv
+            .get(1..3)
+            .is_some_and(|a| a == ["mcp", "add-json"] || a == ["mcp", "remove"])
+        {
+            let file = PathBuf::from(var("CLAUDE_CONFIG_DIR")).join(".claude.json");
+            let mut state: serde_json::Value = std::fs::read(&file)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            if !state["mcpServers"].is_object() {
+                state["mcpServers"] = serde_json::json!({});
+            }
+            if argv[2] == "add-json" {
+                let def: serde_json::Value = serde_json::from_str(&argv[6]).unwrap_or_default();
+                state["mcpServers"][&argv[5]] = def;
+            } else if let Some(m) = state["mcpServers"].as_object_mut() {
+                m.remove(&argv[5]);
+            }
+            let _ = std::fs::write(file, state.to_string());
+        }
         // `claude plugin install <id>` records the plugin the way Claude Code does.
         if argv.get(1..3).is_some_and(|a| a == ["plugin", "uninstall"]) {
             let file =
@@ -2092,6 +2274,9 @@ fn run(cmd: Cmd) -> Result<i32> {
             Ok(0)
         }
         Cmd::Tui => seatwise::tui::run(&exe).map(|()| 0),
+        Cmd::Mcp { seat } => seatwise::mcp::serve(&seat),
+        Cmd::Team { cmd, json } => team_cmd(cmd, json, &exe),
+        Cmd::Vault(v) => vault_cmd(v, &exe),
         Cmd::Url { url, copy } => {
             if copy {
                 let cfg = Config::load().ok();
@@ -2102,5 +2287,526 @@ fn run(cmd: Cmd) -> Result<i32> {
             }
         }
         Cmd::Hook(_) => unreachable!("handled in main"),
+    }
+}
+
+fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i32> {
+    use seatwise::board;
+    use seatwise::team::{self, Caller, NewTask};
+    let cfg = Config::load()?;
+    let caller = || Caller::here(&cfg);
+    let joined = |v: &[String]| v.join(" ");
+    match cmd {
+        None => {
+            let roster = team::roster(&cfg);
+            if json {
+                outln!(
+                    "{}",
+                    serde_json::json!({ "schema": 1, "members": roster,
+                        "pending_requests": board::requests().iter()
+                            .filter(|r| r.status == board::Decision::Pending).count() })
+                );
+                return Ok(0);
+            }
+            if !team::on(&cfg) {
+                outln!(
+                    "No team: add [role.<name>] sections with seats to the config (see the README, Teams)."
+                );
+                return Ok(0);
+            }
+            for m in roster {
+                outln!(
+                    "{:<12} {:<20} {:<8} {}{}",
+                    m.seat,
+                    m.roles.join(","),
+                    m.state,
+                    m.status.clone().unwrap_or_default(),
+                    if m.unread + m.open_tasks > 0 {
+                        format!("  ({} unread, {} task(s))", m.unread, m.open_tasks)
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+            let pending = board::requests()
+                .iter()
+                .filter(|r| r.status == board::Decision::Pending)
+                .count();
+            if pending > 0 {
+                outln!("{pending} request(s) wait for you: seat team requests");
+            }
+            Ok(0)
+        }
+        Some(TeamCmd::Sync { seats }) => {
+            let mut failed = false;
+            for seat in pick_seats(&cfg, &seats)? {
+                match seatwise::wiring::ensure(&cfg, seat, exe) {
+                    Ok(notes) if notes.is_empty() => outln!("seat '{}': up to date", seat.name),
+                    Ok(notes) => notes.iter().for_each(|n| outln!("{n}")),
+                    Err(e) => {
+                        failed = true;
+                        errln!("seat '{}': {e:#}", seat.name);
+                    }
+                }
+            }
+            Ok(i32::from(failed))
+        }
+        Some(TeamCmd::Send { to, body, subject }) => {
+            let reach = team::send(&cfg, &caller()?, &to, subject, &joined(&body))?;
+            outln!("sent to {}", reach.join(", "));
+            Ok(0)
+        }
+        Some(TeamCmd::Assign {
+            to,
+            title,
+            body,
+            project,
+            then,
+        }) => {
+            let project = project.map(|p| {
+                let p = paths::expand(&p);
+                std::env::current_dir()
+                    .map(|d| d.join(&p))
+                    .unwrap_or(p)
+                    .display()
+                    .to_string()
+            });
+            let t = team::task_new(
+                &cfg,
+                &caller()?,
+                NewTask {
+                    to,
+                    title,
+                    body,
+                    project,
+                    then,
+                },
+            )?;
+            outln!("task {} is on the board for {}", t.id, t.to);
+            Ok(0)
+        }
+        Some(TeamCmd::Tasks { all, json }) => {
+            let tasks: Vec<_> = board::tasks()
+                .into_iter()
+                .filter(|t| all || !t.status.finished())
+                .collect();
+            if json {
+                outln!("{}", serde_json::json!({ "schema": 1, "tasks": tasks }));
+                return Ok(0);
+            }
+            if tasks.is_empty() {
+                outln!("no tasks");
+            }
+            for t in tasks {
+                outln!(
+                    "{:<16} {:<9} {:<10} {}{}",
+                    t.id,
+                    t.status.as_str(),
+                    t.owner.clone().unwrap_or_else(|| t.to.clone()),
+                    t.title,
+                    t.result
+                        .as_ref()
+                        .map(|r| format!("  → {}", r.lines().next().unwrap_or_default()))
+                        .unwrap_or_default()
+                );
+            }
+            Ok(0)
+        }
+        Some(TeamCmd::Done { id, result }) | Some(TeamCmd::Fail { id, result })
+            if result.is_empty() =>
+        {
+            bail!(
+                seatwise::error::UserError::new(format!("say what came of task {id}"))
+                    .resolution(format!("seat team done {id} <result>"))
+            )
+        }
+        Some(TeamCmd::Done { id, result }) => {
+            outln!(
+                "{}",
+                team::task_finish(&cfg, &caller()?, &id, &joined(&result), true)?
+            );
+            Ok(0)
+        }
+        Some(TeamCmd::Fail { id, result }) => {
+            outln!(
+                "{}",
+                team::task_finish(&cfg, &caller()?, &id, &joined(&result), false)?
+            );
+            Ok(0)
+        }
+        Some(TeamCmd::Cancel { id }) => {
+            outln!("{}", team::task_set_open(&cfg, &caller()?, &id, false)?);
+            Ok(0)
+        }
+        Some(TeamCmd::Reopen { id }) => {
+            outln!("{}", team::task_set_open(&cfg, &caller()?, &id, true)?);
+            Ok(0)
+        }
+        Some(TeamCmd::Inbox { seat }) => {
+            let (who, msgs) = match seat {
+                Some(s) => {
+                    let s = cfg.seat_named(&s)?.name.clone();
+                    let m = board::unread(&s);
+                    (s, m)
+                }
+                None => match caller()? {
+                    Caller::Seat(s) => {
+                        let m = board::take(&s)?;
+                        (s, m)
+                    }
+                    Caller::Owner => ("you".to_string(), board::take("you")?),
+                },
+            };
+            if msgs.is_empty() {
+                outln!("no unread messages for {who}");
+            }
+            for m in msgs {
+                outln!(
+                    "{} {} from {}: {}",
+                    m.id,
+                    board::ago(m.at),
+                    m.from,
+                    m.body.trim()
+                );
+            }
+            Ok(0)
+        }
+        Some(TeamCmd::Pause { seat, reason }) => {
+            outln!(
+                "{}",
+                team::set_paused(&cfg, &caller()?, &seat, true, reason)?
+            );
+            Ok(0)
+        }
+        Some(TeamCmd::Resume { seat }) => {
+            outln!(
+                "{}",
+                team::set_paused(&cfg, &caller()?, &seat, false, None)?
+            );
+            Ok(0)
+        }
+        Some(TeamCmd::Requests { all, json }) => {
+            let reqs: Vec<_> = board::requests()
+                .into_iter()
+                .filter(|r| all || r.status == board::Decision::Pending)
+                .collect();
+            if json {
+                outln!("{}", serde_json::json!({ "schema": 1, "requests": reqs }));
+                return Ok(0);
+            }
+            if reqs.is_empty() {
+                outln!("no requests wait");
+            }
+            for r in reqs {
+                outln!(
+                    "{:<16} {:<9} {:<10} {} {}{}",
+                    r.id,
+                    r.status.as_str(),
+                    r.seat,
+                    r.kind.as_str(),
+                    r.name,
+                    r.why.map(|w| format!(": {w}")).unwrap_or_default()
+                );
+            }
+            Ok(0)
+        }
+        Some(TeamCmd::Approve { id }) => {
+            outln!("{}", team::decide(&id, true, None, exe)?);
+            Ok(0)
+        }
+        Some(TeamCmd::Deny { id, reason }) => {
+            outln!("{}", team::decide(&id, false, reason, exe)?);
+            Ok(0)
+        }
+        Some(TeamCmd::Work {
+            seat,
+            once,
+            every,
+            args,
+        }) => team::work(
+            &seat,
+            &team::WorkOptions {
+                once,
+                every,
+                agent_args: args,
+            },
+            exe,
+        ),
+    }
+}
+
+/// A secret from the terminal without echo, or a line from stdin.
+fn read_secret(prompt: &str) -> Result<String> {
+    if !std::io::stdin().is_terminal() {
+        let mut s = String::new();
+        std::io::stdin().read_line(&mut s)?;
+        return Ok(s.trim_end_matches(['\r', '\n']).to_string());
+    }
+    use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+    use ratatui::crossterm::terminal;
+    err!("{prompt}");
+    terminal::enable_raw_mode()?;
+    let mut s = String::new();
+    let result = loop {
+        match event::read() {
+            Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => match k.code {
+                KeyCode::Enter => break Ok(()),
+                KeyCode::Esc => break Err(anyhow::anyhow!("not set")),
+                KeyCode::Char('c')
+                    if k.modifiers
+                        .contains(ratatui::crossterm::event::KeyModifiers::CONTROL) =>
+                {
+                    break Err(anyhow::anyhow!("not set"));
+                }
+                KeyCode::Backspace => {
+                    s.pop();
+                }
+                KeyCode::Char(c) => s.push(c),
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(e) => break Err(e.into()),
+        }
+    };
+    let _ = terminal::disable_raw_mode();
+    errln!();
+    result.map(|()| s)
+}
+
+fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
+    use seatwise::team::strings;
+    use seatwise::vault::{self, Kind};
+    let cfg = Config::load()?;
+    let entry = |name: &str| {
+        cfg.vault.get(name).ok_or_else(|| {
+            let names: Vec<&str> = cfg.vault.keys().map(String::as_str).collect();
+            anyhow::Error::from(seatwise::error::UserError::not_found(
+                seatwise::suggest::unknown("vault entry", name, &names),
+            ))
+        })
+    };
+    let from_session = seatwise::privacy::agent() || std::env::var_os("SEATWISE_SEAT").is_some();
+    let owner_only = || -> Result<()> {
+        if from_session {
+            bail!(
+                seatwise::error::UserError::new(
+                    "the vault is managed by a person, not from a session"
+                )
+                .resolution("Run it in your own terminal, or use seat tui")
+            );
+        }
+        Ok(())
+    };
+    let rewire = |cfg: &Config| {
+        for seat in &cfg.seats {
+            if let Ok(notes) = seatwise::wiring::ensure(cfg, seat, exe) {
+                notes.iter().for_each(|n| outln!("{n}"));
+            }
+        }
+    };
+    match cmd {
+        VaultCmd::List { json } => {
+            if json {
+                let entries: Vec<_> = cfg
+                    .vault
+                    .iter()
+                    .map(|(n, e)| {
+                        let seats: Vec<_> = cfg
+                            .seats
+                            .iter()
+                            .filter(|s| vault::granted(&cfg, e, &s.name))
+                            .map(|s| {
+                                serde_json::json!({ "seat": s.name,
+                                "value": vault::has(e, n, Some(&s.name)).as_str() })
+                            })
+                            .collect();
+                        serde_json::json!({ "name": n, "kind": e.kind.as_str(), "grant": e.grant,
+                            "export": e.export, "seats": seats })
+                    })
+                    .collect();
+                outln!("{}", serde_json::json!({ "schema": 1, "entries": entries }));
+                return Ok(0);
+            }
+            if cfg.vault.is_empty() {
+                outln!(
+                    "The vault is empty: seat vault add <NAME> --kind secret|placeholder|connector"
+                );
+            }
+            for (n, e) in &cfg.vault {
+                let seats: Vec<String> = cfg
+                    .seats
+                    .iter()
+                    .filter(|s| vault::granted(&cfg, e, &s.name))
+                    .map(|s| {
+                        let has = vault::has(e, n, Some(&s.name));
+                        if has == vault::Has::NotNeeded {
+                            s.name.clone()
+                        } else {
+                            format!("{} ({})", s.name, has.as_str())
+                        }
+                    })
+                    .collect();
+                outln!(
+                    "{:<20} {:<12} {}",
+                    n,
+                    e.kind.as_str(),
+                    if seats.is_empty() {
+                        "granted to nobody".to_string()
+                    } else {
+                        seats.join(", ")
+                    }
+                );
+            }
+            Ok(0)
+        }
+        VaultCmd::Add {
+            name,
+            kind,
+            grant,
+            note,
+            command,
+            url,
+            args,
+        } => {
+            owner_only()?;
+            let kind = Kind::parse(&kind).ok_or_else(|| {
+                seatwise::error::UserError::new("kind is placeholder, secret or connector")
+            })?;
+            if cfg.vault.contains_key(&name) {
+                bail!(seatwise::error::UserError::new(format!(
+                    "'{name}' is in the vault already"
+                )));
+            }
+            let mut file = ConfigFile::open()?;
+            file.set(&["vault", &name], "kind", Some(kind.as_str().into()))?;
+            if !grant.is_empty() {
+                file.set(&["vault", &name], "grant", Some(strings(&grant)))?;
+            }
+            if let Some(n) = note {
+                file.set(&["vault", &name], "note", Some(n.into()))?;
+            }
+            if let Some(c) = command {
+                file.set(&["vault", &name], "command", Some(c.into()))?;
+            }
+            if let Some(u) = url {
+                file.set(&["vault", &name], "url", Some(u.into()))?;
+            }
+            if !args.is_empty() {
+                file.set(&["vault", &name], "args", Some(strings(&args)))?;
+            }
+            file.save()?;
+            outln!("added {} '{name}'", kind.as_str());
+            rewire(&file.config()?);
+            Ok(0)
+        }
+        VaultCmd::Set { name, seat, value } => {
+            owner_only()?;
+            let e = entry(&name)?;
+            let seat = seat
+                .map(|s| cfg.seat_named(&s).map(|x| x.name.clone()))
+                .transpose()?;
+            match e.kind {
+                Kind::Connector => bail!(seatwise::error::UserError::new(format!(
+                    "'{name}' is a connector: it takes its values from placeholders and secrets"
+                ))),
+                Kind::Placeholder => {
+                    let v = match value {
+                        Some(v) => v,
+                        None => read_secret(&format!("value of {name}: "))?,
+                    };
+                    let mut file = ConfigFile::open()?;
+                    match &seat {
+                        Some(s) => file.set(&["vault", &name, "values"], s, Some(v.into()))?,
+                        None => file.set(&["vault", &name], "value", Some(v.into()))?,
+                    }
+                    file.save()?;
+                }
+                Kind::Secret => {
+                    if value.is_some() {
+                        bail!(
+                            seatwise::error::UserError::new(
+                                "a secret is never taken from the command line (it would stay in your history)"
+                            )
+                            .resolution(format!("seat vault set {name} (it asks), or pipe it in"))
+                        );
+                    }
+                    let v = read_secret(&format!(
+                        "{}value of {name} (not shown): ",
+                        seat.as_ref()
+                            .map(|s| format!("seat '{s}' "))
+                            .unwrap_or_default()
+                    ))?;
+                    if v.is_empty() {
+                        bail!(seatwise::error::UserError::new("nothing typed; not set"));
+                    }
+                    vault::store(&name, seat.as_deref(), &v)?;
+                }
+            }
+            outln!(
+                "{name}: {} value set",
+                seat.map(|s| format!("seat '{s}'"))
+                    .unwrap_or_else(|| "shared".into())
+            );
+            Ok(0)
+        }
+        VaultCmd::Unset { name, seat } => {
+            owner_only()?;
+            let e = entry(&name)?;
+            let seat = seat
+                .map(|s| cfg.seat_named(&s).map(|x| x.name.clone()))
+                .transpose()?;
+            let gone = match e.kind {
+                Kind::Secret => vault::forget(&name, seat.as_deref())?,
+                Kind::Placeholder => {
+                    let mut file = ConfigFile::open()?;
+                    match &seat {
+                        Some(s) => file.set(&["vault", &name, "values"], s, None)?,
+                        None => file.set(&["vault", &name], "value", None)?,
+                    }
+                    file.save()?;
+                    true
+                }
+                Kind::Connector => false,
+            };
+            outln!(
+                "{name}: {}",
+                if gone {
+                    "value removed"
+                } else {
+                    "had no such value"
+                }
+            );
+            Ok(0)
+        }
+        VaultCmd::Grant { name, to } => {
+            owner_only()?;
+            let mut grant = entry(&name)?.grant.clone();
+            if !grant.contains(&to) {
+                grant.push(to.clone());
+            }
+            let mut file = ConfigFile::open()?;
+            file.set(&["vault", &name], "grant", Some(strings(&grant)))?;
+            file.save()?;
+            outln!("{name} granted to {to}");
+            rewire(&file.config()?);
+            Ok(0)
+        }
+        VaultCmd::Revoke { name, from } => {
+            owner_only()?;
+            let mut grant = entry(&name)?.grant.clone();
+            grant.retain(|g| *g != from);
+            let mut file = ConfigFile::open()?;
+            file.set(&["vault", &name], "grant", Some(strings(&grant)))?;
+            file.save()?;
+            outln!("{name} taken back from {from}");
+            rewire(&file.config()?);
+            Ok(0)
+        }
+        VaultCmd::Run { name, seat } => vault::run(&cfg, &name, &seat),
+        VaultCmd::Headers { name, seat } => {
+            seatwise::output::passthrough();
+            outln!("{}", vault::headers(&cfg, &name, &seat)?);
+            Ok(0)
+        }
     }
 }

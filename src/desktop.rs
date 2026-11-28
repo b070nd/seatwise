@@ -477,6 +477,10 @@ pub fn open(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
             crate::compact::label(t)
         ));
     }
+    match crate::wiring::ensure(cfg, seat, exe) {
+        Ok(n) => notes.extend(n),
+        Err(e) => notes.push(format!("team wiring not updated: {e:#}")),
+    }
     let opener = std::env::var_os("SEATWISE_OPEN").map(PathBuf::from);
     if opener.is_none() && !cfg!(target_os = "macos") {
         bail!("`seat desktop` supports macOS only for now");

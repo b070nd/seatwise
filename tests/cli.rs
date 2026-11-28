@@ -2561,3 +2561,451 @@ fn sessions_keep_the_computer_awake_unless_turned_off() {
     run();
     assert!(!log.exists(), "turned off");
 }
+
+/// Seat a leads, seat b develops; a may do anything with everyone, b may message the lead role.
+const TEAM: &str = r##"
+[role.lead]
+seats = ["a"]
+instructions = "Plan the work in ${REGION}."
+write = ["docs"]
+[role.dev]
+seats = ["b"]
+topics = ["builds"]
+read = ["docs"]
+[source.docs]
+path = "~/docs"
+note = "the specs"
+[[rule]]
+from = "lead"
+to = "*"
+allow = ["message", "task", "manage"]
+[[rule]]
+from = "dev"
+to = "lead"
+allow = ["message"]
+[vault.REGION]
+kind = "placeholder"
+value = "eu"
+values = { b = "us" }
+grant = ["*"]
+"##;
+
+fn team_env() -> Env {
+    let e = setup_with("");
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    fs::write(&e.config, format!("{cfg}\n{TEAM}")).unwrap();
+    fs::create_dir_all(e.home.join("docs")).unwrap();
+    fs::write(e.home.join("docs/spec.md"), "the spec").unwrap();
+    e
+}
+
+impl Env {
+    /// Talk to `seat mcp --seat <seat>` as the seat's session does: one JSON-RPC message per line.
+    fn mcp(
+        &self,
+        seat: &str,
+        env_seat: &str,
+        msgs: &[serde_json::Value],
+    ) -> (Vec<serde_json::Value>, String) {
+        use std::io::Write;
+        let mut child = self
+            .seat("", &["mcp", "--seat", seat])
+            .env("SEATWISE_SEAT", env_seat)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            for m in msgs {
+                writeln!(stdin, "{m}").unwrap();
+            }
+        }
+        let out = child.wait_with_output().unwrap();
+        let replies = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (replies, String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+
+    /// One tool call; the text the agent reads, and whether it is an error.
+    fn tool(&self, seat: &str, name: &str, args: serde_json::Value) -> (String, bool) {
+        let (r, err) = self.mcp(
+            seat,
+            seat,
+            &[
+                serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": args}}),
+            ],
+        );
+        assert_eq!(r.len(), 1, "{err}");
+        let res = &r[0]["result"];
+        (
+            res["content"][0]["text"].as_str().unwrap().to_string(),
+            res["isError"].as_bool().unwrap(),
+        )
+    }
+}
+
+fn task_id(text: &str) -> String {
+    text.split_whitespace()
+        .find(|w| w.starts_with("t-"))
+        .unwrap()
+        .trim_end_matches(['.', ','])
+        .to_string()
+}
+
+#[test]
+fn the_team_server_speaks_both_protocol_eras_and_serves_only_its_seat() {
+    let e = team_env();
+    let (r, _) = e.mcp(
+        "a",
+        "a",
+        &[
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "server/discover",
+                "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {}}}}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list",
+                "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}}}),
+        ],
+    );
+    assert_eq!(r.len(), 4, "the notification gets no answer: {r:?}");
+    assert_eq!(r[0]["result"]["protocolVersion"], "2025-06-18");
+    let instructions = r[0]["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("seat 'a'") && instructions.contains("Plan the work in eu."),
+        "{instructions}"
+    );
+    let names: Vec<&str> = r[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "team", "inbox", "send", "task", "source", "request", "manage"
+        ]
+    );
+    assert!(
+        r[1]["result"].get("resultType").is_none(),
+        "legacy results stay as they were"
+    );
+    assert_eq!(r[2]["result"]["resultType"], "complete");
+    assert_eq!(r[2]["result"]["supportedVersions"][0], "2026-07-28");
+    assert_eq!(
+        r[2]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "seatwise"
+    );
+    assert_eq!(r[3]["error"]["code"], -32022);
+    assert_eq!(r[3]["error"]["data"]["requested"], "1900-01-01");
+
+    // A session of seat b can't start the tools as seat a.
+    let (r, err) = e.mcp(
+        "a",
+        "b",
+        &[serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})],
+    );
+    assert!(r.is_empty() && err.contains("runs on seat 'b'"), "{err}");
+}
+
+#[test]
+fn seats_hand_tasks_along_a_chain_ask_for_rules_and_pause() {
+    let e = team_env();
+    // Wiring goes through the agent's own command, into each member seat.
+    let out = e.seat("", &["team", "sync"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    for (dir, seat) in [(".seat-a", "a"), (".seat-b", "b")] {
+        let state = fs::read_to_string(e.home.join(dir).join(".claude.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&state).unwrap();
+        assert_eq!(
+            v["mcpServers"]["seatwise"]["args"],
+            serde_json::json!(["mcp", "--seat", seat])
+        );
+        assert!(v["oauthAccount"].is_object(), "the rest of the file stays");
+    }
+    let again = e.seat("", &["team", "sync"]).output().unwrap();
+    assert!(text(&again).contains("up to date"), "{}", text(&again));
+
+    // The lead hands a two-step chain to dev: build, then back to the lead to review.
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "build it", "body": "make", "then": ["lead"]}),
+    );
+    assert!(!err, "{said}");
+    let first = task_id(&said);
+    let (inbox, _) = e.tool("b", "inbox", serde_json::json!({}));
+    assert!(
+        inbox.contains(&first) && inbox.contains("build it"),
+        "{inbox}"
+    );
+    let (claimed, _) = e.tool("b", "task", serde_json::json!({"action": "next"}));
+    assert!(
+        claimed.contains("Claimed") && claimed.contains(&first),
+        "{claimed}"
+    );
+    let (done, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "done", "id": first, "result": "built in out/"}),
+    );
+    assert!(!err && done.contains("next step"), "{done}");
+    let (lead, _) = e.tool("a", "inbox", serde_json::json!({}));
+    assert!(
+        lead.contains("built in out/"),
+        "the lead hears the result: {lead}"
+    );
+    let (next, _) = e.tool("a", "task", serde_json::json!({"action": "next"}));
+    assert!(
+        next.contains("built in out/") && next.contains("previous step"),
+        "{next}"
+    );
+
+    // Dev may message the lead, not everyone: it asks, you approve, then it may.
+    let (ok, err) = e.tool(
+        "b",
+        "send",
+        serde_json::json!({"to": "a", "body": "hi lead"}),
+    );
+    assert!(!err, "{ok}");
+    let (no, err) = e.tool(
+        "b",
+        "send",
+        serde_json::json!({"to": "*", "body": "hi all"}),
+    );
+    assert!(
+        err && no.contains("no [[rule]]") && no.contains("message:*"),
+        "{no}"
+    );
+    let (req, err) = e.tool(
+        "b",
+        "request",
+        serde_json::json!({"kind": "rule", "name": "message:*", "why": "standups"}),
+    );
+    assert!(!err, "{req}");
+    let id = req
+        .split_whitespace()
+        .find(|w| w.starts_with("r-"))
+        .unwrap()
+        .to_string();
+    let list = e.seat("", &["team", "requests"]).output().unwrap();
+    assert!(
+        text(&list).contains(&id) && text(&list).contains("standups"),
+        "{}",
+        text(&list)
+    );
+    let refused = e
+        .seat("", &["team", "approve", &id])
+        .env("SEATWISE_SEAT", "b")
+        .output()
+        .unwrap();
+    assert!(
+        !refused.status.success(),
+        "a session can't approve: {}",
+        text(&refused)
+    );
+    let approved = e.seat("", &["team", "approve", &id]).output().unwrap();
+    assert!(approved.status.success(), "{}", text(&approved));
+    assert!(
+        fs::read_to_string(&e.config)
+            .unwrap()
+            .contains("from = \"b\"")
+    );
+    let (ok, err) = e.tool(
+        "b",
+        "send",
+        serde_json::json!({"to": "*", "body": "standup"}),
+    );
+    assert!(!err, "{ok}");
+    let (inbox, _) = e.tool("b", "inbox", serde_json::json!({}));
+    assert!(inbox.contains("approved"), "b hears back: {inbox}");
+
+    // Sources: dev reads, the lead writes, nobody leaves the folder.
+    let (spec, err) = e.tool(
+        "b",
+        "source",
+        serde_json::json!({"action": "read", "source": "docs", "path": "spec.md"}),
+    );
+    assert!(!err && spec.starts_with("the spec"), "{spec}");
+    let (no, err) = e.tool(
+        "b",
+        "source",
+        serde_json::json!({"action": "write", "source": "docs", "path": "x.md", "content": "x"}),
+    );
+    assert!(err, "{no}");
+    let (no, err) = e.tool(
+        "a",
+        "source",
+        serde_json::json!({"action": "read", "source": "docs", "path": "../config.toml"}),
+    );
+    assert!(err && no.contains(".."), "{no}");
+    let (ok, err) = e.tool("a", "source", serde_json::json!({"action": "write", "source": "docs", "path": "plan/next.md", "content": "next"}));
+    assert!(!err, "{ok}");
+    assert_eq!(
+        fs::read_to_string(e.home.join("docs/plan/next.md")).unwrap(),
+        "next"
+    );
+
+    // Paused mid-run: role tasks don't reach it and it takes none, until resumed.
+    let p = e
+        .seat("", &["team", "pause", "b", "--reason", "budget"])
+        .output()
+        .unwrap();
+    assert!(p.status.success(), "{}", text(&p));
+    let (said, _) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "later"}),
+    );
+    let later = task_id(&said);
+    let (no, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "claim", "id": later}),
+    );
+    assert!(err && no.contains("paused"), "{no}");
+    let (team, _) = e.tool("a", "team", serde_json::json!({"status": "planning"}));
+    assert!(
+        team.contains("paused by you") && team.contains("planning"),
+        "{team}"
+    );
+    let r = e.seat("", &["team", "resume", "b"]).output().unwrap();
+    assert!(r.status.success());
+
+    // The worker claims the task and runs the seat's CLI on it; a session that doesn't finish it fails it.
+    let w = e
+        .seat("", &["team", "work", "b", "--once"])
+        .output()
+        .unwrap();
+    assert!(
+        w.status.success() && text(&w).contains(&later),
+        "{}",
+        text(&w)
+    );
+    let tasks = e
+        .seat("", &["team", "tasks", "--all", "--json"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text(&tasks)).unwrap();
+    let t = v["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == later.as_str())
+        .unwrap();
+    assert_eq!(t["status"], "failed", "{t}");
+    assert!(
+        t["result"].as_str().unwrap().contains("without finishing"),
+        "{t}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn vault_values_reach_connectors_and_never_the_config_or_the_seats_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = team_env();
+    let server = e.home.join("fake-server");
+    fs::write(&server, "#!/bin/sh\necho \"T=$T ARGS=$*\"\n").unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    fs::write(
+        &e.config,
+        format!(
+            "{cfg}\n[vault.TOKEN]\ngrant = [\"dev\"]\n[vault.tools]\nkind = \"connector\"\ncommand = \"{}\"\nargs = [\"${{REGION}}\"]\nenv = {{ T = \"${{TOKEN}}\" }}\ngrant = [\"dev\"]\n",
+            server.display()
+        ),
+    )
+    .unwrap();
+    let set = |seat: Option<&str>, value: &str| {
+        use std::io::Write;
+        let mut args = vec!["vault", "set", "TOKEN"];
+        if let Some(s) = seat {
+            args.extend(["--seat", s]);
+        }
+        let mut child = e
+            .seat("", &args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{value}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    let doctor = e.seat("", &["doctor"]).output().unwrap();
+    assert!(
+        text(&doctor).contains("'TOKEN' has no value"),
+        "{}",
+        text(&doctor)
+    );
+    set(None, "shared-secret");
+    set(Some("b"), "own-secret");
+    let list = e.seat("", &["vault", "list"]).output().unwrap();
+    assert!(text(&list).contains("b (own value)"), "{}", text(&list));
+    let no = e
+        .seat("", &["vault", "set", "TOKEN", "--value", "x"])
+        .output()
+        .unwrap();
+    assert!(
+        !no.status.success() && text(&no).contains("command line"),
+        "{}",
+        text(&no)
+    );
+
+    let out = e.seat("", &["team", "sync", "b"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let state = fs::read_to_string(e.home.join(".seat-b/.claude.json")).unwrap();
+    assert!(
+        state.contains("\"tools\"") && state.contains("vault"),
+        "{state}"
+    );
+    for file in [state, fs::read_to_string(&e.config).unwrap()] {
+        assert!(
+            !file.contains("own-secret") && !file.contains("shared-secret"),
+            "{file}"
+        );
+    }
+    let run = e
+        .seat("", &["vault", "run", "tools", "--seat", "b"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        text(&run).trim(),
+        "T=own-secret ARGS=us",
+        "the seat's own values"
+    );
+    let spoof = e
+        .seat("", &["vault", "run", "tools", "--seat", "b"])
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    assert!(
+        !spoof.status.success() && text(&spoof).contains("runs for seat 'a'"),
+        "{}",
+        text(&spoof)
+    );
+    let (team, _) = e.tool("b", "team", serde_json::json!({}));
+    assert!(
+        team.contains("TOKEN (secret, own value)") && !team.contains("own-secret"),
+        "{team}"
+    );
+
+    // Revoking unwires it from the seat.
+    let r = e
+        .seat("", &["vault", "revoke", "tools", "dev"])
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", text(&r));
+    let state = fs::read_to_string(e.home.join(".seat-b/.claude.json")).unwrap();
+    assert!(!state.contains("\"tools\""), "{state}");
+}

@@ -1,0 +1,1213 @@
+//! Teams: seats fill roles, and talk to each other through the `seat mcp` tools under rules.
+//!
+//! A seat is still its own account in its own folders; a team only lets seats exchange messages and tasks, read or
+//! write the shared sources their roles name, and use the vault entries granted to them. Nothing is allowed without
+//! a `[[rule]]`, and only the person at the keyboard (not a session) approves a seat's request for more.
+//!
+//! The config says who is in which role and what they may do; [`crate::board`] holds what happens (mail, tasks,
+//! heartbeats, pauses, requests). Every operation here takes the config as it is now, so a change to roles or rules
+//! reaches running sessions on their next tool call.
+
+use crate::board::{self, Message, Request, Status, Task};
+use crate::config::{Config, Seat};
+use crate::error::UserError;
+use crate::paths;
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// "Every seat" in rules and addresses.
+pub const ALL: &str = "*";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    /// The seats filling the role (names or aliases).
+    #[serde(default)]
+    pub seats: Vec<String>,
+    /// What a seat in this role is told when a session starts (`${NAME}` takes a vault placeholder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// Topics the role follows: a message to `#topic` reaches its seats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topics: Vec<String>,
+    /// Sources the role may read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<String>,
+    /// Sources the role may read and write.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// A seat, a role or "*".
+    pub from: String,
+    /// A seat, a role, "#topic" or "*".
+    pub to: String,
+    pub allow: Vec<Action>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    /// Send messages.
+    Message,
+    /// Hand tasks over (and put them in a chain).
+    Task,
+    /// Pause and resume seats, cancel and reopen their tasks.
+    Manage,
+}
+
+impl Action {
+    pub const ALL: [Action; 3] = [Action::Message, Action::Task, Action::Manage];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Action::Message => "message",
+            Action::Task => "task",
+            Action::Manage => "manage",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.as_str() == s)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Source {
+    pub fn path(&self) -> PathBuf {
+        paths::expand(&self.path)
+    }
+}
+
+/// Who acts: a seat (from inside its session), or you at the keyboard, whom the rules don't bind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    Seat(String),
+    Owner,
+}
+
+impl Caller {
+    pub fn label(&self) -> &str {
+        match self {
+            Caller::Seat(s) => s,
+            Caller::Owner => "you",
+        }
+    }
+
+    /// From the environment: inside a seat's session it is that seat, never the owner.
+    pub fn here(cfg: &Config) -> Result<Self> {
+        match explicit_seat(cfg) {
+            Some(s) => Ok(Caller::Seat(s.name.clone())),
+            None if crate::privacy::agent() => Err(UserError::new(
+                "this is an agent session, but not one of a configured seat's",
+            )
+            .resolution("Team commands run inside a seat's session or in your own terminal")
+            .into()),
+            None => Ok(Caller::Owner),
+        }
+    }
+}
+
+/// The seat the environment says this process runs for, when it says so explicitly: `SEATWISE_SEAT`, else the seat
+/// whose config folder `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names. Unlike [`crate::link::current_seat`] it never
+/// guesses from defaults: it decides who may act.
+pub fn explicit_seat(cfg: &Config) -> Option<&Seat> {
+    if let Ok(name) = std::env::var("SEATWISE_SEAT")
+        && !name.is_empty()
+    {
+        return cfg.seat(&name);
+    }
+    let home = paths::home();
+    for var in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+        if let Some(d) = std::env::var_os(var) {
+            let dir = crate::folders::normalize(std::path::Path::new(&d), &home);
+            if let Some(s) = cfg
+                .seats
+                .iter()
+                .find(|s| crate::folders::normalize(&s.config_dir(), &home) == dir)
+            {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+/// Whether the team is set up (any role).
+pub fn on(cfg: &Config) -> bool {
+    !cfg.roles.is_empty()
+}
+
+fn main_name<'a>(cfg: &'a Config, name: &str) -> Option<&'a str> {
+    cfg.seat(name).map(|s| s.name.as_str())
+}
+
+/// The roles a seat fills, in config order.
+pub fn roles_of<'a>(cfg: &'a Config, seat: &str) -> Vec<&'a str> {
+    cfg.roles
+        .iter()
+        .filter(|(_, r)| r.seats.iter().any(|s| main_name(cfg, s) == Some(seat)))
+        .map(|(n, _)| n.as_str())
+        .collect()
+}
+
+/// The seats in any role, in config order.
+pub fn members(cfg: &Config) -> Vec<&Seat> {
+    cfg.seats
+        .iter()
+        .filter(|s| is_member(cfg, &s.name))
+        .collect()
+}
+
+pub fn is_member(cfg: &Config, seat: &str) -> bool {
+    !roles_of(cfg, seat).is_empty()
+}
+
+/// Whether `pattern` ("*", a seat or alias, or a role) names `seat`.
+pub fn names_seat(cfg: &Config, pattern: &str, seat: &str) -> bool {
+    pattern == ALL
+        || main_name(cfg, pattern) == Some(seat)
+        || cfg
+            .roles
+            .get(pattern)
+            .is_some_and(|r| r.seats.iter().any(|s| main_name(cfg, s) == Some(seat)))
+}
+
+/// Where a message or task goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Address {
+    Seat(String),
+    Role(String),
+    Topic(String),
+    All,
+}
+
+impl Address {
+    pub fn parse(cfg: &Config, s: &str) -> Result<Self> {
+        let s = s.trim();
+        if s == ALL {
+            return Ok(Address::All);
+        }
+        if let Some(t) = s.strip_prefix('#') {
+            if cfg.roles.values().any(|r| r.topics.iter().any(|x| x == t)) {
+                return Ok(Address::Topic(t.into()));
+            }
+            bail!(UserError::not_found(format!(
+                "no role follows topic '#{t}'"
+            )));
+        }
+        if let Some(n) = main_name(cfg, s) {
+            return Ok(Address::Seat(n.into()));
+        }
+        if cfg.roles.contains_key(s) {
+            return Ok(Address::Role(s.into()));
+        }
+        let mut names: Vec<String> = cfg.seats.iter().map(|x| x.name.clone()).collect();
+        names.extend(cfg.roles.keys().cloned());
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        bail!(UserError::not_found(crate::suggest::unknown(
+            "seat or role",
+            s,
+            &names
+        )))
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Address::Seat(s) | Address::Role(s) => s.clone(),
+            Address::Topic(t) => format!("#{t}"),
+            Address::All => ALL.into(),
+        }
+    }
+
+    /// Whether this address names `seat` (directly, by role, by topic or as everyone).
+    pub fn includes(&self, cfg: &Config, seat: &str) -> bool {
+        match self {
+            Address::Seat(s) => s == seat,
+            Address::Role(r) => names_seat(cfg, r, seat),
+            Address::Topic(t) => roles_of(cfg, seat)
+                .iter()
+                .any(|r| cfg.roles[*r].topics.iter().any(|x| x == t)),
+            Address::All => is_member(cfg, seat),
+        }
+    }
+}
+
+/// Whether a rule's `to` covers an address: "*" covers everything; a seat or role covers itself (and a role covers
+/// its seats); "#topic" covers that topic.
+fn covers(cfg: &Config, pattern: &str, to: &Address) -> bool {
+    if pattern == ALL {
+        return true;
+    }
+    match to {
+        Address::Seat(s) => !pattern.starts_with('#') && names_seat(cfg, pattern, s),
+        Address::Role(r) => pattern == r,
+        Address::Topic(t) => pattern.strip_prefix('#') == Some(t.as_str()),
+        Address::All => false,
+    }
+}
+
+/// Whether a rule lets `from` do `action` to `to`.
+pub fn allows(cfg: &Config, from: &str, action: Action, to: &Address) -> bool {
+    cfg.rules.iter().any(|r| {
+        r.allow.contains(&action) && names_seat(cfg, &r.from, from) && covers(cfg, &r.to, to)
+    })
+}
+
+/// Refuse unless the caller may do `action` to `to`. The owner may do anything.
+pub fn check(cfg: &Config, caller: &Caller, action: Action, to: &Address) -> Result<()> {
+    let Caller::Seat(from) = caller else {
+        return Ok(());
+    };
+    if !is_member(cfg, from) {
+        bail!(
+            UserError::new(format!("seat '{from}' has no team role"))
+                .resolution("Ask for one: the `request` tool with kind \"role\"")
+        );
+    }
+    if allows(cfg, from, action, to) {
+        return Ok(());
+    }
+    bail!(
+        UserError::new(format!(
+            "seat '{from}' may not {} {}: no [[rule]] allows it",
+            match action {
+                Action::Message => "message",
+                Action::Task => "hand tasks to",
+                Action::Manage => "manage",
+            },
+            to.label()
+        ))
+        .resolution(format!(
+            "Ask for it: the `request` tool with kind \"rule\" and name \"{}:{}\"",
+            action.as_str(),
+            to.label()
+        ))
+    )
+}
+
+/// The member seats an address reaches now. Roles, topics and "*" skip paused seats; a seat named directly gets its
+/// mail anyway (it reads it when it is resumed).
+pub fn reach(cfg: &Config, to: &Address) -> Vec<String> {
+    let direct = matches!(to, Address::Seat(_));
+    cfg.seats
+        .iter()
+        .map(|s| s.name.clone())
+        .filter(|s| to.includes(cfg, s))
+        .filter(|s| direct || board::paused(s).is_none())
+        .collect()
+}
+
+/// The sources a seat may read, and those it may write (writing includes reading).
+pub fn sources_of<'a>(cfg: &'a Config, seat: &str) -> (Vec<&'a str>, Vec<&'a str>) {
+    let mut read = Vec::new();
+    let mut write = Vec::new();
+    for r in roles_of(cfg, seat) {
+        let role = &cfg.roles[r];
+        for s in &role.write {
+            if !write.contains(&s.as_str()) {
+                write.push(s.as_str());
+            }
+        }
+        for s in role.read.iter().chain(&role.write) {
+            if !read.contains(&s.as_str()) {
+                read.push(s.as_str());
+            }
+        }
+    }
+    (read, write)
+}
+
+/// What a seat's sessions are told when they connect: who is in the team, its roles' instructions, and how to work.
+pub fn instructions(cfg: &Config, seat: &str) -> String {
+    let roles = roles_of(cfg, seat);
+    let mut out = format!(
+        "You are seat '{seat}' in a team of seats. Each seat is its own account working in its own folders; you \
+         reach the others only through these seatwise tools.\n\
+         - team: who is in the team and how they are doing; set your own status there.\n\
+         - inbox: messages and tasks for you. Check it when you start and after each piece of work.\n\
+         - send, task: message seats, roles or #topics, and hand over or finish tasks.\n\
+         - source: the shared data sources your roles may read or write.\n\
+         - request: ask for a role, a vault entry or a rule you find missing. A person approves or denies it.\n\
+         Anything the rules don't allow is refused with what to ask for.\n"
+    );
+    let roster: Vec<String> = cfg
+        .roles
+        .iter()
+        .map(|(n, r)| {
+            let seats: Vec<&str> = r.seats.iter().filter_map(|s| main_name(cfg, s)).collect();
+            format!("{n} ({})", seats.join(", "))
+        })
+        .collect();
+    out += &format!("Roles: {}.\n", roster.join("; "));
+    if roles.is_empty() {
+        out += "You have no role yet.\n";
+    }
+    for r in roles {
+        if let Some(text) = &cfg.roles[r].instructions {
+            out += &format!(
+                "\n## Your role: {r}\n{}\n",
+                crate::vault::placeholders_in(cfg, seat, text.trim())
+            );
+        }
+    }
+    out
+}
+
+fn name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub fn validate(cfg: &Config) -> Result<()> {
+    for (name, role) in &cfg.roles {
+        if !name_ok(name) {
+            bail!("role name '{name}' may only use letters, digits, '-' and '_'");
+        }
+        if cfg.seat(name).is_some() {
+            bail!("role '{name}' has the name of a seat; give it its own");
+        }
+        for s in &role.seats {
+            if cfg.seat(s).is_none() {
+                bail!("role '{name}': unknown seat '{s}'");
+            }
+        }
+        for t in &role.topics {
+            if !name_ok(t) {
+                bail!(
+                    "role '{name}': topic '{t}' may only use letters, digits, '-' and '_' (written without '#')"
+                );
+            }
+        }
+        for s in role.read.iter().chain(&role.write) {
+            if !cfg.sources.contains_key(s) {
+                bail!("role '{name}': unknown source '{s}'");
+            }
+        }
+    }
+    for (name, s) in &cfg.sources {
+        if !name_ok(name) {
+            bail!("source name '{name}' may only use letters, digits, '-' and '_'");
+        }
+        if s.path.trim().is_empty() {
+            bail!("source '{name}' has no path");
+        }
+    }
+    let known = |p: &str| p == ALL || cfg.seat(p).is_some() || cfg.roles.contains_key(p);
+    for (i, r) in cfg.rules.iter().enumerate() {
+        let n = i + 1;
+        if !known(&r.from) {
+            bail!("rule {n}: from '{}' is not a seat, a role or \"*\"", r.from);
+        }
+        let topic_ok = r.to.strip_prefix('#').is_some_and(name_ok);
+        if !known(&r.to) && !topic_ok {
+            bail!(
+                "rule {n}: to '{}' is not a seat, a role, a #topic or \"*\"",
+                r.to
+            );
+        }
+        if r.allow.is_empty() {
+            bail!("rule {n} allows nothing");
+        }
+    }
+    crate::vault::validate(cfg)
+}
+
+/// A member as the team sees it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Member {
+    pub seat: String,
+    pub roles: Vec<String>,
+    /// "live" (a session beat recently), "paused" or "offline".
+    pub state: &'static str,
+    pub status: Option<String>,
+    pub note: Option<String>,
+    pub seen: Option<u64>,
+    pub sessions: usize,
+    pub unread: usize,
+    pub open_tasks: usize,
+}
+
+pub fn roster(cfg: &Config) -> Vec<Member> {
+    let tasks = board::tasks();
+    members(cfg)
+        .into_iter()
+        .map(|s| {
+            let beats = board::live_beats(&s.name);
+            let last = beats.iter().max_by_key(|b| b.at);
+            let state = if board::paused(&s.name).is_some() {
+                "paused"
+            } else if beats.is_empty() {
+                "offline"
+            } else {
+                "live"
+            };
+            Member {
+                seat: s.name.clone(),
+                roles: roles_of(cfg, &s.name)
+                    .iter()
+                    .map(|r| r.to_string())
+                    .collect(),
+                state,
+                status: last.and_then(|b| b.status.clone()),
+                note: last.and_then(|b| b.note.clone()),
+                seen: board::last_seen(&s.name),
+                sessions: beats.len(),
+                unread: board::unread_count(&s.name),
+                open_tasks: tasks.iter().filter(|t| for_seat(cfg, t, &s.name)).count(),
+            }
+        })
+        .collect()
+}
+
+/// Whether a task waits for `seat`: open and addressed to it (directly, by role, topic or "*"), or claimed by it.
+pub fn for_seat(cfg: &Config, t: &Task, seat: &str) -> bool {
+    match t.status {
+        Status::Claimed => t.owner.as_deref() == Some(seat),
+        Status::Open => Address::parse(cfg, &t.to).is_ok_and(|a| a.includes(cfg, seat)),
+        _ => false,
+    }
+}
+
+/// Send a message; returns the seats it reached.
+pub fn send(
+    cfg: &Config,
+    caller: &Caller,
+    to: &str,
+    subject: Option<String>,
+    body: &str,
+) -> Result<Vec<String>> {
+    let addr = Address::parse(cfg, to)?;
+    check(cfg, caller, Action::Message, &addr)?;
+    if body.trim().is_empty() {
+        bail!(UserError::new("the message is empty"));
+    }
+    let reach: Vec<String> = reach(cfg, &addr)
+        .into_iter()
+        .filter(|s| Caller::Seat(s.clone()) != *caller)
+        .collect();
+    if reach.is_empty() {
+        bail!(
+            UserError::new(format!("nobody to reach at {}", addr.label()))
+                .resolution("Its seats are paused, or the only one is you")
+        );
+    }
+    board::deliver(
+        &Message {
+            id: board::new_id("m"),
+            from: caller.label().into(),
+            to: addr.label(),
+            subject,
+            body: body.into(),
+            at: board::now(),
+            task: None,
+        },
+        &reach,
+    )?;
+    Ok(reach)
+}
+
+/// A note from the board itself (task handed over, finished, request decided): not rule-checked.
+fn notify(to: &[String], from: &str, body: String, task: Option<&str>) {
+    if to.is_empty() {
+        return;
+    }
+    let _ = board::deliver(
+        &Message {
+            id: board::new_id("m"),
+            from: from.into(),
+            to: to.join(","),
+            subject: None,
+            body,
+            at: board::now(),
+            task: task.map(str::to_string),
+        },
+        to,
+    );
+}
+
+pub struct NewTask {
+    pub to: String,
+    pub title: String,
+    pub body: String,
+    pub project: Option<String>,
+    /// The next steps of a chain: when this task is done, a task goes to the first, and so on.
+    pub then: Vec<String>,
+}
+
+/// Put a task on the board for a seat, a role or a topic. The rules are checked for every step of a chain now, so a
+/// chain that starts also finishes.
+pub fn task_new(cfg: &Config, caller: &Caller, t: NewTask) -> Result<Task> {
+    if t.title.trim().is_empty() {
+        bail!(UserError::new("the task has no title"));
+    }
+    let addr = Address::parse(cfg, &t.to)?;
+    check(cfg, caller, Action::Task, &addr)?;
+    let mut then = Vec::new();
+    for step in &t.then {
+        let a = Address::parse(cfg, step)?;
+        check(cfg, caller, Action::Task, &a)?;
+        then.push(a.label());
+    }
+    if let Some(p) = &t.project
+        && !paths::expand(p).is_dir()
+    {
+        bail!(UserError::not_found(format!(
+            "project folder {p} doesn't exist"
+        )));
+    }
+    let now = board::now();
+    let task = Task {
+        id: board::new_id("t"),
+        from: caller.label().into(),
+        to: addr.label(),
+        title: t.title.trim().into(),
+        body: t.body,
+        project: t.project,
+        then,
+        parent: None,
+        status: Status::Open,
+        owner: None,
+        result: None,
+        at: now,
+        updated: now,
+    };
+    board::save_task(&task)?;
+    announce(cfg, &task, &addr);
+    Ok(task)
+}
+
+fn announce(cfg: &Config, task: &Task, addr: &Address) {
+    let reach: Vec<String> = reach(cfg, addr)
+        .into_iter()
+        .filter(|s| *s != task.from)
+        .collect();
+    notify(
+        &reach,
+        &task.from,
+        format!("New task {} for {}: {}", task.id, task.to, task.title),
+        Some(&task.id),
+    );
+}
+
+fn task_named(id: &str) -> Result<Task> {
+    board::task(id).ok_or_else(|| UserError::not_found(format!("no task '{id}'")).into())
+}
+
+/// Claim an open task addressed to the seat. Only one seat gets it.
+pub fn task_claim(cfg: &Config, seat: &str, id: &str) -> Result<Task> {
+    if board::paused(seat).is_some() {
+        bail!(
+            UserError::new(format!("seat '{seat}' is paused; it takes no tasks"))
+                .resolution(format!("Resume it: seat team resume {seat}"))
+        );
+    }
+    let task = task_named(id)?;
+    if task.status != Status::Open {
+        bail!(UserError::new(format!(
+            "task {id} is {}, not open",
+            task.status.as_str()
+        )));
+    }
+    if !Address::parse(cfg, &task.to).is_ok_and(|a| a.includes(cfg, seat)) {
+        bail!(UserError::new(format!(
+            "task {id} is for {}, not for seat '{seat}'",
+            task.to
+        )));
+    }
+    if !board::claim(id, seat)? {
+        bail!(UserError::new(format!(
+            "task {id} was just claimed by another seat"
+        )));
+    }
+    let mut task = task_named(id)?;
+    task.status = Status::Claimed;
+    task.owner = Some(seat.into());
+    task.updated = board::now();
+    board::save_task(&task)?;
+    Ok(task)
+}
+
+/// The next open task for a seat, oldest first, claimed for it.
+pub fn claim_next(cfg: &Config, seat: &str) -> Result<Option<Task>> {
+    let mut open: Vec<Task> = board::tasks()
+        .into_iter()
+        .filter(|t| t.status == Status::Open && for_seat(cfg, t, seat))
+        .collect();
+    open.sort_by_key(|t| t.at);
+    for t in open {
+        if let Ok(task) = task_claim(cfg, seat, &t.id) {
+            return Ok(Some(task));
+        }
+    }
+    Ok(None)
+}
+
+/// Finish a task (done or failed). The seat that claimed it does that, or a manager, or you. When done and the task
+/// is a step of a chain, the next step goes on the board with this result attached.
+pub fn task_finish(
+    cfg: &Config,
+    caller: &Caller,
+    id: &str,
+    result: &str,
+    ok: bool,
+) -> Result<String> {
+    let mut task = task_named(id)?;
+    if task.status != Status::Claimed && task.status != Status::Open {
+        bail!(UserError::new(format!(
+            "task {id} is already {}",
+            task.status.as_str()
+        )));
+    }
+    if let Caller::Seat(s) = caller
+        && task.owner.as_deref() != Some(s.as_str())
+    {
+        let owner = task.owner.clone().unwrap_or_else(|| task.to.clone());
+        let addr = Address::parse(cfg, &owner)?;
+        check(cfg, caller, Action::Manage, &addr).map_err(|_| {
+            UserError::new(format!(
+                "task {id} is not claimed by seat '{s}'; claim it first (task action \"claim\")"
+            ))
+        })?;
+    }
+    board::release(id);
+    task.status = if ok { Status::Done } else { Status::Failed };
+    task.result = Some(result.into());
+    task.updated = board::now();
+    if task.owner.is_none() {
+        task.owner = Some(caller.label().into());
+    }
+    board::save_task(&task)?;
+    let who = caller.label().to_string();
+    let creator: Vec<String> = Some(task.from.clone())
+        .filter(|f| cfg.seat(f).is_some() && *f != who)
+        .into_iter()
+        .collect();
+    let mut said = format!("task {id} {}", task.status.as_str());
+    if ok && let Some((next, rest)) = task.then.split_first() {
+        let addr = Address::parse(cfg, next)?;
+        let now = board::now();
+        let step = Task {
+            id: board::new_id("t"),
+            from: task.from.clone(),
+            to: addr.label(),
+            title: task.title.clone(),
+            body: format!(
+                "{}\n\n--- step {} done by {who} ---\n{result}",
+                task.body.trim_end(),
+                task.id
+            ),
+            project: task.project.clone(),
+            then: rest.to_vec(),
+            parent: Some(task.id.clone()),
+            status: Status::Open,
+            owner: None,
+            result: None,
+            at: now,
+            updated: now,
+        };
+        board::save_task(&step)?;
+        announce(cfg, &step, &addr);
+        said += &format!("; next step {} is with {}", step.id, step.to);
+    }
+    notify(
+        &creator,
+        &who,
+        format!(
+            "Task {id} ({}) {} by {who}: {result}",
+            task.title,
+            task.status.as_str()
+        ),
+        Some(id),
+    );
+    Ok(said)
+}
+
+/// Cancel (or reopen) a task: its creator, a manager of its seats, or you.
+pub fn task_set_open(cfg: &Config, caller: &Caller, id: &str, open: bool) -> Result<String> {
+    let mut task = task_named(id)?;
+    if let Caller::Seat(s) = caller
+        && task.from != *s
+    {
+        let target = task.owner.clone().unwrap_or_else(|| task.to.clone());
+        let addr = Address::parse(cfg, &target)?;
+        check(cfg, caller, Action::Manage, &addr)?;
+    }
+    board::release(id);
+    task.status = if open {
+        Status::Open
+    } else {
+        Status::Cancelled
+    };
+    task.owner = None;
+    task.updated = board::now();
+    board::save_task(&task)?;
+    Ok(format!("task {id} {}", task.status.as_str()))
+}
+
+/// Pause or resume a seat: nothing reaches it through roles or topics, and it takes no tasks, until resumed.
+pub fn set_paused(
+    cfg: &Config,
+    caller: &Caller,
+    seat: &str,
+    paused: bool,
+    reason: Option<String>,
+) -> Result<String> {
+    let seat = cfg.seat_named(seat)?.name.clone();
+    check(cfg, caller, Action::Manage, &Address::Seat(seat.clone()))?;
+    if paused {
+        board::pause(&seat, caller.label(), reason.clone())?;
+        let why = reason.map(|r| format!(": {r}")).unwrap_or_default();
+        notify(
+            std::slice::from_ref(&seat),
+            caller.label(),
+            format!(
+                "You are paused by {}{why}. Finish the step you are on, then stop.",
+                caller.label()
+            ),
+            None,
+        );
+        Ok(format!("seat '{seat}' paused"))
+    } else {
+        let was = board::resume(&seat);
+        if was {
+            notify(
+                std::slice::from_ref(&seat),
+                caller.label(),
+                format!("You are resumed by {}.", caller.label()),
+                None,
+            );
+        }
+        Ok(format!(
+            "seat '{seat}' {}",
+            if was { "resumed" } else { "wasn't paused" }
+        ))
+    }
+}
+
+/// What a seat may ask for.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Ask {
+    /// To fill a role.
+    Role,
+    /// A vault entry (placeholder, secret or connector).
+    Grant,
+    /// A rule: `name` is "action:target", e.g. "task:reviewer".
+    Rule,
+}
+
+impl Ask {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Ask::Role => "role",
+            Ask::Grant => "grant",
+            Ask::Rule => "rule",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Ask::Role, Ask::Grant, Ask::Rule]
+            .into_iter()
+            .find(|a| a.as_str() == s)
+    }
+}
+
+/// A seat asks for something it found missing. You approve or deny it (`seat tui`, `seat team approve|deny`).
+pub fn request(
+    cfg: &Config,
+    seat: &str,
+    kind: Ask,
+    name: &str,
+    why: Option<String>,
+) -> Result<Request> {
+    let name = name.trim();
+    match kind {
+        Ask::Role => {
+            if !cfg.roles.contains_key(name) {
+                let names: Vec<&str> = cfg.roles.keys().map(String::as_str).collect();
+                bail!(UserError::not_found(crate::suggest::unknown(
+                    "role", name, &names
+                )));
+            }
+            if roles_of(cfg, seat).contains(&name) {
+                bail!(UserError::new(format!(
+                    "seat '{seat}' already has role '{name}'"
+                )));
+            }
+        }
+        Ask::Grant => {
+            let Some(e) = cfg.vault.get(name) else {
+                let names: Vec<&str> = cfg.vault.keys().map(String::as_str).collect();
+                bail!(UserError::not_found(crate::suggest::unknown(
+                    "vault entry",
+                    name,
+                    &names
+                )));
+            };
+            if crate::vault::granted(cfg, e, seat) {
+                bail!(UserError::new(format!(
+                    "seat '{seat}' already has '{name}'"
+                )));
+            }
+        }
+        Ask::Rule => {
+            let (action, to) = parse_rule_ask(cfg, name)?;
+            if allows(cfg, seat, action, &to) {
+                bail!(UserError::new(format!("seat '{seat}' may already do that")));
+            }
+        }
+    }
+    if let Some(r) = board::requests().into_iter().find(|r| {
+        r.seat == seat && r.kind == kind && r.name == name && r.status == board::Decision::Pending
+    }) {
+        bail!(UserError::new(format!(
+            "seat '{seat}' asked for that already ({})",
+            r.id
+        )));
+    }
+    let r = Request {
+        id: board::new_id("r"),
+        seat: seat.into(),
+        kind,
+        name: name.into(),
+        why,
+        at: board::now(),
+        status: board::Decision::Pending,
+        reason: None,
+        decided: None,
+    };
+    board::save_request(&r)?;
+    Ok(r)
+}
+
+/// "action:target" for a rule request.
+pub fn parse_rule_ask(cfg: &Config, name: &str) -> Result<(Action, Address)> {
+    let (a, to) = name.split_once(':').ok_or_else(|| {
+        UserError::new(format!(
+            "a rule request is \"action:target\", e.g. \"task:reviewer\", not '{name}'"
+        ))
+    })?;
+    let action = Action::parse(a.trim())
+        .ok_or_else(|| UserError::new(format!("'{a}' is not message, task or manage")))?;
+    Ok((action, Address::parse(cfg, to)?))
+}
+
+/// Approve or deny a request: only you, never a session. Approving changes the config file (comments kept) and
+/// wires the seat again, so the grant reaches its sessions on their next tool call.
+pub fn decide(
+    id: &str,
+    approve: bool,
+    reason: Option<String>,
+    exe: &std::path::Path,
+) -> Result<String> {
+    if crate::privacy::agent() || std::env::var_os("SEATWISE_SEAT").is_some() {
+        bail!(
+            UserError::new("requests are approved or denied by a person, not from a session")
+                .resolution("Run it in your own terminal, or press a/d in seat tui")
+        );
+    }
+    let mut r =
+        board::request(id).ok_or_else(|| UserError::not_found(format!("no request '{id}'")))?;
+    if r.status != board::Decision::Pending {
+        bail!(UserError::new(format!(
+            "request {id} is already {}",
+            r.status.as_str()
+        )));
+    }
+    if approve {
+        let mut file = crate::edit::ConfigFile::open()?;
+        let cfg = file.config()?;
+        apply(&mut file, &cfg, &r)?;
+        file.save()?;
+        let cfg = file.config()?;
+        if let Some(seat) = cfg.seat(&r.seat) {
+            for note in crate::wiring::ensure(&cfg, seat, exe)? {
+                crate::runlog::line(&note);
+            }
+        }
+    }
+    r.status = if approve {
+        board::Decision::Approved
+    } else {
+        board::Decision::Denied
+    };
+    r.reason = reason.clone();
+    r.decided = Some(board::now());
+    board::save_request(&r)?;
+    let why = reason.map(|x| format!(": {x}")).unwrap_or_default();
+    let said = format!(
+        "request {id} ({} {}) for seat '{}' {}{why}",
+        r.kind.as_str(),
+        r.name,
+        r.seat,
+        r.status.as_str()
+    );
+    notify(
+        std::slice::from_ref(&r.seat),
+        "you",
+        format!("Your {said}"),
+        None,
+    );
+    Ok(said)
+}
+
+/// The config change an approved request makes.
+pub fn apply(file: &mut crate::edit::ConfigFile, cfg: &Config, r: &Request) -> Result<()> {
+    match r.kind {
+        Ask::Role => {
+            let mut seats = cfg
+                .roles
+                .get(&r.name)
+                .map(|x| x.seats.clone())
+                .unwrap_or_default();
+            seats.push(r.seat.clone());
+            file.set(&["role", &r.name], "seats", Some(strings(&seats)))
+        }
+        Ask::Grant => {
+            let mut grant = cfg
+                .vault
+                .get(&r.name)
+                .map(|e| e.grant.clone())
+                .unwrap_or_default();
+            grant.push(r.seat.clone());
+            file.set(&["vault", &r.name], "grant", Some(strings(&grant)))
+        }
+        Ask::Rule => {
+            let (action, to) = parse_rule_ask(cfg, &r.name)?;
+            file.add_rule(&r.seat, &to.label(), &[action.as_str()]);
+            Ok(())
+        }
+    }
+}
+
+pub fn strings(v: &[String]) -> toml_edit::Value {
+    toml_edit::Value::Array(v.iter().map(String::as_str).collect())
+}
+
+/// A seat's requests still waiting for a decision.
+pub fn requests_of(seat: &str) -> Vec<Request> {
+    board::requests()
+        .into_iter()
+        .filter(|r| r.seat == seat && r.status == board::Decision::Pending)
+        .collect()
+}
+
+/// How `seat team work` starts a seat's CLI on a task.
+pub struct WorkOptions {
+    pub once: bool,
+    /// Seconds between looks at the board when nothing waits.
+    pub every: u64,
+    /// More arguments for the agent (a permission mode, a model).
+    pub agent_args: Vec<String>,
+}
+
+/// The prompt a worker session starts with.
+pub fn work_prompt(t: &Task) -> String {
+    format!(
+        "Team task {id} from {from}: {title}\n\n{body}\n\nDo it in this folder. Look at your seatwise inbox first. \
+         When you are finished, call the seatwise `task` tool with action \"done\" (or \"fail\" if it can't be done), \
+         id \"{id}\" and your result: what you did, what changed and where, and what is left.",
+        id = t.id,
+        from = t.from,
+        title = t.title,
+        body = t.body.trim(),
+    )
+}
+
+/// `seat team work <seat>`: claim the seat's waiting tasks one at a time and run its CLI on each, non-interactively,
+/// in the task's folder (else the seat's home repo or first folder). A task its session leaves unfinished fails, so
+/// the one who handed it over hears back. Pausing the seat stops it taking more.
+pub fn work(cfg_seat: &str, opts: &WorkOptions, exe: &std::path::Path) -> Result<i32> {
+    let cfg = Config::load()?;
+    let seat = cfg.seat_named(cfg_seat)?.clone();
+    if !is_member(&cfg, &seat.name) {
+        bail!(
+            UserError::new(format!("seat '{}' has no team role", seat.name))
+                .resolution("Add it to a [role.<name>] seats list")
+        );
+    }
+    loop {
+        let cfg = Config::load()?;
+        let task = if board::paused(&seat.name).is_some() {
+            None
+        } else {
+            claim_next(&cfg, &seat.name)?
+        };
+        let Some(task) = task else {
+            if opts.once {
+                crate::outln!("seat '{}': no task waits", seat.name);
+                return Ok(0);
+            }
+            std::thread::sleep(std::time::Duration::from_secs(opts.every.max(5)));
+            continue;
+        };
+        let dir = task
+            .project
+            .as_deref()
+            .map(paths::expand)
+            .or_else(|| seat.home())
+            .or_else(|| cfg.folders_of(&seat.name).into_iter().find(|p| p.is_dir()));
+        let Some(dir) = dir else {
+            task_finish(
+                &cfg,
+                &Caller::Seat(seat.name.clone()),
+                &task.id,
+                "no folder to work in: give the task a project, or the seat a folder",
+                false,
+            )?;
+            continue;
+        };
+        crate::outln!(
+            "seat '{}': working on {} ({})",
+            seat.name,
+            task.id,
+            task.title
+        );
+        let prompt = work_prompt(&task);
+        let mut args: Vec<String> = vec!["run".into(), seat.name.clone(), "--".into()];
+        match seat.agent {
+            crate::config::Agent::Claude => args.extend([
+                "-p".into(),
+                prompt,
+                "--allowedTools".into(),
+                "mcp__seatwise".into(),
+            ]),
+            crate::config::Agent::Codex => args.extend(["exec".into(), prompt]),
+        }
+        args.extend(opts.agent_args.iter().cloned());
+        let status = std::process::Command::new(exe)
+            .args(&args)
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::null())
+            .status();
+        let code = status
+            .as_ref()
+            .ok()
+            .and_then(std::process::ExitStatus::code);
+        if let Some(t) = board::task(&task.id)
+            && t.status == Status::Claimed
+        {
+            let why = match code {
+                Some(c) => format!("the session ended (exit {c}) without finishing the task"),
+                None => "the session didn't start or was stopped".to_string(),
+            };
+            task_finish(
+                &Config::load()?,
+                &Caller::Seat(seat.name.clone()),
+                &task.id,
+                &why,
+                false,
+            )?;
+            crate::outln!("seat '{}': {} failed: {why}", seat.name, task.id);
+        } else {
+            crate::outln!("seat '{}': {} finished", seat.name, task.id);
+        }
+        if opts.once {
+            return Ok(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> Config {
+        Config::parse(
+            r##"
+            [[seat]]
+            name = "lead"
+            config_dir = "/tmp/x-lead"
+            [[seat]]
+            name = "a"
+            config_dir = "/tmp/x-a"
+            [[seat]]
+            name = "b"
+            config_dir = "/tmp/x-b"
+            [role.boss]
+            seats = ["lead"]
+            [role.dev]
+            seats = ["a", "b"]
+            topics = ["builds"]
+            [[rule]]
+            from = "boss"
+            to = "*"
+            allow = ["message", "task", "manage"]
+            [[rule]]
+            from = "dev"
+            to = "boss"
+            allow = ["message"]
+            [[rule]]
+            from = "a"
+            to = "#builds"
+            allow = ["message"]
+            "##,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rules_cover_seats_roles_topics_and_everyone() {
+        let c = cfg();
+        let addr = |s: &str| Address::parse(&c, s).unwrap();
+        assert!(allows(&c, "lead", Action::Task, &addr("dev")));
+        assert!(allows(&c, "lead", Action::Manage, &addr("a")));
+        assert!(allows(&c, "lead", Action::Message, &addr("*")));
+        assert!(allows(&c, "a", Action::Message, &addr("lead")));
+        assert!(allows(&c, "a", Action::Message, &addr("boss")));
+        assert!(!allows(&c, "a", Action::Task, &addr("lead")));
+        assert!(!allows(&c, "a", Action::Message, &addr("b")));
+        assert!(!allows(&c, "a", Action::Message, &addr("*")));
+        assert!(allows(&c, "a", Action::Message, &addr("#builds")));
+        assert!(!allows(&c, "b", Action::Message, &addr("#builds")));
+        assert!(Address::parse(&c, "#nope").is_err());
+        assert!(Address::parse(&c, "nobody").is_err());
+    }
+
+    #[test]
+    fn addresses_include_their_seats() {
+        let c = cfg();
+        let addr = |s: &str| Address::parse(&c, s).unwrap();
+        assert!(addr("dev").includes(&c, "a"));
+        assert!(!addr("dev").includes(&c, "lead"));
+        assert!(addr("#builds").includes(&c, "b"));
+        assert!(addr("*").includes(&c, "lead"));
+        assert_eq!(roles_of(&c, "a"), ["dev"]);
+        assert!(check(&c, &Caller::Owner, Action::Manage, &addr("*")).is_ok());
+    }
+
+    #[test]
+    fn bad_team_config_is_refused() {
+        let base = "[[seat]]\nname = \"a\"\nconfig_dir = \"/tmp/x-a\"\n";
+        for (extra, says) in [
+            ("[role.a]\nseats = [\"a\"]", "name of a seat"),
+            ("[role.r]\nseats = [\"zz\"]", "unknown seat"),
+            ("[role.r]\nread = [\"docs\"]", "unknown source"),
+            (
+                "[[rule]]\nfrom = \"x\"\nto = \"*\"\nallow = [\"message\"]",
+                "not a seat",
+            ),
+            (
+                "[[rule]]\nfrom = \"a\"\nto = \"*\"\nallow = []",
+                "allows nothing",
+            ),
+        ] {
+            let e = Config::parse(&format!("{base}{extra}")).unwrap_err();
+            assert!(format!("{e:#}").contains(says), "{extra}: {e:#}");
+        }
+    }
+}

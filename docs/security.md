@@ -34,6 +34,18 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
 - **Tokens.** seatwise never prints, stores or refreshes a login token. `seat usage` sends a seat's token only to
   Anthropic's usage endpoint, the host Claude Code itself sends it to, and refuses any other host.
 
+- **Teams.** With roles in the config, seats exchange only what the team tools carry: messages, tasks and the
+  shared sources their roles name. Everything else stays denied.
+  - Nothing is allowed without a `[[rule]]`. A source path can't leave its folder (no `..`, links followed and
+    checked).
+  - A session's tools serve its own seat only: `seat mcp --seat <seat>` and `seat vault run` refuse when the session's
+    environment says another seat.
+  - Approving a request, and managing the vault, are refused from inside a session.
+- **Secrets.** Vault secrets live in the macOS keychain (elsewhere in a file only you can read). They are passed to
+  `security` as hex on its standard input, never on a command line.
+  - They are filled in only when a connector starts, in that connector's environment.
+  - Unless an entry says `export = true`, they never reach the config, a seat's files or a session.
+
 ## What it does not protect against
 
 - Shell commands that reach another seat's folder through relative paths (`../other`) or paths built at runtime. Use

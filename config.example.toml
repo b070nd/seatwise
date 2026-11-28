@@ -164,3 +164,35 @@ owner = "personal"
 [[folder]]
 path = "~/seats"
 owner = "any"
+
+# Teams (optional; no roles, no team). Seats fill roles and talk through the team tools under rules.
+# [role.lead]
+# seats = ["work"]
+# instructions = """
+# Plan the work and hand it to dev.
+# """
+# write = ["specs"]            # sources the role may read and write
+#
+# [role.dev]
+# seats = ["personal"]
+# topics = ["builds"]          # a message to "#builds" reaches this role
+# read = ["specs"]
+#
+# [source.specs]
+# path = "~/team/specs"
+#
+# [[rule]]                     # nothing is allowed without one; from/to: a seat, a role, "*" (to: also "#topic")
+# from = "lead"
+# to = "*"
+# allow = ["message", "task", "manage"]
+#
+# The vault: placeholders (value here), secrets (value in the keychain: seat vault set NAME) and connectors.
+# [vault.GITHUB_TOKEN]
+# grant = ["dev"]
+#
+# [vault.github]
+# kind = "connector"
+# command = "github-mcp-server"
+# args = ["stdio"]
+# env = { GITHUB_PERSONAL_ACCESS_TOKEN = "${GITHUB_TOKEN}" }
+# grant = ["dev"]

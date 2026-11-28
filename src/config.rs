@@ -377,6 +377,31 @@ pub struct Config {
     pub seats: Vec<Seat>,
     #[serde(default, rename = "folder")]
     pub folders: Vec<Folder>,
+    /// Team roles: which seats fill them, what they are told, the topics they follow and the sources they use.
+    /// No roles: the team is off.
+    #[serde(
+        default,
+        rename = "role",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub roles: std::collections::BTreeMap<String, crate::team::Role>,
+    /// Who may message, assign tasks to or manage whom. Nothing is allowed without a rule.
+    #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<crate::team::Rule>,
+    /// Shared data sources (folders) roles may read or write through the team tools.
+    #[serde(
+        default,
+        rename = "source",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub sources: std::collections::BTreeMap<String, crate::team::Source>,
+    /// Placeholders, secrets and connectors, granted to seats or roles; every seat may have its own value.
+    #[serde(
+        default,
+        rename = "vault",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub vault: std::collections::BTreeMap<String, crate::vault::Entry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -744,6 +769,7 @@ impl Config {
                 }
             }
         }
+        crate::team::validate(self)?;
         for folder in &self.folders {
             if let Owner::Seat(s) = folder.owner()
                 && !self.seats.iter().any(|seat| seat.name == s)

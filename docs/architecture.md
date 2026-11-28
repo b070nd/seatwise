@@ -39,6 +39,9 @@ One module per concern, in `src/`:
 | `shell`, `shim` | Shell functions per seat, and the optional `claude` command that runs `seat run auto` |
 | `term`, `hybrid`, `skills`, `home` | The desktop app and terminal side by side, the installed skills, home repos |
 | `share`, `sync` | Copying setup between seats, and settings snapshots |
+| `team`, `board` | Teams: roles, rules, addresses and the operations on them; the board (mail, tasks, heartbeats, pauses, requests) as one file per item in the data folder |
+| `mcp` | `seat mcp`: the team tools, a stateless MCP server on stdio (2026-07-28 and the `initialize` handshake) |
+| `vault`, `wiring` | Placeholders, secrets (keychain) and connectors granted to seats; wiring the team tools and connectors into each seat with the agent's own `mcp add` |
 | `view` | The Seat view and the Project view: everything about a seat or a project folder in one value, for `seat show`, `seat projects` and the TUI |
 | `tui` | `seat tui`: renders the views, and drives a preset draft in its editor |
 

@@ -33,6 +33,8 @@ pub enum Fix {
     DesktopDefaultFolder(String),
     /// Bring the seat's seatwise skills (the `seatwise` plugin on Claude seats) up to date.
     Skills(String),
+    /// Wire the team tools and granted connectors into the seat (`seat team sync`).
+    Wiring(String),
 }
 
 fn finding(level: Level, message: impl Into<String>) -> Finding {
@@ -144,6 +146,38 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 message,
                 fix: Some(Fix::Hooks(n.clone())),
             });
+        }
+        let wiring: Vec<String> = crate::wiring::state(cfg, seat, exe)
+            .into_iter()
+            .filter_map(|(name, w)| match w {
+                crate::wiring::Wire::Current => None,
+                crate::wiring::Wire::Missing => Some(format!("'{name}' isn't wired")),
+                crate::wiring::Wire::Stale => Some(format!("'{name}' is wired with an older definition")),
+                crate::wiring::Wire::Extra => Some(format!("'{name}' is wired but no longer granted")),
+                crate::wiring::Wire::Taken => Some(format!(
+                    "'{name}' is the seat's own MCP server, so the vault connector of that name isn't wired"
+                )),
+            })
+            .collect();
+        if !wiring.is_empty() {
+            out.push(Finding {
+                level: Level::Warn,
+                message: format!("seat '{n}': team wiring: {}", wiring.join("; ")),
+                fix: Some(Fix::Wiring(n.clone())),
+            });
+        }
+        if crate::team::is_member(cfg, n) {
+            for (name, e) in crate::vault::of_seat(cfg, n) {
+                if crate::vault::has(e, name, Some(n)) == crate::vault::Has::Missing {
+                    out.push(finding(
+                        Level::Warn,
+                        format!(
+                            "seat '{n}': vault {} '{name}' has no value for it: `seat vault set {name}` (or seat tui)",
+                            e.kind.as_str()
+                        ),
+                    ));
+                }
+            }
         }
         let skills = crate::skills::state(seat, exe);
         let has_some = !skills.legacy.is_empty()
@@ -647,6 +681,12 @@ pub fn fix(cfg: &Config, exe: &Path, findings: &[Finding]) -> anyhow::Result<Vec
                 done.push(format!(
                     "seat '{name}': desktop uses the app's default data folder (user_data_dir = \"default\")"
                 ));
+            }
+            Some(Fix::Wiring(name)) => {
+                let seat = cfg.seat(name).expect("validated config");
+                for note in crate::wiring::ensure(cfg, seat, exe)? {
+                    done.push(note);
+                }
             }
             Some(Fix::Skills(name)) => {
                 let seat = cfg.seat(name).expect("validated config");

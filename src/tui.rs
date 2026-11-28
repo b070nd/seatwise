@@ -22,6 +22,9 @@ use toml_edit::Value as T;
 pub enum Tab {
     Seats,
     Running,
+    Team,
+    Requests,
+    Vault,
     Projects,
     Presets,
     Groups,
@@ -29,9 +32,12 @@ pub enum Tab {
     General,
 }
 
-const TABS: [Tab; 7] = [
+const TABS: [Tab; 10] = [
     Tab::Seats,
     Tab::Running,
+    Tab::Team,
+    Tab::Requests,
+    Tab::Vault,
     Tab::Projects,
     Tab::Presets,
     Tab::Groups,
@@ -46,6 +52,9 @@ impl Tab {
         match self {
             Tab::Seats => "Seats",
             Tab::Running => "Running",
+            Tab::Team => "Team",
+            Tab::Requests => "Requests",
+            Tab::Vault => "Vault",
             Tab::Projects => "Projects",
             Tab::Presets => "Presets",
             Tab::Groups => "Folder groups",
@@ -57,6 +66,11 @@ impl Tab {
         match self {
             Tab::Seats => "space on/off  e enforcement  u usage",
             Tab::Running => "d desktop  t terminal  x quit desktop  R restart desktop",
+            Tab::Team => "p pause/resume",
+            Tab::Requests => "a approve  d deny",
+            Tab::Vault => {
+                "n new  s set value  o a seat's own value  x remove value  g grant  e export"
+            }
             Tab::Projects => "t terminal here",
             Tab::Presets => "space on/off  e edit settings",
             Tab::Groups => "space on/off  p preset  a apply  s sources",
@@ -84,13 +98,14 @@ enum Act {
     Quit,
     Restart,
     Term(PathBuf),
+    Approve(String),
 }
 
 pub struct App {
     pub file: ConfigFile,
     pub cfg: Config,
     pub tab: usize,
-    pub sel: [usize; 7],
+    pub sel: [usize; 10],
     pub dirty: bool,
     pub msg: String,
     pub quit: bool,
@@ -108,6 +123,41 @@ pub struct App {
     pending: Option<(char, String, Act)>,
     /// When set, actions are written here instead of carried out, and nothing is read from the process list (tests).
     pub recorded: Option<Vec<String>>,
+    /// The team as the Team and Requests tabs show it (read when they are opened, and every few seconds there).
+    team: Vec<crate::team::Member>,
+    requests: Vec<crate::board::Request>,
+    /// A line being typed (a vault value, a grant list, a reason).
+    pub prompt: Option<Prompt>,
+    /// Started from inside an agent session: the vault and approvals are for a person, so they are refused.
+    pub from_session: bool,
+}
+
+/// A line typed at the bottom of the screen; a secret shows as dots.
+pub struct Prompt {
+    pub label: String,
+    pub text: String,
+    pub masked: bool,
+    then: Then,
+}
+
+#[derive(Debug, Clone)]
+enum Then {
+    /// Set an entry's value: the shared one, or a seat's own.
+    VaultValue {
+        name: String,
+        seat: Option<String>,
+    },
+    /// Which seat's own value to set next.
+    VaultSeat {
+        name: String,
+    },
+    VaultGrant {
+        name: String,
+    },
+    VaultNew,
+    Deny {
+        id: String,
+    },
 }
 
 fn flag(on: bool) -> &'static str {
@@ -218,7 +268,7 @@ impl App {
             file,
             cfg,
             tab: 0,
-            sel: [0; 7],
+            sel: [0; 10],
             dirty: false,
             msg: String::new(),
             quit: false,
@@ -232,6 +282,10 @@ impl App {
             sessions: Vec::new(),
             pending: None,
             recorded: None,
+            team: Vec::new(),
+            requests: Vec::new(),
+            prompt: None,
+            from_session: crate::privacy::agent(),
         };
         app.refresh();
         Ok(app)
@@ -249,6 +303,18 @@ impl App {
             self.desktops = desktop::running(&self.cfg);
             self.sessions = ps::sessions(&self.cfg).unwrap_or_default();
         }
+        if matches!(self.current(), Tab::Team | Tab::Requests) && self.recorded.is_none() {
+            self.team = crate::team::roster(&self.cfg);
+            let mut reqs = crate::board::requests();
+            // Pending first, newest first.
+            reqs.sort_by_key(|r| {
+                (
+                    r.status != crate::board::Decision::Pending,
+                    std::cmp::Reverse(r.at),
+                )
+            });
+            self.requests = reqs;
+        }
     }
 
     pub fn current(&self) -> Tab {
@@ -258,6 +324,9 @@ impl App {
     fn count(&self) -> usize {
         match self.current() {
             Tab::Seats | Tab::Running => self.cfg.seats.len(),
+            Tab::Team => self.team.len(),
+            Tab::Requests => self.requests.len(),
+            Tab::Vault => self.cfg.vault.len(),
             Tab::Projects => self.projects.len(),
             Tab::Presets => preset::all(&self.cfg).len(),
             Tab::Groups => self.cfg.groups.len(),
@@ -321,6 +390,9 @@ impl App {
                     ])
                 })
                 .collect(),
+            Tab::Team => self.team.iter().map(member_row).collect(),
+            Tab::Requests => self.requests.iter().map(request_row).collect(),
+            Tab::Vault => c.vault.iter().map(|(n, e)| self.vault_row(n, e)).collect(),
             Tab::Projects => self
                 .projects
                 .iter()
@@ -442,6 +514,27 @@ impl App {
                 .seats
                 .get(i)
                 .map_or_else(Vec::new, |s| self.running_card(s)),
+            Tab::Team if self.team.is_empty() => vec![Line::from(
+                "No team yet: put seats into roles ([role.<name>] seats = [...]) and allow what they may do \
+                 ([[rule]] from, to, allow). See the README, Teams.",
+            )],
+            Tab::Team => self
+                .team
+                .get(i)
+                .map_or_else(Vec::new, |m| self.member_card(m)),
+            Tab::Requests if self.requests.is_empty() => vec![Line::from(
+                "No requests. A seat files one with its `request` tool when it finds a role, a vault entry or a \
+                 rule missing.",
+            )],
+            Tab::Requests => self.requests.get(i).map_or_else(Vec::new, request_card),
+            Tab::Vault if c.vault.is_empty() => vec![Line::from(
+                "The vault is empty. n adds a placeholder, a secret or a connector.",
+            )],
+            Tab::Vault => c
+                .vault
+                .iter()
+                .nth(i)
+                .map_or_else(Vec::new, |(n, e)| self.vault_card(n, e)),
             Tab::Projects => self.projects.get(i).map_or_else(
                 || {
                     vec![Line::from(
@@ -690,6 +783,7 @@ impl App {
                 "open a terminal on seat '{seat}' in {}",
                 paths::contract(dir)
             ),
+            Act::Approve(id) => format!("approve request {id}"),
         };
         if let Some(log) = self.recorded.as_mut() {
             log.push(what.clone());
@@ -699,7 +793,11 @@ impl App {
         let Some(s) = self.cfg.seat(&seat).cloned() else {
             return;
         };
+        let approved = matches!(act, Act::Approve(_));
         let result = match act {
+            Act::Approve(id) => {
+                crate::team::decide(&id, true, None, &self.exe).map(|said| vec![said])
+            }
             Act::Desktop => desktop::open(&self.cfg, &s, &self.exe),
             Act::Quit => desktop::quit(&self.cfg, &s),
             Act::Restart => desktop::restart(&self.cfg, &s, &self.exe),
@@ -730,6 +828,15 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("; "),
         };
+        // An approval wrote the config: show what it is now (nothing else is unsaved then, see request_key).
+        if approved
+            && let Ok(f) = self.file.reopen()
+            && let Ok(cfg) = f.config()
+        {
+            self.cfg = cfg;
+            self.file = f;
+            self.refresh();
+        }
         self.tick();
     }
 
@@ -856,6 +963,10 @@ impl App {
             self.editor_key(k);
             return;
         }
+        if self.prompt.is_some() {
+            self.prompt_key(k);
+            return;
+        }
         if let Some((c, seat, act)) = self.pending.take() {
             if k == KeyCode::Char(c) {
                 self.run_act(seat, act);
@@ -899,6 +1010,15 @@ impl App {
             }
             KeyCode::Char('d' | 't' | 'x' | 'R') if self.current() == Tab::Running && n > 0 => {
                 self.running_key(k, i);
+            }
+            KeyCode::Char('p') if self.current() == Tab::Team && n > 0 => self.team_key(i),
+            KeyCode::Char('a' | 'd') if self.current() == Tab::Requests && n > 0 => {
+                self.request_key(k, i);
+            }
+            KeyCode::Char('n') if self.current() == Tab::Vault => self.vault_key(k, None),
+            KeyCode::Char('s' | 'o' | 'x' | 'g' | 'e') if self.current() == Tab::Vault && n > 0 => {
+                let name = self.cfg.vault.keys().nth(i).cloned();
+                self.vault_key(k, name);
             }
             KeyCode::Char('t') if self.current() == Tab::Projects && n > 0 => {
                 let p = &self.projects[i];
@@ -1417,14 +1537,622 @@ impl App {
                     format!(" {help}"),
                     Style::new().fg(Color::DarkGray),
                 )),
-                Line::from(Span::styled(
-                    format!(" {}", self.msg),
-                    Style::new().fg(ACCENT),
-                )),
+                match &self.prompt {
+                    Some(p) => Line::from(vec![
+                        Span::styled(format!(" {}: ", p.label), Style::new().fg(Color::Magenta)),
+                        Span::styled(
+                            format!(
+                                "{}▏",
+                                if p.masked {
+                                    "•".repeat(p.text.chars().count())
+                                } else {
+                                    p.text.clone()
+                                }
+                            ),
+                            Style::new().add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled("  enter ok, esc cancel", Style::new().fg(Color::DarkGray)),
+                    ]),
+                    None => Line::from(Span::styled(
+                        format!(" {}", self.msg),
+                        Style::new().fg(ACCENT),
+                    )),
+                },
             ])
             .wrap(Wrap { trim: false }),
             foot,
         );
+    }
+}
+
+fn member_row(m: &crate::team::Member) -> Line<'static> {
+    let health = match m.state {
+        "live" => Health::Good,
+        "paused" => Health::Notice,
+        _ => Health::Off,
+    };
+    let mut spans = vec![
+        dot(health),
+        Span::styled(
+            format!("{:<10}", m.seat),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{:<14}", view::short_path(&m.roles.join(","), 13)),
+            Style::new().fg(Color::DarkGray),
+        ),
+        Span::styled(format!("{:<8}", m.state), Style::new().fg(color(health))),
+    ];
+    if m.unread + m.open_tasks > 0 {
+        spans.push(Span::raw(format!("✉{} ☐{}", m.unread, m.open_tasks)));
+    }
+    Line::from(spans)
+}
+
+fn request_row(r: &crate::board::Request) -> Line<'static> {
+    use crate::board::Decision;
+    let (mark, c) = match r.status {
+        Decision::Pending => ("? ", Color::Yellow),
+        Decision::Approved => ("✓ ", Color::Green),
+        Decision::Denied => ("✗ ", Color::DarkGray),
+    };
+    Line::from(vec![
+        Span::styled(mark, Style::new().fg(c)),
+        Span::styled(
+            format!("{:<10}", r.seat),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{:<6}", r.kind.as_str()),
+            Style::new().fg(Color::DarkGray),
+        ),
+        Span::styled(view::short_path(&r.name, 20), Style::new().fg(c)),
+    ])
+}
+
+fn request_card(r: &crate::board::Request) -> Vec<Line<'static>> {
+    let mut out = vec![
+        Line::from(Span::styled(
+            format!(" {} ", r.status.as_str().to_uppercase()),
+            Style::new()
+                .fg(Color::Black)
+                .bg(match r.status {
+                    crate::board::Decision::Pending => Color::Yellow,
+                    crate::board::Decision::Approved => Color::Green,
+                    crate::board::Decision::Denied => Color::DarkGray,
+                })
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::default(),
+    ];
+    let what = match r.kind {
+        crate::team::Ask::Role => format!("to fill role '{}'", r.name),
+        crate::team::Ask::Grant => format!("vault entry '{}'", r.name),
+        crate::team::Ask::Rule => format!("a rule: {}", r.name.replacen(':', " to ", 1)),
+    };
+    for (label, value) in [
+        ("seat", r.seat.clone()),
+        ("asks for", what),
+        ("why", r.why.clone().unwrap_or_else(|| "-".into())),
+        ("asked", crate::board::ago(r.at)),
+        ("id", r.id.clone()),
+    ] {
+        out.push(fact_line(&Fact {
+            label,
+            value,
+            health: Health::Good,
+        }));
+    }
+    if let Some(d) = r.decided {
+        out.push(fact_line(&Fact {
+            label: "decided",
+            value: format!(
+                "{}{}",
+                crate::board::ago(d),
+                r.reason
+                    .as_ref()
+                    .map(|x| format!(": {x}"))
+                    .unwrap_or_default()
+            ),
+            health: Health::Good,
+        }));
+    }
+    if r.status == crate::board::Decision::Pending {
+        out.push(Line::default());
+        out.push(Line::from(Span::styled(
+            "  a approves it: the config changes and is written, the seat is wired again, and it hears back. \
+             d denies it (you can give a reason).",
+            Style::new().fg(Color::DarkGray),
+        )));
+    }
+    out
+}
+
+impl App {
+    fn member_card(&self, m: &crate::team::Member) -> Vec<Line<'static>> {
+        let mut out = vec![Line::from(Span::styled(
+            format!(" {} ", m.state.to_uppercase()),
+            Style::new()
+                .fg(Color::Black)
+                .bg(match m.state {
+                    "live" => Color::Green,
+                    "paused" => Color::Yellow,
+                    _ => Color::DarkGray,
+                })
+                .add_modifier(Modifier::BOLD),
+        ))];
+        out.push(Line::default());
+        let paused = crate::board::paused(&m.seat);
+        let facts = [
+            ("roles", m.roles.join(", ")),
+            (
+                "status",
+                format!(
+                    "{}{}",
+                    m.status.clone().unwrap_or_else(|| "-".into()),
+                    m.note
+                        .as_ref()
+                        .map(|n| format!(": {n}"))
+                        .unwrap_or_default()
+                ),
+            ),
+            ("sessions", m.sessions.to_string()),
+            (
+                "last seen",
+                m.seen
+                    .map(crate::board::ago)
+                    .unwrap_or_else(|| "never".into()),
+            ),
+            ("unread", m.unread.to_string()),
+            (
+                "paused",
+                paused
+                    .map(|p| {
+                        format!(
+                            "by {} {}{}",
+                            p.by,
+                            crate::board::ago(p.at),
+                            p.reason.map(|r| format!(": {r}")).unwrap_or_default()
+                        )
+                    })
+                    .unwrap_or_else(|| "no".into()),
+            ),
+        ];
+        for (label, value) in facts {
+            out.push(fact_line(&Fact {
+                label,
+                value,
+                health: Health::Good,
+            }));
+        }
+        let tasks: Vec<_> = crate::board::tasks()
+            .into_iter()
+            .filter(|t| crate::team::for_seat(&self.cfg, t, &m.seat))
+            .collect();
+        out.push(Line::default());
+        out.push(section("tasks waiting for it"));
+        if tasks.is_empty() {
+            out.push(Line::from("  none"));
+        }
+        for t in tasks {
+            out.push(Line::from(format!(
+                "  {} [{}] {}",
+                t.id,
+                t.status.as_str(),
+                t.title
+            )));
+        }
+        out.push(Line::default());
+        out.push(section("may"));
+        for action in crate::team::Action::ALL {
+            let targets: Vec<&str> = self
+                .cfg
+                .rules
+                .iter()
+                .filter(|r| {
+                    r.allow.contains(&action)
+                        && crate::team::names_seat(&self.cfg, &r.from, &m.seat)
+                })
+                .map(|r| r.to.as_str())
+                .collect();
+            out.push(Line::from(format!(
+                "  {:<8} {}",
+                action.as_str(),
+                if targets.is_empty() {
+                    "-".to_string()
+                } else {
+                    targets.join(", ")
+                }
+            )));
+        }
+        out
+    }
+
+    fn vault_row(&self, name: &str, e: &crate::vault::Entry) -> Line<'static> {
+        let seats: Vec<&crate::config::Seat> = self
+            .cfg
+            .seats
+            .iter()
+            .filter(|s| crate::vault::granted(&self.cfg, e, &s.name))
+            .collect();
+        let missing = seats
+            .iter()
+            .any(|s| crate::vault::has(e, name, Some(&s.name)) == crate::vault::Has::Missing);
+        let health = if seats.is_empty() {
+            Health::Off
+        } else if missing {
+            Health::Notice
+        } else {
+            Health::Good
+        };
+        Line::from(vec![
+            dot(health),
+            Span::styled(
+                format!("{:<18}", view::short_path(name, 17)),
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{:<12}", e.kind.as_str()),
+                Style::new().fg(Color::DarkGray),
+            ),
+            Span::raw(format!("{} seat(s)", seats.len())),
+        ])
+    }
+
+    fn vault_card(&self, name: &str, e: &crate::vault::Entry) -> Vec<Line<'static>> {
+        use crate::vault::{Has, Kind};
+        let mut out = vec![Line::from(Span::styled(
+            name.to_string(),
+            Style::new().add_modifier(Modifier::BOLD),
+        ))];
+        let mut facts = vec![
+            ("kind", e.kind.as_str().to_string()),
+            ("note", e.note.clone().unwrap_or_else(|| "-".into())),
+            (
+                "granted",
+                if e.grant.is_empty() {
+                    "nobody".into()
+                } else {
+                    e.grant.join(", ")
+                },
+            ),
+        ];
+        match e.kind {
+            Kind::Placeholder => {
+                facts.push(("shared", e.value.clone().unwrap_or_else(|| "-".into())))
+            }
+            Kind::Secret => facts.push(("shared", has(e, name, None))),
+            Kind::Connector => {
+                if let Some(c) = &e.command {
+                    facts.push(("command", format!("{c} {}", e.args.join(" "))));
+                }
+                if let Some(u) = &e.url {
+                    facts.push(("url", u.clone()));
+                }
+                if !e.env.is_empty() {
+                    facts.push(("env", e.env.keys().cloned().collect::<Vec<_>>().join(", ")));
+                }
+                if !e.headers.is_empty() {
+                    facts.push((
+                        "headers",
+                        e.headers.keys().cloned().collect::<Vec<_>>().join(", "),
+                    ));
+                }
+            }
+        }
+        if e.kind != Kind::Connector {
+            facts.push((
+                "export",
+                if e.export {
+                    "yes: in the sessions' environment".into()
+                } else {
+                    "no (e toggles)".into()
+                },
+            ));
+        }
+        fn has(e: &crate::vault::Entry, name: &str, seat: Option<&str>) -> String {
+            crate::vault::has(e, name, seat).as_str().to_string()
+        }
+        for (label, value) in facts {
+            out.push(fact_line(&Fact {
+                label,
+                value,
+                health: Health::Good,
+            }));
+        }
+        out.push(Line::default());
+        out.push(section("seats"));
+        let mut any = false;
+        for s in &self.cfg.seats {
+            if !crate::vault::granted(&self.cfg, e, &s.name) {
+                continue;
+            }
+            any = true;
+            let h = crate::vault::has(e, name, Some(&s.name));
+            let shown = match (e.kind, h) {
+                (Kind::Placeholder, Has::Own) => format!("own: {}", e.values[&s.name]),
+                (_, h) => h.as_str().to_string(),
+            };
+            out.push(Line::from(vec![
+                Span::raw(format!("  {:<12}", s.name)),
+                Span::styled(
+                    shown,
+                    Style::new().fg(if h == Has::Missing {
+                        Color::Yellow
+                    } else {
+                        Color::Reset
+                    }),
+                ),
+            ]));
+        }
+        if !any {
+            out.push(Line::from("  none: g grants it to seats or roles"));
+        }
+        if e.kind == Kind::Secret {
+            out.push(Line::default());
+            out.push(Line::from(Span::styled(
+                "  Secret values stay in the keychain and are never shown; connectors get them when they start.",
+                Style::new().fg(Color::DarkGray),
+            )));
+        }
+        out
+    }
+
+    fn team_key(&mut self, i: usize) {
+        let Some(m) = self.team.get(i).cloned() else {
+            return;
+        };
+        let pause = crate::board::paused(&m.seat).is_none();
+        self.msg = match crate::team::set_paused(
+            &self.cfg,
+            &crate::team::Caller::Owner,
+            &m.seat,
+            pause,
+            None,
+        ) {
+            Ok(said) => said,
+            Err(e) => format!("{e:#}"),
+        };
+        self.tick();
+    }
+
+    fn request_key(&mut self, k: KeyCode, i: usize) {
+        let Some(r) = self.requests.get(i).cloned() else {
+            return;
+        };
+        if r.status != crate::board::Decision::Pending {
+            self.msg = format!("request {} is already {}", r.id, r.status.as_str());
+            return;
+        }
+        if self.dirty {
+            self.msg = "write (w) or drop your changes first: approving writes the config".into();
+            return;
+        }
+        match k {
+            KeyCode::Char('a') => {
+                self.msg = format!(
+                    "approve {} for seat '{}' ({} {})? It changes and writes the config. a again does it, any \
+                     other key doesn't",
+                    r.id,
+                    r.seat,
+                    r.kind.as_str(),
+                    r.name
+                );
+                self.pending = Some(('a', r.seat.clone(), Act::Approve(r.id)));
+            }
+            _ => {
+                self.prompt = Some(Prompt {
+                    label: format!("deny {} because (optional)", r.id),
+                    text: String::new(),
+                    masked: false,
+                    then: Then::Deny { id: r.id },
+                });
+            }
+        }
+    }
+
+    fn vault_key(&mut self, k: KeyCode, name: Option<String>) {
+        if self.from_session {
+            self.msg = "the vault is managed by a person, not from a session".into();
+            return;
+        }
+        let entry = name.as_ref().and_then(|n| self.cfg.vault.get(n)).cloned();
+        let ask = |label: String, text: String, masked: bool, then: Then| Prompt {
+            label,
+            text,
+            masked,
+            then,
+        };
+        match (k, name, entry) {
+            (KeyCode::Char('n'), ..) => {
+                self.prompt = Some(ask(
+                    "new entry: NAME and kind (placeholder, secret or connector)".into(),
+                    String::new(),
+                    false,
+                    Then::VaultNew,
+                ));
+            }
+            (_, Some(_), Some(e))
+                if e.kind == crate::vault::Kind::Connector
+                    && matches!(k, KeyCode::Char('s' | 'o' | 'x' | 'e')) =>
+            {
+                self.msg =
+                    "a connector has no value: it takes placeholders and secrets as ${NAME}".into();
+            }
+            (KeyCode::Char('s'), Some(n), Some(e)) => {
+                let secret = e.kind == crate::vault::Kind::Secret;
+                self.prompt = Some(ask(
+                    format!("shared value of {n}"),
+                    if secret {
+                        String::new()
+                    } else {
+                        e.value.clone().unwrap_or_default()
+                    },
+                    secret,
+                    Then::VaultValue {
+                        name: n,
+                        seat: None,
+                    },
+                ));
+            }
+            (KeyCode::Char('o'), Some(n), Some(_)) => {
+                self.prompt = Some(ask(
+                    format!("whose own value of {n} (seat)"),
+                    String::new(),
+                    false,
+                    Then::VaultSeat { name: n },
+                ));
+            }
+            (KeyCode::Char('x'), Some(n), Some(e)) => {
+                self.msg = match e.kind {
+                    crate::vault::Kind::Secret => match crate::vault::forget(&n, None) {
+                        Ok(true) => format!("{n}: shared value removed"),
+                        Ok(false) => format!("{n} has no shared value"),
+                        Err(e) => format!("{e:#}"),
+                    },
+                    _ => {
+                        self.change(|f, _| f.set(&["vault", &n], "value", None));
+                        format!("{n}: shared value removed (w writes it)")
+                    }
+                };
+            }
+            (KeyCode::Char('g'), Some(n), Some(e)) => {
+                self.prompt = Some(ask(
+                    format!("{n} granted to (seats, roles or *, comma-separated)"),
+                    e.grant.join(", "),
+                    false,
+                    Then::VaultGrant { name: n },
+                ));
+            }
+            (KeyCode::Char('e'), Some(n), Some(e)) => {
+                let on = !e.export;
+                self.change(|f, _| f.set(&["vault", &n], "export", on.then(|| T::from(true))));
+            }
+            _ => {}
+        }
+    }
+
+    fn prompt_key(&mut self, k: KeyCode) {
+        let Some(p) = self.prompt.as_mut() else {
+            return;
+        };
+        match k {
+            KeyCode::Char(c) => p.text.push(c),
+            KeyCode::Backspace => {
+                p.text.pop();
+            }
+            KeyCode::Esc => {
+                self.prompt = None;
+                self.msg = "not changed".into();
+            }
+            KeyCode::Enter => {
+                let p = self.prompt.take().expect("checked");
+                self.prompt_done(p.then, p.text.trim().to_string());
+            }
+            _ => {}
+        }
+    }
+
+    fn prompt_done(&mut self, then: Then, text: String) {
+        match then {
+            Then::Deny { id } => {
+                let reason = (!text.is_empty()).then_some(text);
+                self.msg = match crate::team::decide(&id, false, reason, &self.exe) {
+                    Ok(said) => said,
+                    Err(e) => format!("{e:#}"),
+                };
+                self.tick();
+            }
+            Then::VaultSeat { name } => match self.cfg.seat(&text).map(|s| s.name.clone()) {
+                Some(seat) => {
+                    let secret = self
+                        .cfg
+                        .vault
+                        .get(&name)
+                        .is_some_and(|e| e.kind == crate::vault::Kind::Secret);
+                    self.prompt = Some(Prompt {
+                        label: format!("seat '{seat}' own value of {name}"),
+                        text: String::new(),
+                        masked: secret,
+                        then: Then::VaultValue {
+                            name,
+                            seat: Some(seat),
+                        },
+                    });
+                }
+                None => self.msg = format!("no seat '{text}'"),
+            },
+            Then::VaultValue { name, seat } => {
+                let Some(e) = self.cfg.vault.get(&name).cloned() else {
+                    return;
+                };
+                if text.is_empty() {
+                    self.msg = "nothing typed; not set".into();
+                    return;
+                }
+                let whose = seat
+                    .as_ref()
+                    .map(|s| format!("seat '{s}'"))
+                    .unwrap_or_else(|| "shared".into());
+                if e.kind == crate::vault::Kind::Secret {
+                    self.msg = match crate::vault::store(&name, seat.as_deref(), &text) {
+                        Ok(()) => format!("{name}: {whose} value kept in the vault"),
+                        Err(e) => format!("not set: {e:#}"),
+                    };
+                } else {
+                    self.change(|f, _| match &seat {
+                        Some(s) => {
+                            f.set(&["vault", &name, "values"], s, Some(T::from(text.as_str())))
+                        }
+                        None => f.set(&["vault", &name], "value", Some(T::from(text.as_str()))),
+                    });
+                }
+            }
+            Then::VaultGrant { name } => {
+                let list: Vec<String> = text
+                    .split(',')
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect();
+                self.change(|f, _| {
+                    f.set(
+                        &["vault", &name],
+                        "grant",
+                        Some(crate::team::strings(&list)),
+                    )
+                });
+                if !self.msg.starts_with("not changed") {
+                    self.msg = format!(
+                        "{name} granted to {} (w writes it; the seats are wired on their next start, or seat team sync)",
+                        if list.is_empty() {
+                            "nobody".into()
+                        } else {
+                            list.join(", ")
+                        }
+                    );
+                }
+            }
+            Then::VaultNew => {
+                let mut words = text.split_whitespace();
+                let (Some(name), kind) = (words.next(), words.next().unwrap_or("secret")) else {
+                    self.msg = "type a NAME".into();
+                    return;
+                };
+                let Some(kind) = crate::vault::Kind::parse(kind) else {
+                    self.msg = format!("'{kind}' is placeholder, secret or connector");
+                    return;
+                };
+                if kind == crate::vault::Kind::Connector {
+                    self.msg = "a connector needs its command or url: seat vault add NAME --kind connector --command ... (or edit the config)".into();
+                    return;
+                }
+                let name = name.to_string();
+                self.change(|f, _| f.set(&["vault", &name], "kind", Some(T::from(kind.as_str()))));
+                if let Some(i) = self.cfg.vault.keys().position(|k| *k == name) {
+                    self.sel[self.tab] = i;
+                }
+            }
+        }
     }
 }
 
@@ -1482,6 +2210,54 @@ mod tests {
         while a.current() != tab {
             a.key(KeyCode::Right);
         }
+    }
+
+    fn typed(a: &mut App, text: &str) {
+        for c in text.chars() {
+            a.key(KeyCode::Char(c));
+        }
+        a.key(KeyCode::Enter);
+    }
+
+    #[test]
+    fn the_vault_tab_adds_entries_sets_values_and_grants_them() {
+        let (t, mut a) = app(CFG);
+        a.recorded = Some(Vec::new());
+        a.from_session = false;
+        goto(&mut a, Tab::Vault);
+        assert!(a.detail().contains("vault is empty"));
+        a.key(KeyCode::Char('n'));
+        typed(&mut a, "REGION placeholder");
+        assert!(a.cfg.vault.contains_key("REGION"), "{}", a.msg);
+        assert_eq!(a.cfg.vault["REGION"].kind, crate::vault::Kind::Placeholder);
+        a.key(KeyCode::Char('s'));
+        typed(&mut a, "eu");
+        a.key(KeyCode::Char('g'));
+        typed(&mut a, "w");
+        a.key(KeyCode::Char('o'));
+        typed(&mut a, "w");
+        assert!(
+            a.prompt.as_ref().is_some_and(|p| !p.masked),
+            "a placeholder shows as typed"
+        );
+        typed(&mut a, "us");
+        let e = &a.cfg.vault["REGION"];
+        assert_eq!(e.value.as_deref(), Some("eu"));
+        assert_eq!(e.values["w"], "us");
+        assert_eq!(e.grant, ["w"]);
+        assert!(a.detail().contains("own: us"), "{}", a.detail());
+        // A secret is typed as dots, and its value never goes into the config.
+        a.key(KeyCode::Char('n'));
+        typed(&mut a, "TOKEN secret");
+        a.key(KeyCode::Char('s'));
+        assert!(a.prompt.as_ref().is_some_and(|p| p.masked));
+        a.key(KeyCode::Esc);
+        a.key(KeyCode::Char('w'));
+        let text = std::fs::read_to_string(t.path().join("config.toml")).unwrap();
+        assert!(
+            text.starts_with("# mine") && text.contains("[vault.REGION]"),
+            "{text}"
+        );
     }
 
     #[test]

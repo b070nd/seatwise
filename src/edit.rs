@@ -61,6 +61,11 @@ impl ConfigFile {
         })
     }
 
+    /// The same file, read again (after something else changed it).
+    pub fn reopen(&self) -> Result<Self> {
+        Self::open_at(&self.path)
+    }
+
     /// The config as it would be after the pending changes.
     pub fn config(&self) -> Result<Config> {
         Config::parse(&self.doc.to_string())
@@ -210,6 +215,15 @@ impl ConfigFile {
             }
         }
         Ok(())
+    }
+
+    /// Add a `[[rule]]`.
+    pub fn add_rule(&mut self, from: &str, to: &str, allow: &[&str]) {
+        let mut t = Table::new();
+        t["from"] = value(from);
+        t["to"] = value(to);
+        t["allow"] = value(toml_edit::Array::from_iter(allow.iter().copied()));
+        self.tables("rule").push(t);
     }
 
     /// The table at `path` (e.g. `["sentinel"]`, `["preset", "review"]`), created if missing. Intermediate tables

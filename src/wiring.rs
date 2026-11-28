@@ -1,0 +1,261 @@
+//! What a seat's sessions are wired with for its team: the team tools (`seatwise`, served by `seat mcp`) when the
+//! seat fills a role, and the vault connectors granted to it.
+//!
+//! They are registered with the agent's own command (`claude mcp add-json --scope user` in the seat's config folder,
+//! `codex mcp add` in its `CODEX_HOME`), so they reach terminal, desktop and Codex sessions alike and the agent keeps
+//! its own file format. seatwise remembers what it added (`team/wired/<seat>.json`) and removes only that.
+//!
+//! The definitions name `seat` and the seat, never a value: placeholders and secrets are filled in when a connector
+//! starts (`seat vault run`), so a changed value needs no new wiring, and none lands in the seat's files.
+
+use crate::config::{Agent, Config, Seat};
+use crate::vault::Kind;
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The name the team tools are wired under.
+pub const CORE: &str = "seatwise";
+
+/// What should be wired into the seat now, as Claude Code's server definitions.
+pub fn desired(cfg: &Config, seat: &Seat, exe: &Path) -> BTreeMap<String, Value> {
+    let exe = exe.display().to_string();
+    let mut out = BTreeMap::new();
+    if crate::team::is_member(cfg, &seat.name) {
+        out.insert(
+            CORE.to_string(),
+            json!({ "type": "stdio", "command": exe, "args": ["mcp", "--seat", seat.name] }),
+        );
+    }
+    for (name, e) in crate::vault::of_seat(cfg, &seat.name) {
+        if e.kind != Kind::Connector {
+            continue;
+        }
+        let def = match crate::vault::wired_url(cfg, e, &seat.name) {
+            Some(url) => {
+                let mut d = json!({ "type": "http", "url": url });
+                if !e.headers.is_empty() {
+                    d["headersHelper"] = json!(format!(
+                        "{} vault headers {name} --seat {}",
+                        quote(&exe),
+                        seat.name
+                    ));
+                }
+                d
+            }
+            None => json!({
+                "type": "stdio",
+                "command": exe,
+                "args": ["vault", "run", name, "--seat", seat.name],
+            }),
+        };
+        out.insert(name.to_string(), def);
+    }
+    out
+}
+
+fn quote(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+    {
+        s.into()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+fn record_file(seat: &str) -> PathBuf {
+    crate::board::dir()
+        .join("wired")
+        .join(format!("{seat}.json"))
+}
+
+fn recorded(seat: &str) -> Vec<String> {
+    std::fs::read(record_file(seat))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn record(seat: &str, names: &[String]) -> Result<()> {
+    let f = record_file(seat);
+    if names.is_empty() {
+        let _ = std::fs::remove_file(f);
+        return Ok(());
+    }
+    std::fs::create_dir_all(f.parent().context("no folder")?)?;
+    std::fs::write(f, serde_json::to_vec_pretty(names)?)?;
+    Ok(())
+}
+
+/// The servers the seat's agent has now, as Claude Code's definitions (Codex's are read from its config.toml).
+fn present(seat: &Seat) -> BTreeMap<String, Value> {
+    match seat.agent {
+        Agent::Claude => std::fs::read(seat.state_file())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["mcpServers"].as_object().cloned())
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default(),
+        Agent::Codex => std::fs::read_to_string(seat.config_dir().join("config.toml"))
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get("mcp_servers").and_then(|v| v.as_table()).cloned())
+            .map(|m| {
+                m.into_iter()
+                    .map(|(k, v)| (k, serde_json::to_value(v).unwrap_or(Value::Null)))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// Whether what the agent has is what seatwise wants (only the fields seatwise sets count).
+fn same(agent: Agent, want: &Value, have: &Value) -> bool {
+    let keys: &[&str] = match agent {
+        Agent::Claude => &["type", "command", "args", "url", "headersHelper"],
+        Agent::Codex => &["command", "args", "url"],
+    };
+    keys.iter().all(|k| match (want.get(*k), have.get(*k)) {
+        (None, None) => true,
+        (Some(w), Some(h)) => w == h,
+        // An empty args list may be left out.
+        (Some(v), None) | (None, Some(v)) => v.as_array().is_some_and(Vec::is_empty),
+    })
+}
+
+/// Each wired server and how it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wire {
+    Current,
+    Missing,
+    /// Wired, but with another definition (an older `seat`, a moved binary).
+    Stale,
+    /// Wired by seatwise but no longer wanted.
+    Extra,
+    /// The seat has its own server under the name a connector wants; left alone.
+    Taken,
+}
+
+pub fn state(cfg: &Config, seat: &Seat, exe: &Path) -> Vec<(String, Wire)> {
+    let want = desired(cfg, seat, exe);
+    let have = present(seat);
+    let mine = recorded(&seat.name);
+    let mut out: Vec<(String, Wire)> = want
+        .iter()
+        .map(|(n, w)| {
+            let s = match have.get(n) {
+                None => Wire::Missing,
+                Some(h) if same(seat.agent, w, h) => Wire::Current,
+                Some(_) if mine.contains(n) || n == CORE => Wire::Stale,
+                Some(_) => Wire::Taken,
+            };
+            (n.clone(), s)
+        })
+        .collect();
+    for n in mine {
+        if !want.contains_key(&n) && have.contains_key(&n) {
+            out.push((n, Wire::Extra));
+        }
+    }
+    out
+}
+
+fn agent(seat: &Seat, args: &[String]) -> Result<()> {
+    let out = crate::launch::seat_command(seat)?
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .with_context(|| format!("running {}", seat.agent.binary()))?;
+    if !out.status.success() {
+        bail!(
+            "`{} {}` failed: {}",
+            seat.agent.binary(),
+            args.iter().take(3).cloned().collect::<Vec<_>>().join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+fn add(seat: &Seat, name: &str, def: &Value) -> Result<()> {
+    let s = |x: &str| x.to_string();
+    let args: Vec<String> = match seat.agent {
+        Agent::Claude => vec![
+            s("mcp"),
+            s("add-json"),
+            s("--scope"),
+            s("user"),
+            s(name),
+            def.to_string(),
+        ],
+        Agent::Codex => {
+            let mut a = vec![s("mcp"), s("add"), s(name)];
+            if let Some(url) = def["url"].as_str() {
+                a.extend([s("--url"), s(url)]);
+            } else {
+                // Codex starts servers with a small environment: tell `seat mcp` which seat it serves.
+                a.extend([
+                    s("--env"),
+                    format!("{}={}", "SEATWISE_SEAT", seat.name),
+                    s("--"),
+                ]);
+                a.push(def["command"].as_str().unwrap_or_default().to_string());
+                for x in def["args"].as_array().into_iter().flatten() {
+                    a.push(x.as_str().unwrap_or_default().to_string());
+                }
+            }
+            a
+        }
+    };
+    agent(seat, &args)
+}
+
+fn remove(seat: &Seat, name: &str) -> Result<()> {
+    let args: Vec<String> = match seat.agent {
+        Agent::Claude => ["mcp", "remove", "--scope", "user", name]
+            .map(String::from)
+            .to_vec(),
+        Agent::Codex => ["mcp", "remove", name].map(String::from).to_vec(),
+    };
+    agent(seat, &args)
+}
+
+/// Bring the seat's wiring in line with the config: add what's missing or outdated, remove what seatwise added and
+/// is no longer wanted. Cheap when nothing changed (it only reads the agent's file).
+pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
+    let mine = recorded(&seat.name);
+    let want = desired(cfg, seat, exe);
+    if want.is_empty() && mine.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut notes = Vec::new();
+    let mut wired = Vec::new();
+    for (name, state) in state(cfg, seat, exe) {
+        match state {
+            Wire::Current => wired.push(name),
+            Wire::Missing => {
+                add(seat, &name, &want[&name])?;
+                notes.push(format!("wired '{name}' into seat '{}'", seat.name));
+                wired.push(name);
+            }
+            Wire::Stale => {
+                remove(seat, &name)?;
+                add(seat, &name, &want[&name])?;
+                notes.push(format!("rewired '{name}' in seat '{}'", seat.name));
+                wired.push(name);
+            }
+            Wire::Extra => {
+                remove(seat, &name)?;
+                notes.push(format!("unwired '{name}' from seat '{}'", seat.name));
+            }
+            Wire::Taken => notes.push(format!(
+                "seat '{}' has its own MCP server '{name}'; the vault connector of that name isn't wired there",
+                seat.name
+            )),
+        }
+    }
+    record(&seat.name, &wired)?;
+    Ok(notes)
+}

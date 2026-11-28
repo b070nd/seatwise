@@ -100,6 +100,16 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     if !probe_only && cfg.enforcement_of(seat) != Enforcement::Off {
         ensure_hooks(cfg, seat)?;
     }
+    if !probe_only {
+        // The team tools and the vault connectors granted to the seat; a failure is said, the start goes on.
+        match std::env::current_exe()
+            .map_err(anyhow::Error::from)
+            .and_then(|exe| crate::wiring::ensure(cfg, seat, &exe))
+        {
+            Ok(notes) => notes.iter().for_each(|n| note_line(n)),
+            Err(e) => note_line(&format!("team wiring not updated: {e:#}")),
+        }
+    }
     for note in share::apply(cfg, seat)? {
         note_line(&note);
     }
@@ -117,6 +127,10 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     crate::sentinel::on_start(cfg, seat, &cwd);
 
     let mut cmd = seat_command(seat)?;
+    // Vault entries marked `export`: in this session's environment.
+    for (k, v) in crate::vault::session_env(cfg, &seat.name) {
+        cmd.env(k, v);
+    }
     let resolved = crate::preset::resolve(cfg, seat, &cwd);
     let mut session = json!({});
     if let Some(name) = &resolved.preset {
