@@ -1629,6 +1629,7 @@ fn request_card(r: &crate::board::Request) -> Vec<Line<'static>> {
         crate::team::Ask::Role => format!("to fill role '{}'", r.name),
         crate::team::Ask::Grant => format!("vault entry '{}'", r.name),
         crate::team::Ask::Rule => format!("a rule: {}", r.name.replacen(':', " to ", 1)),
+        crate::team::Ask::Sandbox => format!("a looser sandbox: {}", r.name),
     };
     for (label, value) in [
         ("seat", r.seat.clone()),
@@ -1695,6 +1696,13 @@ impl App {
                         .map(|n| format!(": {n}"))
                         .unwrap_or_default()
                 ),
+            ),
+            (
+                "sandbox",
+                self.cfg
+                    .seat(&m.seat)
+                    .map(|s| crate::sandbox::label(&self.cfg, s))
+                    .unwrap_or_else(|| "-".into()),
             ),
             ("sessions", m.sessions.to_string()),
             (

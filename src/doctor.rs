@@ -35,6 +35,8 @@ pub enum Fix {
     Skills(String),
     /// Wire the team tools and granted connectors into the seat (`seat team sync`).
     Wiring(String),
+    /// Bring the seat's sandbox setting to its level (`seat sandbox`).
+    Sandbox(String),
 }
 
 fn finding(level: Level, message: impl Into<String>) -> Finding {
@@ -165,6 +167,24 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 message: format!("seat '{n}': team wiring: {}", wiring.join("; ")),
                 fix: Some(Fix::Wiring(n.clone())),
             });
+        }
+        match crate::sandbox::state(cfg, seat) {
+            crate::sandbox::State::Current => {}
+            crate::sandbox::State::Differs(l) => out.push(Finding {
+                level: Level::Warn,
+                message: format!(
+                    "seat '{n}': should run at sandbox {}, but its settings don't say so yet (its next start sets it)",
+                    l.as_str()
+                ),
+                fix: Some(Fix::Sandbox(n.clone())),
+            }),
+            crate::sandbox::State::Leftover => out.push(Finding {
+                level: Level::Warn,
+                message: format!(
+                    "seat '{n}': the config has no sandbox level any more, but the one seatwise wrote is still in its settings"
+                ),
+                fix: Some(Fix::Sandbox(n.clone())),
+            }),
         }
         if crate::team::is_member(cfg, n) {
             for (name, e) in crate::vault::of_seat(cfg, n) {
@@ -686,6 +706,12 @@ pub fn fix(cfg: &Config, exe: &Path, findings: &[Finding]) -> anyhow::Result<Vec
                 let seat = cfg.seat(name).expect("validated config");
                 for note in crate::wiring::ensure(cfg, seat, exe)? {
                     done.push(note);
+                }
+            }
+            Some(Fix::Sandbox(name)) => {
+                let seat = cfg.seat(name).expect("validated config");
+                if let Some(note) = crate::sandbox::enforce(cfg, seat)? {
+                    done.push(format!("seat '{name}': {note}"));
                 }
             }
             Some(Fix::Skills(name)) => {

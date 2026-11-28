@@ -120,6 +120,7 @@ email = "me@example.com"             # `seat pin work` fills org_uuid, org_name 
 share = ["skills/code-review", "agents"]
 # enforcement = "strict"             # overrides the global level for this seat
 # compact = "sharp"                  # overrides the global compaction tier for this seat
+# sandbox = "write"                  # read, write or full, in the agent's own sandbox (`seat sandbox`); unset: left alone
 # The seat's home repo (`seat home init work` creates it): its skills, AGENTS.md and pointers to its own repos.
 # home = "~/work-home"
 # Where links (including /login) go: "system" (default browser, the default), "copy" (clipboard),
@@ -176,6 +177,7 @@ owner = "any"
 # [role.dev]
 # seats = ["personal"]
 # topics = ["builds"]          # a message to "#builds" reaches this role
+# sandbox = "write"            # the loosest sandbox its seats run at: a role only tightens a seat's
 # read = ["specs"]
 #
 # [source.specs]

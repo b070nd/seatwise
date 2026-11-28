@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Sandboxes. `sandbox = "read" | "write" | "full"` on a seat or a role is kept in the agent's own sandbox setting:
+  Claude Code's `sandbox` settings (with `read` also denying its file-writing tools), Codex's `sandbox_mode`. A role
+  only tightens: the strictest level among a seat and its roles wins. `seat run` passes it with every Claude Code
+  session after presets and profiles. A seat whose sandbox can't be written doesn't start. Removing the level takes back
+  exactly what seatwise wrote. `seat sandbox [seat] [level|off]` shows or sets it (not from a session), `seat doctor`
+  reports and fixes a mismatch, the TUI and the `team` tool show it, a team seat can ask for a looser level with the
+  `request` tool, and `seat team work` names it in the worker's prompt.
+
 ## [0.10.0] - 2026-11-28
 
 ### Added

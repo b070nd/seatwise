@@ -27,6 +27,7 @@ pub mod preset;
 pub mod privacy;
 pub mod ps;
 pub mod runlog;
+pub mod sandbox;
 pub mod sentinel;
 pub mod share;
 pub mod shell;

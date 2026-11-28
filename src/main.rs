@@ -158,6 +158,15 @@ enum Cmd {
         seat: Option<String>,
         value: Option<String>,
     },
+    /// How far each seat's sessions may reach, kept in the agent's own sandbox: read (writes nothing), write (its
+    /// folder and the temp folder only) or full (no sandbox); off leaves the agent's setting alone. A seat's roles
+    /// can only make it stricter. Without a level, show it
+    Sandbox {
+        /// A seat (without it: every seat)
+        seat: Option<String>,
+        /// read, write, full or off
+        level: Option<String>,
+    },
     /// How much of each seat's 5-hour and weekly limits is used (asks Anthropic with each seat's own login)
     Usage { seats: Vec<String> },
     /// Bring setup over from another tool
@@ -743,6 +752,69 @@ fn compact_cmd(seat: Option<String>, value: Option<String>) -> Result<i32> {
             Ok(0)
         }
     }
+}
+
+/// `seat sandbox [seat] [level]`.
+fn sandbox_cmd(seat: Option<String>, level: Option<String>) -> Result<i32> {
+    use seatwise::sandbox;
+    let cfg = Config::load()?;
+    let Some(level) = level else {
+        let seats: Vec<&Seat> = match seat.as_deref() {
+            None | Some("all") => cfg.seats.iter().collect(),
+            Some(s) => vec![cfg.seat_named(s)?],
+        };
+        for s in seats {
+            let pending = match sandbox::state(&cfg, s) {
+                sandbox::State::Current => "",
+                _ => " (not in its settings yet: its next start, or `seat doctor --fix`)",
+            };
+            outln!("{:<8} {}{pending}", s.name, sandbox::label(&cfg, s));
+        }
+        let levels: Vec<String> = sandbox::LEVELS
+            .iter()
+            .map(|l| format!("{} ({})", l.as_str(), l.what()))
+            .collect();
+        outln!("levels   {}, or off", levels.join(", "));
+        return Ok(0);
+    };
+    if seatwise::privacy::agent() || std::env::var_os("SEATWISE_SEAT").is_some() {
+        bail!(
+            seatwise::error::UserError::new(
+                "a seat's sandbox is set by a person, not from a session"
+            )
+            .resolution(
+                "Run it in your own terminal; a session asks with the seatwise `request` tool"
+            )
+        );
+    }
+    let Some(name) = seat.filter(|s| s != "all") else {
+        bail!(seatwise::error::UserError::new(
+            "name the seat: `seat sandbox <seat> <level>`"
+        ));
+    };
+    let off = level.eq_ignore_ascii_case("off");
+    let parsed = if off {
+        None
+    } else {
+        Some(sandbox::parse(&level)?)
+    };
+    let name = cfg.seat_named(&name)?.name.clone();
+    let mut file = ConfigFile::open()?;
+    file.set_seat_value(&name, "sandbox", parsed.map(|l| l.as_str().into()))?;
+    file.save()?;
+    let cfg = Config::load()?;
+    let s = cfg.seat(&name).expect("checked");
+    let note = match sandbox::enforce(&cfg, s)? {
+        Some(_) => ", written to its settings",
+        None => "",
+    };
+    outln!("seat '{name}': sandbox {}{note}", sandbox::label(&cfg, s));
+    if let (Some(want), Some(e)) = (parsed, sandbox::of(&cfg, s))
+        && e.level < want
+    {
+        outln!("  {} keeps it stricter than {}", e.from, want.as_str());
+    }
+    Ok(0)
 }
 
 fn main() -> ExitCode {
@@ -1408,6 +1480,7 @@ fn run(cmd: Cmd) -> Result<i32> {
             compact_cmd(Some(seat_name), Some(name))
         }
         Cmd::Compact { seat, value } => compact_cmd(seat, value),
+        Cmd::Sandbox { seat, level } => sandbox_cmd(seat, level),
         Cmd::Profile { seat, name, usage } => {
             let cfg = Config::load()?;
             let seat = cfg.seat_named(&seat)?;
@@ -2340,6 +2413,14 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
         Some(TeamCmd::Sync { seats }) => {
             let mut failed = false;
             for seat in pick_seats(&cfg, &seats)? {
+                match seatwise::sandbox::enforce(&cfg, seat) {
+                    Ok(Some(n)) => outln!("seat '{}': {n}", seat.name),
+                    Ok(None) => {}
+                    Err(e) => {
+                        failed = true;
+                        errln!("seat '{}': {e:#}", seat.name);
+                    }
+                }
                 match seatwise::wiring::ensure(&cfg, seat, exe) {
                     Ok(notes) if notes.is_empty() => outln!("seat '{}': up to date", seat.name),
                     Ok(notes) => notes.iter().for_each(|n| outln!("{n}")),

@@ -123,6 +123,12 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
             seat.hooks_file().display()
         ));
     }
+    // A seat that should run sandboxed doesn't start without its sandbox in place (fails closed).
+    if let Some(note) = crate::sandbox::enforce(cfg, seat)
+        .with_context(|| format!("seat '{}': sandbox not set, so not started", seat.name))?
+    {
+        note_line(&note);
+    }
 
     crate::sentinel::on_start(cfg, seat, &cwd);
 
@@ -176,6 +182,15 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         let profile = crate::plan::settings_of(cfg, name)
             .with_context(|| format!("unknown profile '{name}'"))?;
         crate::plan::merge(&mut session, &profile);
+    }
+    // The sandbox comes last, so neither a preset nor a profile loosens it, and beats project and local settings.
+    if seat.agent == Agent::Claude
+        && let Some(e) = crate::sandbox::of(cfg, seat)
+    {
+        crate::sandbox::add(
+            &mut session,
+            &crate::sandbox::claude_settings(cfg, seat, e.level),
+        );
     }
     // Variables Claude Code reads only from the launch environment can't travel in `--settings`: export them.
     if let Some(env) = session["env"].as_object() {

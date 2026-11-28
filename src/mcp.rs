@@ -250,9 +250,9 @@ fn tools() -> Value {
         {
             "name": "request",
             "title": "Ask for access",
-            "description": "Ask for something you found missing: kind role (name: the role), grant (name: a vault placeholder, secret or connector) or rule (name: action:target, e.g. task:reviewer). A person approves or denies it; you hear back in your inbox.",
+            "description": "Ask for something you found missing: kind role (name: the role), grant (name: a vault placeholder, secret or connector) rule (name: action:target, e.g. task:reviewer) or sandbox (name: the level you need, write or full). A person approves or denies it; you hear back in your inbox.",
             "inputSchema": { "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["role", "grant", "rule"] },
+                "kind": { "type": "string", "enum": ["role", "grant", "rule", "sandbox"] },
                 "name": s("What you ask for"),
                 "why": s("Why you need it"),
             }, "required": ["kind", "name"] },
@@ -363,8 +363,9 @@ pub fn call(seat: &str, name: &str, args: &Value) -> Result<String> {
         "task" => task_call(&cfg, seat, &me, args),
         "source" => source_call(&cfg, seat, args),
         "request" => {
-            let kind = Ask::parse(need(args, "kind")?)
-                .ok_or_else(|| crate::error::UserError::new("kind is role, grant or rule"))?;
+            let kind = Ask::parse(need(args, "kind")?).ok_or_else(|| {
+                crate::error::UserError::new("kind is role, grant, rule or sandbox")
+            })?;
             let r = team::request(
                 &cfg,
                 seat,
@@ -733,6 +734,14 @@ fn team_text(cfg: &Config, seat: &str) -> String {
             } else {
                 targets.join(", ")
             }
+        );
+    }
+    if let Some(e) = cfg.seat(seat).and_then(|s| crate::sandbox::of(cfg, s)) {
+        out += &format!(
+            "  sandbox  {} ({}), set by {}\n",
+            e.level.as_str(),
+            e.level.what(),
+            e.from
         );
     }
     let (read, write) = team::sources_of(cfg, seat);

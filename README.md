@@ -133,7 +133,7 @@ How every command reads its arguments:
 | [Set up seats](#set-up-seats) | `init`, `add`, `login`, `pin`, `config-path`, `enable`, `disable` |
 | [Give folders to seats](#give-folders-to-seats) | `link`, `unlink`, `owner`, `import projects` |
 | [Start sessions](#start-sessions) | `run`, `shell-init`, `shim`, `completions` |
-| [Turn on isolation](#turn-on-isolation) | `install-hooks`, `log`, `doctor` |
+| [Turn on isolation](#turn-on-isolation) | `install-hooks`, `sandbox`, `log`, `doctor` |
 | [See what's going on](#see-whats-going-on) | `list`, `show`, `projects`, `ps`, `explain`, `usage` |
 | [Plans, usage and compaction](#plans-usage-and-compaction) | `profile`, `compact`, `run --with` |
 | [Share skills and agents](#share-skills-and-agents) | `share`, `skills`, `home` |
@@ -348,6 +348,48 @@ $ seat doctor --fix
 
 `seat doctor --fix` repairs every finding marked `[--fix]`. Doctor exits 1 while any error is left, so it also works as
 a check in a script.
+
+### Sandboxes
+
+The folder guard catches mistakes. For a hard boundary, give a seat a sandbox: seatwise keeps it in the agent's own
+sandbox setting, so the operating system enforces it.
+
+| Level | Claude Code | Codex |
+|---|---|---|
+| `read` | sandbox on; commands can't write in your home folder or the seat's folders; Edit, Write and NotebookEdit denied | `read-only` |
+| `write` | sandbox on; commands write in the session's folder and the temp folder only | `workspace-write` |
+| `full` | sandbox off | `danger-full-access` |
+
+```toml
+[[seat]]
+name = "frontier"
+sandbox = "write"
+
+[role.review]               # a role only makes it stricter
+seats = ["frontier"]
+sandbox = "read"
+```
+
+```console
+$ seat sandbox                       # each seat's level and what set it
+$ seat sandbox frontier write        # or read, full, off
+```
+
+- **The strictest level wins.** A seat runs at the strictest of its own level and its roles' levels. A role never
+  loosens a seat.
+- **Kept in the agent's settings.** For Claude Code that is the `sandbox` block of the seat's `settings.json`. In the
+  sandbox, Bash commands run without a permission prompt and can't be retried outside it. For Codex it is
+  `sandbox_mode` in its `config.toml`. The desktop app and tools that start the agent get it too.
+- **Beats project and local settings.** `seat run` passes the level again with every Claude Code session, after presets
+  and `--with` profiles, so they can't loosen it.
+- **Nothing you set yourself is lost.** Unset, the agent's own sandbox setting is left alone. Set `off`, or remove the
+  level, and seatwise takes back exactly what it wrote. Your own settings, such as allowed network hosts, stay.
+- **It fails closed.** A seat whose sandbox can't be written doesn't start. `seat doctor` reports a seat whose settings
+  don't match, and `--fix` puts them back.
+- **Only a person changes it.** `seat sandbox <seat> <level>` is refused from inside a session. A team seat that needs
+  more can ask with the `request` tool (see [Requests](#requests)).
+- **The sandbox is the agent's.** Claude Code's sandbox covers Bash and the commands it starts. Its file tools follow
+  permission rules instead, which is why `read` also denies them. MCP servers and hooks run outside it.
 
 ### See what's going on
 
@@ -906,7 +948,7 @@ The tools a session gets:
 | `send` | A message to a seat, a role, a `#topic` or `*`. |
 | `task` | The task board: `new` (with `then`: the next steps of a chain), `next`, `claim`, `done`, `fail`, `cancel`, `reopen`, `show`, `list`. |
 | `source` | List, read and write the shared sources your roles name. Paths stay inside the source. |
-| `request` | Ask for a role, a vault entry or a rule (`task:review`). You approve or deny it. |
+| `request` | Ask for a role, a vault entry, a rule (`task:review`) or a looser sandbox (`write`). You approve or deny it. |
 | `manage` | Pause or resume a seat (with a rule that allows `manage`). |
 
 What this gives you:
@@ -927,6 +969,8 @@ What this gives you:
   role, topic and `*` messages and tasks from reaching the seat, and it can't claim tasks. Its session is told to finish
   its step and stop. `seat team resume` brings it back. Config changes, such as roles, rules or grants, reach running
   sessions on their next tool call.
+- **Sandboxed roles.** `sandbox = "read"` on a role keeps every seat in it from writing, whatever the seat allows (see
+  [Sandboxes](#sandboxes)). A worker's prompt names its sandbox and tells it to ask rather than work around it.
 - **Unattended workers.** `seat team work <seat>` claims the seat's waiting tasks one at a time. It runs the seat's
   CLI on each one, without anyone typing, in the task's folder. A session that ends without finishing its task fails
   it, so whoever handed it over hears back. Pass agent flags after `--`, for example `-- --permission-mode acceptEdits`.
@@ -940,6 +984,7 @@ what it can do. Requests appear in `seat tui` (Requests tab, `a` approves, `d` d
 - **Approving** changes the config (comments kept) and wires the seat again. The seat hears back in its inbox, and the
   change applies on its next tool call.
 - **Only a person decides.** A session can't approve its own request, and neither can any other session.
+- **A sandbox request** sets the seat's own level. A role's level can't be asked past: change the role instead.
 
 ### The vault
 
@@ -1054,7 +1099,7 @@ Org UUIDs, org names, emails, account ids and login tokens are read only from yo
 - Enforcement is off unless you turn it on. Without it, folders only decide which seat `seat run auto` picks.
 - File tools (Read, Edit, Write, Glob, Grep, LS, NotebookEdit) are checked exactly, including nested folders and symlinks.
 - Shell commands (Bash, PowerShell) are scanned for absolute and home-relative paths only; relative paths such as `../other`
-  or paths built at runtime are not caught. Pair seatwise with Claude Code's sandbox if you need a hard boundary.
+  or paths built at runtime are not caught. Give the seat a [sandbox](#sandboxes) if you need a hard boundary.
 - The hooks guard Claude Code sessions. They don't stop you, or other programs, from opening the folders.
 - For seats whose `link` is not `"system"`, `BROWSER` is set to the `seat` binary; keep it installed at a path without spaces.
 
@@ -1085,7 +1130,8 @@ agent trying to switch seats or lift the guard from inside its session.
 
 It does not protect against:
 
-- **A hostile program.** It is not a sandbox. Pair it with Claude Code's sandbox for a hard boundary.
+- **A hostile program.** The guard is not a sandbox. Give seats a [sandbox](#sandboxes), the agent's own, for a hard
+  boundary.
 - **The agent binary.** seatwise trusts the `claude` and `codex` it finds on `PATH` (or in `SEATWISE_CLAUDE` /
   `SEATWISE_CODEX`). It doesn't verify them.
 - **The network.** Sessions can reach any host the agent can.

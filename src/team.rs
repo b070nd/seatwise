@@ -37,6 +37,9 @@ pub struct Role {
     /// Sources the role may read and write.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub write: Vec<String>,
+    /// The loosest sandbox the role's seats run at: a role makes a seat's sandbox stricter, never looser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<crate::sandbox::Level>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -439,6 +442,9 @@ pub struct Member {
     pub sessions: usize,
     pub unread: usize,
     pub open_tasks: usize,
+    /// The sandbox level its sessions run at, when seatwise manages one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<&'static str>,
 }
 
 pub fn roster(cfg: &Config) -> Vec<Member> {
@@ -468,6 +474,7 @@ pub fn roster(cfg: &Config) -> Vec<Member> {
                 sessions: beats.len(),
                 unread: board::unread_count(&s.name),
                 open_tasks: tasks.iter().filter(|t| for_seat(cfg, t, &s.name)).count(),
+                sandbox: crate::sandbox::of(cfg, s).map(|e| e.level.as_str()),
             }
         })
         .collect()
@@ -808,6 +815,8 @@ pub enum Ask {
     Grant,
     /// A rule: `name` is "action:target", e.g. "task:reviewer".
     Rule,
+    /// A looser sandbox: `name` is the level, e.g. "write".
+    Sandbox,
 }
 
 impl Ask {
@@ -816,11 +825,12 @@ impl Ask {
             Ask::Role => "role",
             Ask::Grant => "grant",
             Ask::Rule => "rule",
+            Ask::Sandbox => "sandbox",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [Ask::Role, Ask::Grant, Ask::Rule]
+        [Ask::Role, Ask::Grant, Ask::Rule, Ask::Sandbox]
             .into_iter()
             .find(|a| a.as_str() == s)
     }
@@ -870,7 +880,41 @@ pub fn request(
                 bail!(UserError::new(format!("seat '{seat}' may already do that")));
             }
         }
+        Ask::Sandbox => {
+            let level = crate::sandbox::parse(name)?;
+            let s = cfg.seat_named(seat)?;
+            match crate::sandbox::of(cfg, s) {
+                None => bail!(UserError::new(format!(
+                    "seat '{seat}' has no sandbox from seatwise; its agent's own setting applies"
+                ))),
+                Some(e) if e.level >= level => bail!(UserError::new(format!(
+                    "seat '{seat}' already runs at {} (set by {})",
+                    e.level.as_str(),
+                    e.from
+                ))),
+                Some(_) => {}
+            }
+            if let Some((cap, role)) = crate::sandbox::role_cap(cfg, seat)
+                && cap < level
+            {
+                bail!(
+                    UserError::new(format!(
+                        "role '{role}' keeps seat '{seat}' at {}; a request can't go past a role",
+                        cap.as_str()
+                    ))
+                    .resolution(
+                        "Ask for work that fits the sandbox, or for a role whose sandbox allows it"
+                    )
+                );
+            }
+        }
     }
+    let name = if kind == Ask::Sandbox {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_string()
+    };
+    let name = name.as_str();
     if let Some(r) = board::requests().into_iter().find(|r| {
         r.seat == seat && r.kind == kind && r.name == name && r.status == board::Decision::Pending
     }) {
@@ -935,6 +979,9 @@ pub fn decide(
         file.save()?;
         let cfg = file.config()?;
         if let Some(seat) = cfg.seat(&r.seat) {
+            if let Some(note) = crate::sandbox::enforce(&cfg, seat)? {
+                crate::runlog::line(&note);
+            }
             for note in crate::wiring::ensure(&cfg, seat, exe)? {
                 crate::runlog::line(&note);
             }
@@ -991,6 +1038,19 @@ pub fn apply(file: &mut crate::edit::ConfigFile, cfg: &Config, r: &Request) -> R
             file.add_rule(&r.seat, &to.label(), &[action.as_str()]);
             Ok(())
         }
+        Ask::Sandbox => {
+            let level = crate::sandbox::parse(&r.name)?;
+            if let Some((cap, role)) = crate::sandbox::role_cap(cfg, &r.seat)
+                && cap < level
+            {
+                bail!(UserError::new(format!(
+                    "role '{role}' keeps seat '{}' at {}: change the role's sandbox instead",
+                    r.seat,
+                    cap.as_str()
+                )));
+            }
+            file.set_seat(&r.seat, "sandbox", level.as_str())
+        }
     }
 }
 
@@ -1016,11 +1076,20 @@ pub struct WorkOptions {
 }
 
 /// The prompt a worker session starts with.
-pub fn work_prompt(t: &Task) -> String {
+pub fn work_prompt(t: &Task, sandbox: Option<crate::sandbox::Level>) -> String {
+    let fence = match sandbox {
+        Some(l) if l != crate::sandbox::Level::Full => format!(
+            "\n\nYour sandbox is {} ({}). If the task needs more, don't work around it: call the seatwise \
+             `request` tool with kind \"sandbox\" and say why, then fail the task with what is blocked.",
+            l.as_str(),
+            l.what()
+        ),
+        _ => String::new(),
+    };
     format!(
         "Team task {id} from {from}: {title}\n\n{body}\n\nDo it in this folder. Look at your seatwise inbox first. \
          When you are finished, call the seatwise `task` tool with action \"done\" (or \"fail\" if it can't be done), \
-         id \"{id}\" and your result: what you did, what changed and where, and what is left.",
+         id \"{id}\" and your result: what you did, what changed and where, and what is left.{fence}",
         id = t.id,
         from = t.from,
         title = t.title,
@@ -1077,7 +1146,7 @@ pub fn work(cfg_seat: &str, opts: &WorkOptions, exe: &std::path::Path) -> Result
             task.id,
             task.title
         );
-        let prompt = work_prompt(&task);
+        let prompt = work_prompt(&task, crate::sandbox::of(&cfg, &seat).map(|e| e.level));
         let mut args: Vec<String> = vec!["run".into(), seat.name.clone(), "--".into()];
         match seat.agent {
             crate::config::Agent::Claude => args.extend([

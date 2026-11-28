@@ -477,6 +477,11 @@ pub fn open(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
             crate::compact::label(t)
         ));
     }
+    if let Some(n) = crate::sandbox::enforce(cfg, seat)
+        .with_context(|| format!("seat '{}': sandbox not set, so not opened", seat.name))?
+    {
+        notes.push(n);
+    }
     match crate::wiring::ensure(cfg, seat, exe) {
         Ok(n) => notes.extend(n),
         Err(e) => notes.push(format!("team wiring not updated: {e:#}")),

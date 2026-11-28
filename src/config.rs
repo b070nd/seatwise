@@ -445,6 +445,10 @@ pub struct Seat {
     /// Overrides the global `compact` for this seat; `"off"` leaves its settings alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<Compact>,
+    /// How far the seat's sessions may reach: read, write or full, kept in the agent's own sandbox setting.
+    /// Its roles can only make it stricter. Unset: seatwise leaves the agent's sandbox alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<crate::sandbox::Level>,
     /// `"system"` (default), `"copy"`, or a command such as `["firefox", "-P", "work", "{url}"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<LinkSetting>,
@@ -512,6 +516,7 @@ impl Default for Seat {
             share: vec![],
             enforcement: None,
             compact: None,
+            sandbox: None,
             link: None,
             desktop: None,
         }

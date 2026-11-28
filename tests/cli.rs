@@ -3009,3 +3009,128 @@ fn vault_values_reach_connectors_and_never_the_config_or_the_seats_files() {
     let state = fs::read_to_string(e.home.join(".seat-b/.claude.json")).unwrap();
     assert!(!state.contains("\"tools\""), "{state}");
 }
+
+#[test]
+fn sandboxes_sit_on_seats_roles_only_tighten_and_seatwise_takes_back_what_it_wrote() {
+    let e = team_env();
+    let cfg = read(&e.config).replace(
+        "topics = [\"builds\"]",
+        "topics = [\"builds\"]\nsandbox = \"read\"",
+    );
+    fs::write(
+        &e.config,
+        cfg + "\n[[seat]]\nname = \"c\"\nagent = \"codex\"\nconfig_dir = \"~/.seat-c\"\n",
+    )
+    .unwrap();
+    let json = |p: &str| -> serde_json::Value {
+        serde_json::from_str(&read(&e.home.join(p))).unwrap_or(serde_json::json!({}))
+    };
+    let mine =
+        serde_json::json!({ "model": "x", "permissions": { "deny": ["Bash(rm *)", "Edit"] } });
+    fs::write(e.home.join(".seat-a/settings.json"), mine.to_string()).unwrap();
+
+    // On the seat: written into the agent's own setting, the user's own settings kept.
+    let t = ok(&e.seat("", &["sandbox", "a", "write"]).output().unwrap());
+    assert!(t.contains("sandbox write") && t.contains("written"), "{t}");
+    assert!(read(&e.config).contains("sandbox = \"write\""));
+    let s = json(".seat-a/settings.json");
+    assert_eq!(s["sandbox"]["enabled"], true, "{s}");
+    assert_eq!(s["sandbox"]["allowUnsandboxedCommands"], false, "{s}");
+    assert_eq!(s["model"], "x");
+
+    // Every session gets it too, where it beats project settings and profiles.
+    let t = ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(t.contains("\"autoAllowBashIfSandboxed\":true"), "{t}");
+
+    // Changed by hand: doctor says so, the next start puts it back.
+    fs::write(
+        e.home.join(".seat-a/settings.json"),
+        r#"{"model":"x","permissions":{"deny":["Bash(rm *)","Edit"]},"sandbox":{"enabled":false}}"#,
+    )
+    .unwrap();
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(t.contains("should run at sandbox write"), "{t}");
+    let t = ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(t.contains("sandbox write"), "{t}");
+    assert_eq!(json(".seat-a/settings.json")["sandbox"]["enabled"], true);
+
+    // A role only tightens: dev keeps b at read whatever the seat says.
+    let t = ok(&e.seat("", &["sandbox", "b", "full"]).output().unwrap());
+    assert!(t.contains("role 'dev' keeps it stricter"), "{t}");
+    let s = json(".seat-b/settings.json");
+    assert_eq!(s["sandbox"]["enabled"], true, "{s}");
+    assert!(
+        s["sandbox"]["filesystem"]["denyWrite"][0].is_string(),
+        "{s}"
+    );
+    assert!(
+        s["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .contains(&"Write".into())
+    );
+    let (team, _) = e.tool("b", "team", serde_json::json!({}));
+    assert!(
+        team.contains("sandbox  read") && team.contains("role 'dev'"),
+        "{team}"
+    );
+
+    // A seat asks for more; a role's cap can't be asked past, the seat's own level can.
+    let (said, err) = e.tool(
+        "b",
+        "request",
+        serde_json::json!({"kind": "sandbox", "name": "write"}),
+    );
+    assert!(err && said.contains("role 'dev' keeps"), "{said}");
+    let (said, err) = e.tool(
+        "a",
+        "request",
+        serde_json::json!({"kind": "sandbox", "name": "read"}),
+    );
+    assert!(err && said.contains("already runs at write"), "{said}");
+    let (said, err) = e.tool(
+        "a",
+        "request",
+        serde_json::json!({"kind": "sandbox", "name": "full", "why": "docker"}),
+    );
+    assert!(!err, "{said}");
+    let id = said
+        .split_whitespace()
+        .find(|w| w.starts_with("r-"))
+        .unwrap()
+        .to_string();
+    let id = id.trim_end_matches(['.', ',', ')']).to_string();
+    ok(&e.seat("", &["team", "approve", &id]).output().unwrap());
+    assert!(read(&e.config).contains("sandbox = \"full\""));
+    assert_eq!(json(".seat-a/settings.json")["sandbox"]["enabled"], false);
+
+    // Only a person sets it.
+    let out = e
+        .seat("", &["sandbox", "a", "full"])
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+
+    // Off: what seatwise wrote is taken back, the user's own deny rule stays.
+    ok(&e.seat("", &["sandbox", "a", "off"]).output().unwrap());
+    assert_eq!(json(".seat-a/settings.json"), mine);
+    assert!(!text(&e.seat("", &["doctor"]).output().unwrap()).contains("seat 'a': should run"));
+
+    // Codex: sandbox_mode in its config.toml, the earlier value back on off.
+    fs::create_dir_all(e.home.join(".seat-c")).unwrap();
+    fs::write(
+        e.home.join(".seat-c/config.toml"),
+        "model = \"o\"\nsandbox_mode = \"workspace-write\"\n",
+    )
+    .unwrap();
+    ok(&e.seat("", &["sandbox", "c", "read"]).output().unwrap());
+    let t = read(&e.home.join(".seat-c/config.toml"));
+    assert!(
+        t.contains("sandbox_mode = \"read-only\"") && t.contains("model = \"o\""),
+        "{t}"
+    );
+    ok(&e.seat("", &["sandbox", "c", "off"]).output().unwrap());
+    let t = read(&e.home.join(".seat-c/config.toml"));
+    assert!(t.contains("sandbox_mode = \"workspace-write\""), "{t}");
+}

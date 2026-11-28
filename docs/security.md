@@ -40,7 +40,12 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
     checked).
   - A session's tools serve its own seat only: `seat mcp --seat <seat>` and `seat vault run` refuse when the session's
     environment says another seat.
-  - Approving a request, and managing the vault, are refused from inside a session.
+  - Approving a request, managing the vault and changing a seat's sandbox are refused from inside a session.
+- **Sandboxes.** A seat's `sandbox` level (`read`, `write`, `full`), made stricter by its roles' levels, is written into
+  the agent's own sandbox setting (Claude Code's `sandbox` settings, Codex's `sandbox_mode`) and passed again with every
+  Claude Code session, after presets and profiles. A seat whose sandbox can't be written doesn't start. The boundary is
+  the agent's: Claude Code's sandbox covers Bash and the commands it starts, and `read` also denies its file-writing
+  tools.
 - **Secrets.** Vault secrets live in the macOS keychain (elsewhere in a file only you can read). They are passed to
   `security` as hex on its standard input, never on a command line.
   - They are filled in only when a connector starts, in that connector's environment.
@@ -48,8 +53,8 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
 
 ## What it does not protect against
 
-- Shell commands that reach another seat's folder through relative paths (`../other`) or paths built at runtime. Use
-  Claude Code's sandbox if you need a hard boundary.
+- Shell commands that reach another seat's folder through relative paths (`../other`) or paths built at runtime. Give
+  the seat a sandbox (`seat sandbox`) if you need a hard boundary.
 - Programs other than the agent sessions, and you yourself, opening any folder.
 - Anyone who can edit seatwise's config file, the agent's settings files, or the `seat` binary: they can change or turn
   off the hooks.
