@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-28
+
 ### Added
 - Sandboxes. `sandbox = "read" | "write" | "full"` on a seat or a role is kept in the agent's own sandbox setting:
   Claude Code's `sandbox` settings (with `read` also denying its file-writing tools), Codex's `sandbox_mode`. A role
@@ -347,7 +349,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/b070nd/seatwise/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/b070nd/seatwise/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/b070nd/seatwise/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/b070nd/seatwise/compare/v0.9.0...v0.9.1
