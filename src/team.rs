@@ -765,6 +765,37 @@ pub fn task_set_open(cfg: &Config, caller: &Caller, id: &str, open: bool) -> Res
     Ok(format!("task {id} {}", task.status.as_str()))
 }
 
+/// Hand a task to someone else (you only): it goes back on the board, open, for its new address.
+pub fn task_reassign(cfg: &Config, id: &str, to: &str) -> Result<String> {
+    let mut task = task_named(id)?;
+    if matches!(task.status, Status::Done) {
+        bail!(UserError::new(format!(
+            "task {id} is done; reopen it first"
+        )));
+    }
+    let addr = Address::parse(cfg, to)?;
+    let reach = reach(cfg, &addr);
+    if reach.is_empty() {
+        bail!(UserError::new(format!(
+            "nobody active is at '{}'",
+            addr.label()
+        )));
+    }
+    board::release(id);
+    task.to = addr.label();
+    task.status = Status::Open;
+    task.owner = None;
+    task.updated = board::now();
+    board::save_task(&task)?;
+    notify(
+        &reach,
+        "you",
+        format!("Task {id} is handed to you: {}", task.title),
+        Some(id),
+    );
+    Ok(format!("task {id} handed to {}", addr.label()))
+}
+
 /// Pause or resume a seat: nothing reaches it through roles or topics, and it takes no tasks, until resumed.
 pub fn set_paused(
     cfg: &Config,
@@ -957,6 +988,7 @@ pub fn decide(
     approve: bool,
     reason: Option<String>,
     exe: &std::path::Path,
+    config: &std::path::Path,
 ) -> Result<String> {
     if crate::privacy::agent() || std::env::var_os("SEATWISE_SEAT").is_some() {
         bail!(
@@ -973,18 +1005,12 @@ pub fn decide(
         )));
     }
     if approve {
-        let mut file = crate::edit::ConfigFile::open()?;
+        let mut file = crate::edit::ConfigFile::open_at(config)?;
         let cfg = file.config()?;
-        apply(&mut file, &cfg, &r)?;
+        crate::intent::edit(&mut file, &crate::intent::of_request(&cfg, &r)?)?;
         file.save()?;
-        let cfg = file.config()?;
-        if let Some(seat) = cfg.seat(&r.seat) {
-            if let Some(note) = crate::sandbox::enforce(&cfg, seat)? {
-                crate::runlog::line(&note);
-            }
-            for note in crate::wiring::ensure(&cfg, seat, exe)? {
-                crate::runlog::line(&note);
-            }
+        for note in crate::intent::settle(&file.config()?, exe) {
+            crate::runlog::line(&note);
         }
     }
     r.status = if approve {
@@ -1010,48 +1036,6 @@ pub fn decide(
         None,
     );
     Ok(said)
-}
-
-/// The config change an approved request makes.
-pub fn apply(file: &mut crate::edit::ConfigFile, cfg: &Config, r: &Request) -> Result<()> {
-    match r.kind {
-        Ask::Role => {
-            let mut seats = cfg
-                .roles
-                .get(&r.name)
-                .map(|x| x.seats.clone())
-                .unwrap_or_default();
-            seats.push(r.seat.clone());
-            file.set(&["role", &r.name], "seats", Some(strings(&seats)))
-        }
-        Ask::Grant => {
-            let mut grant = cfg
-                .vault
-                .get(&r.name)
-                .map(|e| e.grant.clone())
-                .unwrap_or_default();
-            grant.push(r.seat.clone());
-            file.set(&["vault", &r.name], "grant", Some(strings(&grant)))
-        }
-        Ask::Rule => {
-            let (action, to) = parse_rule_ask(cfg, &r.name)?;
-            file.add_rule(&r.seat, &to.label(), &[action.as_str()]);
-            Ok(())
-        }
-        Ask::Sandbox => {
-            let level = crate::sandbox::parse(&r.name)?;
-            if let Some((cap, role)) = crate::sandbox::role_cap(cfg, &r.seat)
-                && cap < level
-            {
-                bail!(UserError::new(format!(
-                    "role '{role}' keeps seat '{}' at {}: change the role's sandbox instead",
-                    r.seat,
-                    cap.as_str()
-                )));
-            }
-            file.set_seat(&r.seat, "sandbox", level.as_str())
-        }
-    }
 }
 
 pub fn strings(v: &[String]) -> toml_edit::Value {

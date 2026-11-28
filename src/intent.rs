@@ -1,0 +1,706 @@
+//! Intents: every change a person makes from the TUI, the command line or an approved request, named once and
+//! made in one place.
+//!
+//! An intent either changes the config ([`Effect::Config`]: staged in a [`ConfigFile`], written on save) or acts
+//! now ([`Effect::Now`]: the board, the keychain). [`edit`] makes a config intent's change, [`now`] carries out the
+//! other kind, and [`settle`] brings the seats in line after the config is written (team wiring, sandboxes).
+//! [`commit`] does all of it at once, for the command line.
+
+use crate::config::{Agent, Config, Enforcement};
+use crate::edit::ConfigFile;
+use crate::error::UserError;
+use crate::sandbox::Level;
+use crate::team::Action;
+use anyhow::{Result, bail};
+use std::path::{Path, PathBuf};
+
+/// A plain config value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Val {
+    Str(String),
+    Bool(bool),
+    List(Vec<String>),
+}
+
+impl Val {
+    fn toml(&self) -> toml_edit::Value {
+        match self {
+            Val::Str(s) => s.as_str().into(),
+            Val::Bool(b) => (*b).into(),
+            Val::List(v) => crate::team::strings(v),
+        }
+    }
+}
+
+/// A secret typed by a person: never printed, not even in debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Intent {
+    /// Grant a vault entry to a seat, a role or "*" (kept once).
+    Grant {
+        entry: String,
+        to: String,
+    },
+    Revoke {
+        entry: String,
+        from: String,
+    },
+    /// Replace an entry's grant list.
+    Grants {
+        entry: String,
+        to: Vec<String>,
+    },
+    JoinRole {
+        seat: String,
+        role: String,
+    },
+    LeaveRole {
+        seat: String,
+        role: String,
+    },
+    AddRule {
+        from: String,
+        to: String,
+        action: Action,
+    },
+    /// Give a folder to a seat ("any" for every seat).
+    Link {
+        folder: PathBuf,
+        owner: String,
+    },
+    Unlink {
+        folder: PathBuf,
+    },
+    /// A seat's own sandbox level; None takes it off.
+    Sandbox {
+        seat: String,
+        level: Option<Level>,
+    },
+    SeatOn {
+        seat: String,
+        on: bool,
+    },
+    Enforcement {
+        seat: String,
+        level: Option<Enforcement>,
+    },
+    AgentOn {
+        agent: Agent,
+        on: bool,
+    },
+    PresetOn {
+        preset: String,
+        on: bool,
+    },
+    /// A group's setting; None goes back to the default.
+    Group {
+        group: String,
+        key: String,
+        value: Option<Val>,
+    },
+    /// A vault entry's plain setting (`kind`, `value`, `export`) or a seat's own placeholder value (`seat`).
+    Vault {
+        entry: String,
+        key: String,
+        seat: Option<String>,
+        value: Option<Val>,
+    },
+    /// Any other setting: a table path (empty for the top) and a key.
+    Set {
+        table: Vec<String>,
+        key: String,
+        value: Option<Val>,
+    },
+    // What acts now:
+    Pause {
+        seat: String,
+        paused: bool,
+    },
+    /// Cancel (false) or reopen (true) a task.
+    TaskOpen {
+        id: String,
+        open: bool,
+    },
+    Reassign {
+        id: String,
+        to: String,
+    },
+    /// A secret's shared value (seat None) or a seat's own; None forgets it.
+    Secret {
+        entry: String,
+        seat: Option<String>,
+        value: Option<Secret>,
+    },
+    Decide {
+        request: String,
+        approve: bool,
+        reason: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Changes the config: staged, then written.
+    Config,
+    /// Acts now (the board, the keychain); a decision also writes the config itself.
+    Now,
+}
+
+impl Intent {
+    pub fn effect(&self) -> Effect {
+        match self {
+            Intent::Pause { .. }
+            | Intent::TaskOpen { .. }
+            | Intent::Reassign { .. }
+            | Intent::Secret { .. }
+            | Intent::Decide { .. } => Effect::Now,
+            _ => Effect::Config,
+        }
+    }
+
+    /// What it does, in a few words.
+    pub fn describe(&self) -> String {
+        match self {
+            Intent::Grant { entry, to } => format!("grant {entry} to {to}"),
+            Intent::Revoke { entry, from } => format!("take {entry} back from {from}"),
+            Intent::Grants { entry, to } if to.is_empty() => format!("grant {entry} to nobody"),
+            Intent::Grants { entry, to } => format!("grant {entry} to {}", to.join(", ")),
+            Intent::JoinRole { seat, role } => format!("put seat '{seat}' in role '{role}'"),
+            Intent::LeaveRole { seat, role } => format!("take seat '{seat}' out of role '{role}'"),
+            Intent::AddRule { from, to, action } => {
+                format!("let {from} {} {to}", action.as_str())
+            }
+            Intent::Link { folder, owner } => {
+                format!("give {} to {owner}", crate::paths::contract(folder))
+            }
+            Intent::Unlink { folder } => format!("unlink {}", crate::paths::contract(folder)),
+            Intent::Sandbox { seat, level } => format!(
+                "sandbox of seat '{seat}': {}",
+                level.map_or("off", |l| l.as_str())
+            ),
+            Intent::SeatOn { seat, on } => {
+                format!("{} seat '{seat}'", if *on { "enable" } else { "disable" })
+            }
+            Intent::Enforcement { seat, level } => format!(
+                "enforcement of seat '{seat}': {}",
+                level.map_or("global", |l| l.as_str())
+            ),
+            Intent::AgentOn { agent, on } => format!(
+                "{} {}",
+                if *on { "turn on" } else { "turn off" },
+                agent.as_str()
+            ),
+            Intent::PresetOn { preset, on } => format!(
+                "{} preset '{preset}'",
+                if *on { "turn on" } else { "turn off" }
+            ),
+            Intent::Group { group, key, value } => {
+                format!("group '{group}' {key}: {}", shown(value.as_ref()))
+            }
+            Intent::Vault {
+                entry,
+                key,
+                seat,
+                value,
+            } => match seat {
+                Some(s) => format!("{entry} for seat '{s}': {}", shown(value.as_ref())),
+                None => format!("{entry} {key}: {}", shown(value.as_ref())),
+            },
+            Intent::Set { table, key, value } => {
+                let mut at = table.clone();
+                at.push(key.clone());
+                format!("{}: {}", at.join("."), shown(value.as_ref()))
+            }
+            Intent::Pause { seat, paused } => {
+                format!("{} seat '{seat}'", if *paused { "pause" } else { "resume" })
+            }
+            Intent::TaskOpen { id, open } => {
+                format!("{} task {id}", if *open { "reopen" } else { "cancel" })
+            }
+            Intent::Reassign { id, to } => format!("hand task {id} to {to}"),
+            Intent::Secret { entry, seat, value } => {
+                let whose = seat
+                    .as_ref()
+                    .map_or("shared".to_string(), |s| format!("seat '{s}'"));
+                match value {
+                    Some(_) => format!("set the {whose} value of {entry}"),
+                    None => format!("remove the {whose} value of {entry}"),
+                }
+            }
+            Intent::Decide {
+                request, approve, ..
+            } => format!(
+                "{} request {request}",
+                if *approve { "approve" } else { "deny" }
+            ),
+        }
+    }
+}
+
+fn shown(v: Option<&Val>) -> String {
+    match v {
+        None => "default".into(),
+        Some(Val::Str(s)) => s.clone(),
+        Some(Val::Bool(b)) => b.to_string(),
+        Some(Val::List(l)) if l.is_empty() => "none".into(),
+        Some(Val::List(l)) => l.join(", "),
+    }
+}
+
+/// Make a config intent's change in `file`. The result is checked: an intent that would make the config invalid
+/// changes nothing and says why. Returns what was done.
+pub fn edit(file: &mut ConfigFile, i: &Intent) -> Result<String> {
+    if i.effect() != Effect::Config {
+        bail!("'{}' acts now; it isn't a config change", i.describe());
+    }
+    let cfg = file.config()?;
+    let mut next = file.clone();
+    change(&mut next, &cfg, i)?;
+    next.config()?; // still valid?
+    *file = next;
+    Ok(i.describe())
+}
+
+fn entry<'a>(cfg: &'a Config, name: &str) -> Result<&'a crate::vault::Entry> {
+    cfg.vault.get(name).ok_or_else(|| {
+        let names: Vec<&str> = cfg.vault.keys().map(String::as_str).collect();
+        UserError::not_found(crate::suggest::unknown("vault entry", name, &names)).into()
+    })
+}
+
+fn role_seats(cfg: &Config, role: &str) -> Result<Vec<String>> {
+    cfg.roles.get(role).map(|r| r.seats.clone()).ok_or_else(|| {
+        let names: Vec<&str> = cfg.roles.keys().map(String::as_str).collect();
+        UserError::not_found(crate::suggest::unknown("role", role, &names)).into()
+    })
+}
+
+fn change(f: &mut ConfigFile, cfg: &Config, i: &Intent) -> Result<()> {
+    use crate::team::strings;
+    match i {
+        Intent::Grant { entry: n, to } => {
+            let mut grant = entry(cfg, n)?.grant.clone();
+            if grant.contains(to) {
+                bail!(UserError::new(format!("{n} is granted to {to} already")));
+            }
+            grant.push(to.clone());
+            f.set(&["vault", n], "grant", Some(strings(&grant)))
+        }
+        Intent::Revoke { entry: n, from } => {
+            let mut grant = entry(cfg, n)?.grant.clone();
+            let before = grant.len();
+            grant.retain(|g| g != from);
+            if grant.len() == before {
+                bail!(UserError::new(format!("{n} isn't granted to {from}")));
+            }
+            f.set(&["vault", n], "grant", Some(strings(&grant)))
+        }
+        Intent::Grants { entry: n, to } => {
+            entry(cfg, n)?;
+            let mut list: Vec<String> = Vec::new();
+            for t in to {
+                if !list.contains(t) {
+                    list.push(t.clone());
+                }
+            }
+            f.set(&["vault", n], "grant", Some(strings(&list)))
+        }
+        Intent::JoinRole { seat, role } => {
+            let seat = cfg.seat_named(seat)?.name.clone();
+            let mut seats = role_seats(cfg, role)?;
+            if crate::team::roles_of(cfg, &seat).contains(&role.as_str()) {
+                bail!(UserError::new(format!(
+                    "seat '{seat}' has role '{role}' already"
+                )));
+            }
+            seats.push(seat);
+            f.set(&["role", role], "seats", Some(strings(&seats)))
+        }
+        Intent::LeaveRole { seat, role } => {
+            let seat = cfg.seat_named(seat)?;
+            let mut seats = role_seats(cfg, role)?;
+            let before = seats.len();
+            seats.retain(|s| s != &seat.name && !seat.aliases.contains(s));
+            if seats.len() == before {
+                bail!(UserError::new(format!(
+                    "seat '{}' isn't in role '{role}'",
+                    seat.name
+                )));
+            }
+            f.set(&["role", role], "seats", Some(strings(&seats)))
+        }
+        Intent::AddRule { from, to, action } => {
+            f.add_rule(from, to, &[action.as_str()]);
+            Ok(())
+        }
+        Intent::Link { folder, owner } => {
+            if owner != "any" && owner != crate::config::NONE {
+                cfg.seat_named(owner)?;
+            }
+            let owner = cfg.seat(owner).map_or(owner.as_str(), |s| s.name.as_str());
+            f.link(folder, owner);
+            Ok(())
+        }
+        Intent::Unlink { folder } => {
+            if !f.unlink(folder) {
+                bail!(UserError::new(format!(
+                    "{} isn't linked",
+                    crate::paths::contract(folder)
+                )));
+            }
+            Ok(())
+        }
+        Intent::Sandbox { seat, level } => {
+            let seat = cfg.seat_named(seat)?.name.clone();
+            f.set_seat_value(&seat, "sandbox", level.map(|l| l.as_str().into()))
+        }
+        Intent::SeatOn { seat, on } => {
+            let seat = cfg.seat_named(seat)?.name.clone();
+            f.set_seat_enabled(&seat, *on)
+        }
+        Intent::Enforcement { seat, level } => {
+            let seat = cfg.seat_named(seat)?.name.clone();
+            f.set_seat_value(&seat, "enforcement", level.map(|l| l.as_str().into()))
+        }
+        Intent::AgentOn { agent, on } => f.set(
+            &["agents"],
+            agent.as_str(),
+            (!on).then(|| toml_edit::Value::from(false)),
+        ),
+        Intent::PresetOn { preset, on } => f.set_preset_enabled(cfg, preset, *on),
+        Intent::Group { group, key, value } => {
+            f.set_group(group, key, value.as_ref().map(Val::toml))
+        }
+        Intent::Vault {
+            entry: n,
+            key,
+            seat,
+            value,
+        } => {
+            if key != "kind" {
+                entry(cfg, n)?;
+            }
+            match seat {
+                Some(s) => {
+                    let s = cfg.seat_named(s)?.name.clone();
+                    f.set(&["vault", n, "values"], &s, value.as_ref().map(Val::toml))
+                }
+                None => f.set(&["vault", n], key, value.as_ref().map(Val::toml)),
+            }
+        }
+        Intent::Set { table, key, value } => {
+            let path: Vec<&str> = table.iter().map(String::as_str).collect();
+            f.set(&path, key, value.as_ref().map(Val::toml))
+        }
+        _ => unreachable!("checked by edit"),
+    }
+}
+
+/// Where an intent acts: the `seat` binary (wiring), and the config file a decision writes.
+pub struct Ctx<'a> {
+    pub exe: &'a Path,
+    pub config: &'a Path,
+}
+
+/// Carry out an intent that acts now, as you (never a seat).
+pub fn now(cfg: &Config, i: &Intent, ctx: &Ctx) -> Result<String> {
+    use crate::team::Caller;
+    match i {
+        Intent::Pause { seat, paused } => {
+            crate::team::set_paused(cfg, &Caller::Owner, seat, *paused, None)
+        }
+        Intent::TaskOpen { id, open } => crate::team::task_set_open(cfg, &Caller::Owner, id, *open),
+        Intent::Reassign { id, to } => crate::team::task_reassign(cfg, id, to),
+        Intent::Secret {
+            entry: n,
+            seat,
+            value,
+        } => {
+            let e = entry(cfg, n)?;
+            if e.kind != crate::vault::Kind::Secret {
+                bail!(UserError::new(format!("{n} isn't a secret")));
+            }
+            let seat = match seat {
+                Some(s) => Some(cfg.seat_named(s)?.name.clone()),
+                None => None,
+            };
+            match value {
+                Some(v) if v.0.is_empty() => bail!(UserError::new("nothing typed; not set")),
+                Some(v) => crate::vault::store(n, seat.as_deref(), &v.0).map(|()| i.describe()),
+                None => match crate::vault::forget(n, seat.as_deref())? {
+                    true => Ok(i.describe()),
+                    false => bail!(UserError::new(format!("{n} has no such value"))),
+                },
+            }
+        }
+        Intent::Decide {
+            request,
+            approve,
+            reason,
+        } => crate::team::decide(request, *approve, reason.clone(), ctx.exe, ctx.config),
+        _ => bail!("'{}' changes the config; stage it with edit", i.describe()),
+    }
+}
+
+/// After the config is written: put each seat's team wiring and sandbox in line with it. Returns what changed
+/// (a seat that couldn't be brought in line is said too).
+pub fn settle(cfg: &Config, exe: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for seat in &cfg.seats {
+        match crate::sandbox::enforce(cfg, seat) {
+            Ok(Some(n)) => out.push(format!("seat '{}': {n}", seat.name)),
+            Ok(None) => {}
+            Err(e) => out.push(format!("seat '{}': sandbox not set: {e:#}", seat.name)),
+        }
+        match crate::wiring::ensure(cfg, seat, exe) {
+            Ok(n) => out.extend(n),
+            Err(e) => out.push(format!(
+                "seat '{}': team wiring not updated: {e:#}",
+                seat.name
+            )),
+        }
+    }
+    out
+}
+
+/// Do an intent now, whatever its kind, on the config file at `config`: a config change is written and settled.
+/// Returns what was done, then what changed on the seats.
+pub fn commit(i: &Intent, ctx: &Ctx) -> Result<Vec<String>> {
+    let mut file = ConfigFile::open_at(ctx.config)?;
+    match i.effect() {
+        Effect::Config => {
+            let said = edit(&mut file, i)?;
+            file.save()?;
+            let mut out = vec![said];
+            out.extend(settle(&file.config()?, ctx.exe));
+            Ok(out)
+        }
+        Effect::Now => Ok(vec![now(&file.config()?, i, ctx)?]),
+    }
+}
+
+/// The change an approved request asks for.
+pub fn of_request(cfg: &Config, r: &crate::board::Request) -> Result<Intent> {
+    use crate::team::Ask;
+    Ok(match r.kind {
+        Ask::Role => Intent::JoinRole {
+            seat: r.seat.clone(),
+            role: r.name.clone(),
+        },
+        Ask::Grant => Intent::Grant {
+            entry: r.name.clone(),
+            to: r.seat.clone(),
+        },
+        Ask::Rule => {
+            let (action, to) = crate::team::parse_rule_ask(cfg, &r.name)?;
+            Intent::AddRule {
+                from: r.seat.clone(),
+                to: to.label(),
+                action,
+            }
+        }
+        Ask::Sandbox => {
+            let level = crate::sandbox::parse(&r.name)?;
+            if let Some((cap, role)) = crate::sandbox::role_cap(cfg, &r.seat)
+                && cap < level
+            {
+                bail!(UserError::new(format!(
+                    "role '{role}' keeps seat '{}' at {}: change the role's sandbox instead",
+                    r.seat,
+                    cap.as_str()
+                )));
+            }
+            Intent::Sandbox {
+                seat: r.seat.clone(),
+                level: Some(level),
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CFG: &str = "# mine\n[[seat]]\nname = \"w\"\naliases = [\"work\"]\nconfig_dir = \"~/.cw\"\n\
+        [[seat]]\nname = \"p\"\nconfig_dir = \"~/.cp\"\n\
+        [role.dev]\nseats = [\"w\"]\n\
+        [vault.TOKEN]\ngrant = [\"dev\"]\n";
+
+    fn file() -> (tempfile::TempDir, ConfigFile) {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("config.toml");
+        std::fs::write(&p, CFG).unwrap();
+        let f = ConfigFile::open_at(&p).unwrap();
+        (t, f)
+    }
+
+    fn grant(f: &ConfigFile) -> Vec<String> {
+        f.config().unwrap().vault["TOKEN"].grant.clone()
+    }
+
+    #[test]
+    fn grants_are_kept_once_and_taken_back() {
+        let (_t, mut f) = file();
+        let g = |to: &str| Intent::Grant {
+            entry: "TOKEN".into(),
+            to: to.into(),
+        };
+        assert_eq!(edit(&mut f, &g("p")).unwrap(), "grant TOKEN to p");
+        assert!(edit(&mut f, &g("p")).is_err(), "not twice");
+        assert_eq!(grant(&f), ["dev", "p"]);
+        edit(
+            &mut f,
+            &Intent::Revoke {
+                entry: "TOKEN".into(),
+                from: "dev".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(grant(&f), ["p"]);
+        edit(
+            &mut f,
+            &Intent::Grants {
+                entry: "TOKEN".into(),
+                to: vec!["*".into(), "*".into()],
+            },
+        )
+        .unwrap();
+        assert_eq!(grant(&f), ["*"]);
+        assert!(
+            edit(
+                &mut f,
+                &Intent::Grant {
+                    entry: "NOPE".into(),
+                    to: "p".into()
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_invalid_result_changes_nothing() {
+        let (_t, mut f) = file();
+        let before = f.config().unwrap();
+        let bad = Intent::Grant {
+            entry: "TOKEN".into(),
+            to: "nobody-here".into(),
+        };
+        assert!(edit(&mut f, &bad).is_err());
+        assert_eq!(f.config().unwrap().vault, before.vault);
+    }
+
+    #[test]
+    fn roles_folders_sandboxes_and_seats() {
+        let (_t, mut f) = file();
+        edit(
+            &mut f,
+            &Intent::JoinRole {
+                seat: "p".into(),
+                role: "dev".into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            edit(
+                &mut f,
+                &Intent::JoinRole {
+                    seat: "work".into(),
+                    role: "dev".into()
+                }
+            )
+            .is_err(),
+            "an alias is the same seat"
+        );
+        edit(
+            &mut f,
+            &Intent::LeaveRole {
+                seat: "work".into(),
+                role: "dev".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(f.config().unwrap().roles["dev"].seats, ["p"]);
+
+        let dir = crate::paths::home().join("some/where");
+        edit(
+            &mut f,
+            &Intent::Link {
+                folder: dir.clone(),
+                owner: "work".into(),
+            },
+        )
+        .unwrap();
+        let cfg = f.config().unwrap();
+        assert_eq!(
+            cfg.folders_of("w"),
+            vec![dir.clone()],
+            "the alias is written as the seat"
+        );
+        edit(
+            &mut f,
+            &Intent::Unlink {
+                folder: dir.clone(),
+            },
+        )
+        .unwrap();
+        assert!(edit(&mut f, &Intent::Unlink { folder: dir }).is_err());
+
+        edit(
+            &mut f,
+            &Intent::Sandbox {
+                seat: "p".into(),
+                level: Some(Level::Read),
+            },
+        )
+        .unwrap();
+        assert_eq!(f.config().unwrap().seats[1].sandbox, Some(Level::Read));
+        edit(
+            &mut f,
+            &Intent::Sandbox {
+                seat: "p".into(),
+                level: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(f.config().unwrap().seats[1].sandbox, None);
+
+        edit(
+            &mut f,
+            &Intent::SeatOn {
+                seat: "p".into(),
+                on: false,
+            },
+        )
+        .unwrap();
+        assert!(!f.config().unwrap().seats[1].enabled);
+        assert!(f.config().is_ok());
+    }
+
+    #[test]
+    fn what_acts_now_isnt_staged() {
+        let (_t, mut f) = file();
+        let pause = Intent::Pause {
+            seat: "w".into(),
+            paused: true,
+        };
+        assert_eq!(pause.effect(), Effect::Now);
+        assert!(edit(&mut f, &pause).is_err());
+        let secret = Intent::Secret {
+            entry: "TOKEN".into(),
+            seat: None,
+            value: Some(Secret("hunter2".into())),
+        };
+        assert!(!format!("{secret:?}").contains("hunter2"), "never printed");
+        assert_eq!(secret.describe(), "set the shared value of TOKEN");
+    }
+}

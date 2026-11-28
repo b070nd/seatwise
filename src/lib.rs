@@ -16,6 +16,7 @@ pub mod guard;
 pub mod home;
 pub mod hybrid;
 pub mod init;
+pub mod intent;
 pub mod launch;
 pub mod link;
 pub mod machine;

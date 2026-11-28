@@ -795,9 +795,8 @@ impl App {
         };
         let approved = matches!(act, Act::Approve(_));
         let result = match act {
-            Act::Approve(id) => {
-                crate::team::decide(&id, true, None, &self.exe).map(|said| vec![said])
-            }
+            Act::Approve(id) => crate::team::decide(&id, true, None, &self.exe, self.file.path())
+                .map(|said| vec![said]),
             Act::Desktop => desktop::open(&self.cfg, &s, &self.exe),
             Act::Quit => desktop::quit(&self.cfg, &s),
             Act::Restart => desktop::restart(&self.cfg, &s, &self.exe),
@@ -2065,10 +2064,11 @@ impl App {
         match then {
             Then::Deny { id } => {
                 let reason = (!text.is_empty()).then_some(text);
-                self.msg = match crate::team::decide(&id, false, reason, &self.exe) {
-                    Ok(said) => said,
-                    Err(e) => format!("{e:#}"),
-                };
+                self.msg =
+                    match crate::team::decide(&id, false, reason, &self.exe, self.file.path()) {
+                        Ok(said) => said,
+                        Err(e) => format!("{e:#}"),
+                    };
                 self.tick();
             }
             Then::VaultSeat { name } => match self.cfg.seat(&text).map(|s| s.name.clone()) {

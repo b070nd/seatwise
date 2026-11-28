@@ -799,14 +799,23 @@ fn sandbox_cmd(seat: Option<String>, level: Option<String>) -> Result<i32> {
         Some(sandbox::parse(&level)?)
     };
     let name = cfg.seat_named(&name)?.name.clone();
-    let mut file = ConfigFile::open()?;
-    file.set_seat_value(&name, "sandbox", parsed.map(|l| l.as_str().into()))?;
-    file.save()?;
+    let exe = std::env::current_exe()?;
+    let done = seatwise::intent::commit(
+        &seatwise::intent::Intent::Sandbox {
+            seat: name.clone(),
+            level: parsed,
+        },
+        &seatwise::intent::Ctx {
+            exe: &exe,
+            config: &seatwise::paths::config_file(),
+        },
+    )?;
     let cfg = Config::load()?;
     let s = cfg.seat(&name).expect("checked");
-    let note = match sandbox::enforce(&cfg, s)? {
-        Some(_) => ", written to its settings",
-        None => "",
+    let note = if done.iter().skip(1).any(|n| n.contains("sandbox")) {
+        ", written to its settings"
+    } else {
+        ""
     };
     outln!("seat '{name}': sandbox {}{note}", sandbox::label(&cfg, s));
     if let (Some(want), Some(e)) = (parsed, sandbox::of(&cfg, s))
@@ -2592,11 +2601,17 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
             Ok(0)
         }
         Some(TeamCmd::Approve { id }) => {
-            outln!("{}", team::decide(&id, true, None, exe)?);
+            outln!(
+                "{}",
+                team::decide(&id, true, None, exe, &seatwise::paths::config_file())?
+            );
             Ok(0)
         }
         Some(TeamCmd::Deny { id, reason }) => {
-            outln!("{}", team::decide(&id, false, reason, exe)?);
+            outln!(
+                "{}",
+                team::decide(&id, false, reason, exe, &seatwise::paths::config_file())?
+            );
             Ok(0)
         }
         Some(TeamCmd::Work {
@@ -2677,6 +2692,16 @@ fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
             );
         }
         Ok(())
+    };
+    let config = seatwise::paths::config_file();
+    let commit = |i: &seatwise::intent::Intent| {
+        seatwise::intent::commit(
+            i,
+            &seatwise::intent::Ctx {
+                exe,
+                config: &config,
+            },
+        )
     };
     let rewire = |cfg: &Config| {
         for seat in &cfg.seats {
@@ -2861,26 +2886,18 @@ fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
         }
         VaultCmd::Grant { name, to } => {
             owner_only()?;
-            let mut grant = entry(&name)?.grant.clone();
-            if !grant.contains(&to) {
-                grant.push(to.clone());
+            let i = seatwise::intent::Intent::Grant { entry: name, to };
+            for line in commit(&i)? {
+                outln!("{line}");
             }
-            let mut file = ConfigFile::open()?;
-            file.set(&["vault", &name], "grant", Some(strings(&grant)))?;
-            file.save()?;
-            outln!("{name} granted to {to}");
-            rewire(&file.config()?);
             Ok(0)
         }
         VaultCmd::Revoke { name, from } => {
             owner_only()?;
-            let mut grant = entry(&name)?.grant.clone();
-            grant.retain(|g| *g != from);
-            let mut file = ConfigFile::open()?;
-            file.set(&["vault", &name], "grant", Some(strings(&grant)))?;
-            file.save()?;
-            outln!("{name} taken back from {from}");
-            rewire(&file.config()?);
+            let i = seatwise::intent::Intent::Revoke { entry: name, from };
+            for line in commit(&i)? {
+                outln!("{line}");
+            }
             Ok(0)
         }
         VaultCmd::Run { name, seat } => vault::run(&cfg, &name, &seat),

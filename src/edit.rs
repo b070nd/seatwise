@@ -61,6 +61,11 @@ impl ConfigFile {
         })
     }
 
+    /// Where the file is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The same file, read again (after something else changed it).
     pub fn reopen(&self) -> Result<Self> {
         Self::open_at(&self.path)
