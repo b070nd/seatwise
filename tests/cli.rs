@@ -3008,6 +3008,20 @@ fn vault_values_reach_connectors_and_never_the_config_or_the_seats_files() {
     assert!(r.status.success(), "{}", text(&r));
     let state = fs::read_to_string(e.home.join(".seat-b/.claude.json")).unwrap();
     assert!(!state.contains("\"tools\""), "{state}");
+
+    // A repeat changes nothing and isn't a failure.
+    for args in [
+        ["vault", "revoke", "tools", "dev"],
+        ["vault", "grant", "TOKEN", "dev"],
+    ] {
+        let r = e.seat("", &args).output().unwrap();
+        assert!(r.status.success(), "{}", text(&r));
+        assert!(
+            text(&r).contains("already") || text(&r).contains("isn't granted"),
+            "{}",
+            text(&r)
+        );
+    }
 }
 
 #[test]

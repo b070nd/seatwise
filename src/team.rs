@@ -1007,10 +1007,13 @@ pub fn decide(
     if approve {
         let mut file = crate::edit::ConfigFile::open_at(config)?;
         let cfg = file.config()?;
-        crate::intent::edit(&mut file, &crate::intent::of_request(&cfg, &r)?)?;
-        file.save()?;
-        for note in crate::intent::settle(&file.config()?, exe) {
-            crate::runlog::line(&note);
+        // Granted by hand in the meantime: approving it is still right, and changes nothing.
+        if crate::intent::edit_or_same(&mut file, &crate::intent::of_request(&cfg, &r)?)?.is_ok() {
+            file.save()?;
+            // A seat that couldn't take the change leaves the request pending, as before.
+            for note in crate::intent::settle(&file.config()?, exe).ok()? {
+                crate::runlog::line(&note);
+            }
         }
     }
     r.status = if approve {

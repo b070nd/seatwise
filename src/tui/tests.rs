@@ -178,7 +178,9 @@ fn toggles_cycle_and_write_keeping_comments() {
     assert_eq!(a.cfg.sentinel.interval, "7d");
     a.key(KeyCode::Char('q'));
     assert!(!a.quit && a.question().is_some(), "asks first");
-    a.key(KeyCode::Char('w')); // not an answer: the question goes, w writes
+    a.key(KeyCode::Char('w')); // not an answer: the question goes, and w does nothing else
+    assert!(a.question().is_none() && a.dirty);
+    a.key(KeyCode::Char('w'));
     a.key(KeyCode::Char('q'));
     assert!(a.quit);
     let text = std::fs::read_to_string(t.path().join("config.toml")).unwrap();
@@ -274,9 +276,9 @@ fn the_running_tab_starts_and_asks_before_it_quits() {
         "{}",
         a.msg
     );
-    a.key(KeyCode::Down); // cancels, and moves
+    a.key(KeyCode::Down); // cancels, and nothing else
     assert!(a.question().is_none());
-    a.key(KeyCode::Up);
+    assert_eq!(a.selected(), Some(ItemId::Seat("w".into())));
     a.key(KeyCode::Char('R'));
     a.key(KeyCode::Char('R'));
     a.key(KeyCode::Down);
@@ -400,6 +402,22 @@ fn dragging_grants_links_and_fills_roles() {
     assert_eq!(a.cfg.roles, before);
     assert_eq!(a.msg, "not moved");
     assert!(a.dirty);
+}
+
+#[test]
+fn ctrl_c_twice_quits_with_unsaved_changes() {
+    let (_t, mut a) = app(CFG);
+    a.key(KeyCode::Char(' '));
+    let ctrl_c = || {
+        Input::Key(ratatui::crossterm::event::KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+        ))
+    };
+    a.handle(ctrl_c());
+    assert!(!a.quit && a.question().is_some());
+    a.handle(ctrl_c());
+    assert!(a.quit);
 }
 
 #[test]

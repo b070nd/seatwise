@@ -21,8 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   first, in a popup.
 - The selection follows its item when the list changes order, and the board and the running processes refresh on
   their own every 2 seconds.
-- Every change a person makes, from the CLI or the TUI, goes through one module (`intent`), so they validate and settle
-  the same way.
+- Every change in the TUI, and `seat vault grant|revoke`, `seat sandbox` and approving a request, go through one module
+  (`intent`), so they validate and settle the same way: after the config is written, every seat's sandbox and team
+  wiring are brought in line, and a seat that can't be fails the command (an approval stays pending). A grant, revoke
+  or role change that is in effect already says so and succeeds.
 
 ## [0.11.0] - 2026-11-28
 

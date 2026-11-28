@@ -356,12 +356,12 @@ impl App {
         ok
     }
 
-    /// Carry out a command.
+    /// `exec` where the caller doesn't care whether it worked (the message says).
     pub fn go(&mut self, cmd: Cmd) {
         self.exec(cmd);
     }
 
-    /// Carry out a command. Whether it worked (a sequence stops at the first that doesn't).
+    /// Whether it worked; a sequence stops at the first that doesn't.
     pub fn exec(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Do(i) => match i.effect() {
@@ -427,7 +427,9 @@ impl App {
                     self.dirty = false;
                     self.msg = format!("written to {}", paths::contract(self.file.path()));
                     if self.live {
-                        let notes = intent::settle(&self.cfg, &self.exe);
+                        let settled = intent::settle(&self.cfg, &self.exe);
+                        let notes: Vec<String> =
+                            settled.failed.into_iter().chain(settled.notes).collect();
                         if !notes.is_empty() {
                             self.msg += &format!("; {}", notes.join("; "));
                         }

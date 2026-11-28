@@ -44,7 +44,7 @@ One module per concern, in `src/`:
 | `mcp` | `seat mcp`: the team tools, a stateless MCP server on stdio (2026-07-28 and the `initialize` handshake) |
 | `vault`, `wiring` | Placeholders, secrets (keychain) and connectors granted to seats; wiring the team tools and connectors into each seat with the agent's own `mcp add` |
 | `view` | The Seat view and the Project view: everything about a seat or a project folder in one value, for `seat show`, `seat projects` and the TUI |
-| `intent` | Every change a person makes (grant, link, sandbox, pause, decide, ...) as one value: `edit` stages a config intent on the file, `now` does a board or keychain intent, `settle` brings the seats in line after a write. The CLI, `team::decide` and the TUI go through it |
+| `intent` | Every change a person makes (grant, link, sandbox, pause, decide, ...) as one value: `edit` stages a config intent on the file, `now` does a board or keychain intent, `settle` brings the seats in line after a write. The TUI, `team::decide` and the CLI's vault grants and sandbox go through it; the other CLI commands still edit the file themselves |
 | `tui` | `seat tui`. `snapshot`: the config and the world (board, processes) read on their own clocks. `panes`: one module per tab, each giving its items, card, actions and drop targets as `Cmd`s. `input`: keys, mouse and paste through a stack of modes (prompt, confirm, menu, drag, editor, help). `hit`: the regions drawn in the last frame, so the pointer finds what is under it. `editor`: the preset draft. `mod`: the App, which runs the `Cmd`s and draws |
 
 ## Determinism

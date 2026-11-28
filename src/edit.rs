@@ -61,7 +61,6 @@ impl ConfigFile {
         })
     }
 
-    /// Where the file is.
     pub fn path(&self) -> &Path {
         &self.path
     }

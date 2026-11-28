@@ -251,6 +251,13 @@ impl App {
     fn key_event(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && k.code == KeyCode::Char('c') {
+            // Asked already: a second ctrl-c is the answer.
+            if let Some(Mode::Confirm { yes, .. }) = self.modes.last()
+                && matches!(yes, Cmd::Quit)
+            {
+                self.quit = true;
+                return;
+            }
             self.modes.clear();
             self.ask_quit();
             return;
@@ -281,15 +288,11 @@ impl App {
                 }
                 _ => self.modes.push(Mode::Prompt(p)),
             },
-            Mode::Confirm { ask, key, yes } => match k.code {
+            // Any key that isn't a yes is a no; it does nothing else, so a question never lets a key reach the tab.
+            Mode::Confirm { key, yes, .. } => match k.code {
                 KeyCode::Enter | KeyCode::Char('y' | 'Y') => self.go(yes),
                 KeyCode::Char(c) if c == key => self.go(yes),
-                KeyCode::Esc | KeyCode::Char('n' | 'N') => self.msg = "not done".into(),
-                _ => {
-                    let _ = ask;
-                    self.msg = "not done".into();
-                    self.browse_key(k);
-                }
+                _ => self.msg = "not done".into(),
             },
             Mode::Menu {
                 actions,

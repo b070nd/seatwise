@@ -286,13 +286,39 @@ fn role_seats(cfg: &Config, role: &str) -> Result<Vec<String>> {
     })
 }
 
+/// An intent that is in effect already: nothing to change, and not a failure.
+#[derive(Debug)]
+pub struct Unchanged(pub String);
+
+impl std::fmt::Display for Unchanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unchanged {}
+
+/// What `edit` said, or `None` when the intent was in effect already (with what `edit` said about that).
+pub fn edit_or_same(
+    file: &mut ConfigFile,
+    i: &Intent,
+) -> Result<std::result::Result<String, String>> {
+    match edit(file, i) {
+        Ok(done) => Ok(Ok(done)),
+        Err(e) => match e.downcast_ref::<Unchanged>() {
+            Some(u) => Ok(Err(u.0.clone())),
+            None => Err(e),
+        },
+    }
+}
+
 fn change(f: &mut ConfigFile, cfg: &Config, i: &Intent) -> Result<()> {
     use crate::team::strings;
     match i {
         Intent::Grant { entry: n, to } => {
             let mut grant = entry(cfg, n)?.grant.clone();
             if grant.contains(to) {
-                bail!(UserError::new(format!("{n} is granted to {to} already")));
+                bail!(Unchanged(format!("{n} is granted to {to} already")));
             }
             grant.push(to.clone());
             f.set(&["vault", n], "grant", Some(strings(&grant)))
@@ -302,7 +328,7 @@ fn change(f: &mut ConfigFile, cfg: &Config, i: &Intent) -> Result<()> {
             let before = grant.len();
             grant.retain(|g| g != from);
             if grant.len() == before {
-                bail!(UserError::new(format!("{n} isn't granted to {from}")));
+                bail!(Unchanged(format!("{n} isn't granted to {from}")));
             }
             f.set(&["vault", n], "grant", Some(strings(&grant)))
         }
@@ -320,7 +346,7 @@ fn change(f: &mut ConfigFile, cfg: &Config, i: &Intent) -> Result<()> {
             let seat = cfg.seat_named(seat)?.name.clone();
             let mut seats = role_seats(cfg, role)?;
             if crate::team::roles_of(cfg, &seat).contains(&role.as_str()) {
-                bail!(UserError::new(format!(
+                bail!(Unchanged(format!(
                     "seat '{seat}' has role '{role}' already"
                 )));
             }
@@ -333,7 +359,7 @@ fn change(f: &mut ConfigFile, cfg: &Config, i: &Intent) -> Result<()> {
             let before = seats.len();
             seats.retain(|s| s != &seat.name && !seat.aliases.contains(s));
             if seats.len() == before {
-                bail!(UserError::new(format!(
+                bail!(Unchanged(format!(
                     "seat '{}' isn't in role '{role}'",
                     seat.name
                 )));
@@ -456,17 +482,19 @@ pub fn now(cfg: &Config, i: &Intent, ctx: &Ctx) -> Result<String> {
 
 /// After the config is written: put each seat's team wiring and sandbox in line with it. Returns what changed
 /// (a seat that couldn't be brought in line is said too).
-pub fn settle(cfg: &Config, exe: &Path) -> Vec<String> {
-    let mut out = Vec::new();
+pub fn settle(cfg: &Config, exe: &Path) -> Settled {
+    let mut out = Settled::default();
     for seat in &cfg.seats {
         match crate::sandbox::enforce(cfg, seat) {
-            Ok(Some(n)) => out.push(format!("seat '{}': {n}", seat.name)),
+            Ok(Some(n)) => out.notes.push(format!("seat '{}': {n}", seat.name)),
             Ok(None) => {}
-            Err(e) => out.push(format!("seat '{}': sandbox not set: {e:#}", seat.name)),
+            Err(e) => out
+                .failed
+                .push(format!("seat '{}': sandbox not set: {e:#}", seat.name)),
         }
         match crate::wiring::ensure(cfg, seat, exe) {
-            Ok(n) => out.extend(n),
-            Err(e) => out.push(format!(
+            Ok(n) => out.notes.extend(n),
+            Err(e) => out.failed.push(format!(
                 "seat '{}': team wiring not updated: {e:#}",
                 seat.name
             )),
@@ -475,16 +503,36 @@ pub fn settle(cfg: &Config, exe: &Path) -> Vec<String> {
     out
 }
 
+/// What settling changed on the seats, and what it couldn't.
+#[derive(Debug, Default)]
+pub struct Settled {
+    pub notes: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+impl Settled {
+    /// The notes, or an error naming every seat that couldn't be brought in line.
+    pub fn ok(self) -> Result<Vec<String>> {
+        if self.failed.is_empty() {
+            return Ok(self.notes);
+        }
+        bail!("the config is written, but {}", self.failed.join("; "))
+    }
+}
+
 /// Do an intent now, whatever its kind, on the config file at `config`: a config change is written and settled.
 /// Returns what was done, then what changed on the seats.
 pub fn commit(i: &Intent, ctx: &Ctx) -> Result<Vec<String>> {
     let mut file = ConfigFile::open_at(ctx.config)?;
     match i.effect() {
         Effect::Config => {
-            let said = edit(&mut file, i)?;
+            let said = match edit_or_same(&mut file, i)? {
+                Ok(said) => said,
+                Err(same) => return Ok(vec![same]),
+            };
             file.save()?;
             let mut out = vec![said];
-            out.extend(settle(&file.config()?, ctx.exe));
+            out.extend(settle(&file.config()?, ctx.exe).ok()?);
             Ok(out)
         }
         Effect::Now => Ok(vec![now(&file.config()?, i, ctx)?]),

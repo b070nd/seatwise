@@ -812,7 +812,12 @@ fn sandbox_cmd(seat: Option<String>, level: Option<String>) -> Result<i32> {
     )?;
     let cfg = Config::load()?;
     let s = cfg.seat(&name).expect("checked");
-    let note = if done.iter().skip(1).any(|n| n.contains("sandbox")) {
+    let mine = format!("seat '{name}': ");
+    let note = if done
+        .iter()
+        .skip(1)
+        .any(|n| n.starts_with(&mine) && n.contains("sandbox"))
+    {
         ", written to its settings"
     } else {
         ""
