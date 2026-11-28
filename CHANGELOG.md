@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-28
+
 ### Added
 - Teams of seats. Seats fill roles (`[role.<name>]`: seats, instructions, topics, readable and writable sources), and
   rules (`[[rule]]` from, to, allow) decide who may message, hand tasks to or manage whom. Nothing is allowed without
@@ -336,7 +338,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/b070nd/seatwise/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/b070nd/seatwise/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/b070nd/seatwise/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/b070nd/seatwise/compare/v0.8.4...v0.9.0
