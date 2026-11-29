@@ -989,9 +989,15 @@ fn folder_lists_and_missing_folders_are_handled_without_naming_paths() {
     let t = ok(&e.seat("", &["unlink", "--missing"]).output().unwrap());
     assert!(t.contains("~/elsewhere: entry removed"), "{t}");
     assert!(!read(&e.config).contains("~/elsewhere"));
+    let before = read(&e.config);
     assert!(
         ok(&e.seat("", &["unlink", "--missing"]).output().unwrap())
             .contains("every folder entry exists")
+    );
+    assert_eq!(
+        read(&e.config),
+        before,
+        "nothing to remove, nothing rewritten"
     );
 }
 

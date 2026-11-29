@@ -6,7 +6,7 @@
 //! other kind, and [`settle`] brings the seats in line after the config is written (team wiring, sandboxes).
 //! [`commit`] does all of it at once, for the command line.
 
-use crate::config::{Agent, Config, Enforcement};
+use crate::config::{Agent, Config, Enforcement, Seat};
 use crate::edit::ConfigFile;
 use crate::error::UserError;
 use crate::sandbox::Level;
@@ -546,14 +546,13 @@ pub fn settle(cfg: &Config, exe: &Path) -> Settled {
     let mut out = Settled::default();
     for seat in &cfg.seats {
         let one = settle_seat(cfg, seat, exe);
-        out.notes.extend(one.notes);
-        out.failed.extend(one.failed);
+        out.absorb(one);
     }
     out
 }
 
 /// [`settle`] for one seat: the one place that knows which steps keep a seat in line with the config.
-pub fn settle_seat(cfg: &Config, seat: &crate::config::Seat, exe: &Path) -> Settled {
+pub fn settle_seat(cfg: &Config, seat: &Seat, exe: &Path) -> Settled {
     let mut out = Settled::default();
     match crate::sandbox::enforce(cfg, seat) {
         Ok(Some(n)) => out.notes.push(format!("seat '{}': {n}", seat.name)),
@@ -580,6 +579,11 @@ pub struct Settled {
 }
 
 impl Settled {
+    fn absorb(&mut self, other: Settled) {
+        self.notes.extend(other.notes);
+        self.failed.extend(other.failed);
+    }
+
     /// The notes, or an error naming every seat that couldn't be brought in line.
     pub fn ok(self) -> Result<Vec<String>> {
         if self.failed.is_empty() {
@@ -611,7 +615,7 @@ pub fn commit(i: &Intent, ctx: &Ctx) -> Result<Vec<String>> {
     }
 }
 
-/// Change the config file by hand-written `change` and bring the seats in line, as [`commit`] does for an intent.
+/// Change the config file with `change`, save it and bring the seats in line, as [`commit`] does for an intent.
 /// For the command line's changes that are not (yet) an [`Intent`] of their own. Nothing is written when
 /// `change` fails or leaves the config invalid. Returns what `change` returned and what changed on the seats.
 pub fn transact<T>(

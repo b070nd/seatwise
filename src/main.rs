@@ -813,7 +813,7 @@ fn compact_cmd(seat: Option<String>, value: Option<String>) -> Result<i32> {
         }
         (seat, Some(value)) => {
             compact::parse(&value)?; // refuse before writing
-            write_config(|file| {
+            let cfg = write_config(|file| {
                 let off = value.eq_ignore_ascii_case("off");
                 match seat.as_deref() {
                     None | Some("all") => {
@@ -824,9 +824,8 @@ fn compact_cmd(seat: Option<String>, value: Option<String>) -> Result<i32> {
                         file.set_seat(&name, "compact", &value)?;
                     }
                 }
-                Ok(())
+                file.config()
             })?;
-            let cfg = Config::load()?;
             let seats: Vec<&Seat> = match seat.as_deref() {
                 None | Some("all") => cfg.seats.iter().collect(),
                 Some(s) => vec![cfg.seat(s).expect("checked")],
@@ -1286,7 +1285,7 @@ fn command_cmd(cmd: CommandCmd, json_flag: bool) -> Result<i32> {
             let replaces = shell::commands(&cfg)
                 .into_iter()
                 .find(|c| c.name == name && c.source != shell::Source::Custom);
-            write_config(|file| {
+            let cfg = write_config(|file| {
                 file.set_command(
                     &name,
                     &seatwise::config::CommandDef {
@@ -1299,9 +1298,9 @@ fn command_cmd(cmd: CommandCmd, json_flag: bool) -> Result<i32> {
                         enabled: true,
                     },
                 )?;
-                Ok(())
+                file.config()
             })?;
-            let c = shell::commands(&Config::load()?)
+            let c = shell::commands(&cfg)
                 .into_iter()
                 .find(|c| c.name == name)
                 .expect("just added");
