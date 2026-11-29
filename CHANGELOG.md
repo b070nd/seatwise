@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-29
+
 ### Added
 - `seat team init` sets up a team: a wizard (shape, role names, seats), a shape without questions (`--shape
   chart|cross|chain`), or a description a seat's agent drafts (`seat team init "a lead and two devs"`). The draft may
@@ -387,7 +389,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/b070nd/seatwise/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/b070nd/seatwise/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/b070nd/seatwise/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/b070nd/seatwise/compare/v0.9.2...v0.10.0
