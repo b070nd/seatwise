@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- `seat hybrid` no longer says "experimental" twice when the `experimental` profile is chosen. A profile with another
+  name that turns on experimental features is now noted as "(turns on experimental features)".
+
 ### Changed
 - Teams are marked experimental in the README and docs, and are outside what 1.0 will promise until they settle.
 

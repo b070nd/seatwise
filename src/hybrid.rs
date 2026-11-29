@@ -189,6 +189,19 @@ fn session_settings(cfg: &Config, with: &[String]) -> Result<Value> {
 }
 
 /// Whether settings turn on anything the catalog marks experimental.
+/// The session step's report: the profiles, a note when they turn on experimental features without saying so in a
+/// name (the `experimental` profile says it already), and the catalog's warnings.
+fn session_line(with: &[String], experimental: bool, warns: usize) -> String {
+    let mut s = format!("{}: valid for a session", with.join(", "));
+    if experimental && !with.iter().any(|w| w == "experimental") {
+        s += " (turns on experimental features)";
+    }
+    if warns > 0 {
+        s += &format!(" ({warns} warning(s): `seat settings check` explains)");
+    }
+    s
+}
+
 fn experimental(settings: &Value) -> bool {
     let mut keys: Vec<String> = Vec::new();
     if let Some(obj) = settings.as_object() {
@@ -372,20 +385,10 @@ pub fn plan(cfg: &Config, exe: &Path, opts: &Options) -> Result<Plan> {
             ));
         } else {
             let warns = problems.iter().filter(|p| p.level == Level::Warn).count();
-            let exp = if experimental(&settings) {
-                ", experimental"
-            } else {
-                ""
-            };
-            let tail = if warns > 0 {
-                format!(" ({warns} warning(s): `seat settings check` explains)")
-            } else {
-                String::new()
-            };
             steps.push(step(
                 "session",
                 Status::Ok,
-                format!("{}{exp}: valid for a session{tail}", with.join(", ")),
+                session_line(&with, experimental(&settings), warns),
             ));
         }
     }
@@ -531,4 +534,26 @@ pub fn install_note(done: &skills::Installed) -> String {
         None => {}
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_line;
+
+    #[test]
+    fn the_session_line_names_experimental_features_once() {
+        let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            session_line(&w(&["experimental", "skill-balanced"]), true, 0),
+            "experimental, skill-balanced: valid for a session"
+        );
+        assert_eq!(
+            session_line(&w(&["mine"]), true, 0),
+            "mine: valid for a session (turns on experimental features)"
+        );
+        assert_eq!(
+            session_line(&w(&["balanced"]), false, 2),
+            "balanced: valid for a session (2 warning(s): `seat settings check` explains)"
+        );
+    }
 }
