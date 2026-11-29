@@ -54,6 +54,51 @@ pub struct ShellOptions {
     pub codex_prefix: String,
     /// Desktop app commands are named `<desktop_prefix><seat>` (macOS, Claude Code seats).
     pub desktop_prefix: String,
+    /// Define `<prefix><seat>` for every seat (false: only plain `claude`, if on, and your own `[command.*]`).
+    pub seats: bool,
+    /// Also define one for each alias.
+    pub aliases: bool,
+    /// Define the desktop app commands (macOS).
+    pub desktop: bool,
+}
+
+/// A shell command of your own (`[command.<name>]`), defined by `seat shell-init` next to the generated ones. One
+/// with the name of a generated command replaces it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CommandDef {
+    /// The seat (or an alias), or "auto": the seat that owns the folder it is run in.
+    pub seat: String,
+    /// Usage profiles for the session, as `seat run --with`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
+    /// Start in the seat's home repo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
+    /// Passed to the agent first, before anything typed after the command.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Open the seat's desktop app instead (macOS).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
+impl Default for CommandDef {
+    fn default() -> Self {
+        Self {
+            seat: String::new(),
+            with: vec![],
+            home: false,
+            args: vec![],
+            desktop: false,
+            description: None,
+            enabled: true,
+        }
+    }
 }
 
 /// A seat's desktop app (`[seat.desktop]`). Every field is optional: by default a seat runs the installed app with
@@ -295,6 +340,9 @@ impl Default for ShellOptions {
             prefix: "claude-".into(),
             codex_prefix: "codex-".into(),
             desktop_prefix: "claude-desktop-".into(),
+            seats: true,
+            aliases: true,
+            desktop: true,
         }
     }
 }
@@ -379,6 +427,13 @@ pub struct Config {
         skip_serializing_if = "std::collections::BTreeMap::is_empty"
     )]
     pub profiles: std::collections::BTreeMap<String, toml::Table>,
+    /// Shell commands of your own (`seat command add`).
+    #[serde(
+        default,
+        rename = "command",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub commands: std::collections::BTreeMap<String, CommandDef>,
     #[serde(default, rename = "seat")]
     pub seats: Vec<Seat>,
     #[serde(default, rename = "folder")]
@@ -425,6 +480,10 @@ pub struct Seat {
     /// A disabled seat keeps its config but gets no shell command and can't be started.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Its `<prefix><seat>` shell commands (and the alias and desktop ones). Off: none, though a `[command.*]` of
+    /// your own can still start it.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub commands: bool,
     /// The seat's home repo (`seat home init`): its skills, AGENTS.md and pointers to this seat's other repos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
@@ -515,6 +574,7 @@ impl Default for Seat {
             aliases: vec![],
             agent: Agent::Claude,
             enabled: true,
+            commands: true,
             home: None,
             config_dir: String::new(),
             org_uuid: None,
@@ -648,6 +708,7 @@ impl Config {
         {
             bail!("shell.prefix may only use letters, digits, '-' and '_'");
         }
+        crate::shell::validate(self)?;
         for file in &self.track {
             if file.is_empty() || file == "." || file == ".." || file.contains(['/', '\\']) {
                 bail!("track entry '{file}' must be a plain file name in the seat's config folder");

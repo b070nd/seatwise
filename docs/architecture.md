@@ -38,7 +38,8 @@ One module per concern, in `src/`:
 | `init` | Finding existing config folders and proposing a config |
 | `status`, `doctor`, `ps` | `seat list`, `seat doctor`, `seat ps` |
 | `link` | Where a seat's links go |
-| `shell`, `shim` | Shell functions per seat, and the optional `claude` command that runs `seat run auto` |
+| `shell`, `shim` | The shell commands (generated per seat and alias, and your own `[command.*]`) that `seat shell-init` defines and `seat command` lists, and the optional `claude` command that runs `seat run auto` |
+| `remove` | `seat remove`: what removing a seat touches, the config edit, and `--purge` (sign-out, then deleting its folders) |
 | `term`, `hybrid`, `skills`, `home` | The desktop app and terminal side by side, the installed skills, home repos |
 | `share`, `sync` | Copying setup between seats, and settings snapshots |
 | `team`, `board` | Teams: roles, rules, addresses and the operations on them; the board (mail, tasks, heartbeats, pauses, requests) as one file per item in the data folder |

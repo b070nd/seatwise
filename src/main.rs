@@ -64,6 +64,20 @@ enum Cmd {
         #[arg(long, default_value = "claude")]
         agent: String,
     },
+    /// Remove a seat and everything in the config that names it (its folders, roles, rules, vault grants and
+    /// commands), after showing what that is. Its config folder stays unless --purge
+    Remove {
+        seat: String,
+        /// Also sign it out and delete its config folder and desktop app data (cannot be undone)
+        #[arg(long)]
+        purge: bool,
+        /// Don't ask
+        #[arg(long)]
+        yes: bool,
+        /// Only show what it would do
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Open a terminal window with the CLI for this project (or --dir) on its seat; for working next to the desktop app
     Term {
         /// The seat (default: the seat of the session this runs in, else the folder's owner)
@@ -255,6 +269,14 @@ enum Cmd {
     },
     /// Print shell functions `claude-<seat>` (and `claude`, if enabled); e.g. `eval "$(seat shell-init zsh)"` in ~/.zshrc
     ShellInit { shell: shell::Shell },
+    /// The shell commands: list them, add your own, switch the generated ones off or rename them
+    Command {
+        #[command(subcommand)]
+        cmd: Option<CommandCmd>,
+        /// Print JSON (schema in docs/json.md)
+        #[arg(long)]
+        json: bool,
+    },
     /// A `claude` command on PATH that picks the seat by folder, for IDEs and tools that start claude themselves
     #[command(subcommand)]
     Shim(ShimCmd),
@@ -275,8 +297,8 @@ enum Cmd {
     Sync(SyncCmd),
     /// Print the config file location
     ConfigPath,
-    /// Turn on a seat, agent, preset, folder group or the sentinel: `work`, `agent:codex`, `preset:review`,
-    /// `group:legacy`, `sentinel`
+    /// Turn on a seat, agent, preset, folder group, command of yours or the sentinel: `work`, `agent:codex`,
+    /// `preset:review`, `group:legacy`, `command:cq`, `sentinel`
     Enable { target: String },
     /// Turn one off (its config stays)
     Disable { target: String },
@@ -658,6 +680,48 @@ enum SkillsCmd {
 enum ImportCmd {
     /// Folder ownership from a list with one `<owner> <path>` per line (an older launcher's `projects` file)
     Projects { file: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum CommandCmd {
+    /// Every command `seat shell-init` defines, and the ones switched off
+    List {
+        /// Print JSON (schema in docs/json.md)
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a command of your own (one with a generated command's name replaces it), e.g.
+    /// `seat command add cq work --with quick -- --model sonnet`
+    Add {
+        name: String,
+        /// The seat it starts, or "auto" (the seat that owns the folder)
+        seat: String,
+        /// A usage profile for its sessions (repeatable)
+        #[arg(long = "with")]
+        with: Vec<String>,
+        /// Start in the seat's home repo
+        #[arg(long)]
+        home: bool,
+        /// Open the seat's desktop app instead (macOS)
+        #[arg(long)]
+        desktop: bool,
+        /// What it is for, shown by `seat command list`
+        #[arg(long)]
+        description: Option<String>,
+        /// Replace a command of yours with this name
+        #[arg(long)]
+        replace: bool,
+        /// Passed to the agent, after `--`
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Remove a command of your own
+    Remove { name: String },
+    /// Change how the generated commands are made: prefix, codex-prefix, desktop-prefix (a text), or seats, aliases,
+    /// desktop, claude (on or off; claude is a plain `claude` that picks the seat by folder)
+    Set { option: String, value: String },
+    /// Switch one seat's generated commands on or off
+    Seat { seat: String, state: String },
 }
 
 #[derive(Subcommand)]
@@ -1086,10 +1150,13 @@ fn toggle(target: &str, on: bool) -> Result<String> {
     if kind.is_none() && name == "sentinel" {
         kinds.push("sentinel");
     }
+    if kind.is_none_or(|k| k == "command") && cfg.commands.contains_key(name) {
+        kinds.push("command");
+    }
     let kind = match kinds.as_slice() {
         [k] => *k,
         [] => bail!(
-            "nothing named '{target}': use a seat, agent:claude|codex, preset:<name>, group:<name> or sentinel"
+            "nothing named '{target}': use a seat, agent:claude|codex, preset:<name>, group:<name>, command:<name> or sentinel"
         ),
         many => bail!(
             "'{name}' is a {}; say which, e.g. {}:{name}",
@@ -1104,6 +1171,7 @@ fn toggle(target: &str, on: bool) -> Result<String> {
         "agent" => file.set(&["agents"], name, default_on(on))?,
         "preset" => file.set_preset_enabled(&cfg, name, on)?,
         "group" => file.set_group(name, "enabled", default_on(on))?,
+        "command" => file.set(&["command", name], "enabled", default_on(on))?,
         _ => file.set(&["sentinel"], "enabled", Some(on.into()))?,
     }
     file.save()?;
@@ -1113,6 +1181,199 @@ fn toggle(target: &str, on: bool) -> Result<String> {
     } else {
         format!("{kind} '{name}' {state}")
     })
+}
+
+/// The commands that start a seat, as a new shell gets them.
+fn command_names(cfg: &Config, seat: &str) -> Vec<String> {
+    shell::commands(cfg)
+        .into_iter()
+        .filter(|c| c.enabled && c.seat == seat)
+        .map(|c| c.name)
+        .collect()
+}
+
+/// How this shell picks up a change to the commands (new shells read `seat shell-init` themselves).
+fn reload_hint() -> String {
+    let sh = std::env::var("SHELL").unwrap_or_default();
+    let line = if sh.ends_with("fish") {
+        "seat shell-init fish | source"
+    } else if sh.ends_with("bash") {
+        "eval \"$(seat shell-init bash)\""
+    } else if cfg!(windows) && sh.is_empty() {
+        "seat shell-init powershell | Out-String | Invoke-Expression"
+    } else {
+        "eval \"$(seat shell-init zsh)\""
+    };
+    format!("new shells have them; in this one: {line}")
+}
+
+fn on_off(value: &str) -> Result<bool> {
+    match value {
+        "on" | "true" | "yes" => Ok(true),
+        "off" | "false" | "no" => Ok(false),
+        v => bail!(seatwise::error::UserError::new(format!(
+            "'{v}' is not on or off"
+        ))),
+    }
+}
+
+fn command_cmd(cmd: CommandCmd, json_flag: bool) -> Result<i32> {
+    let cfg = Config::load()?;
+    match cmd {
+        CommandCmd::List { json } => {
+            let all = shell::commands(&cfg);
+            if json || json_flag {
+                outln!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"schema": 1, "commands": all})
+                    )?
+                );
+                return Ok(0);
+            }
+            if all.is_empty() {
+                outln!(
+                    "no commands: `seat add <name>` adds a seat, `seat command add` one of your own"
+                );
+                return Ok(0);
+            }
+            let mut rows = vec![["COMMAND", "ON", "FROM", "RUNS"].map(String::from).to_vec()];
+            for c in &all {
+                let from = match c.source {
+                    shell::Source::Claude => "shell.override_claude",
+                    shell::Source::Seat => "seat",
+                    shell::Source::Alias => "alias",
+                    shell::Source::Desktop => "desktop",
+                    shell::Source::Custom => "yours",
+                };
+                let mut runs = format!("seat {}", c.argv().join(" "));
+                if let Some(d) = &c.description {
+                    runs += &format!("  ({d})");
+                }
+                rows.push(vec![
+                    c.name.clone(),
+                    if c.enabled { "on" } else { "off" }.into(),
+                    from.into(),
+                    runs,
+                ]);
+            }
+            out!("{}", seatwise::status::table(&rows));
+            outln!(
+                "seat command add <name> <seat> adds one; [shell] and [command.*] in the config: docs/commands.md"
+            );
+            Ok(0)
+        }
+        CommandCmd::Add {
+            name,
+            seat,
+            with,
+            home,
+            desktop,
+            description,
+            replace,
+            args,
+        } => {
+            if cfg.commands.contains_key(&name) && !replace {
+                bail!(
+                    seatwise::error::UserError::new(format!("you already have a command '{name}'"))
+                        .resolution("Pass --replace to change it")
+                );
+            }
+            let seat = match seat.as_str() {
+                "auto" => seat,
+                s => cfg.seat_named(s)?.name.clone(),
+            };
+            let replaces = shell::commands(&cfg)
+                .into_iter()
+                .find(|c| c.name == name && c.source != shell::Source::Custom);
+            let mut file = ConfigFile::open()?;
+            file.set_command(
+                &name,
+                &seatwise::config::CommandDef {
+                    seat,
+                    with,
+                    home,
+                    args,
+                    desktop,
+                    description,
+                    enabled: true,
+                },
+            )?;
+            file.save()?;
+            let c = shell::commands(&file.config()?)
+                .into_iter()
+                .find(|c| c.name == name)
+                .expect("just added");
+            outln!("{name}: seat {}", c.argv().join(" "));
+            if let Some(r) = replaces {
+                outln!(
+                    "it replaces the generated {name}, which ran: seat {}",
+                    r.argv().join(" ")
+                );
+            }
+            if !c.enabled {
+                outln!("it is off while its seat is off, or (for --desktop) on anything but macOS");
+            }
+            outln!("{}", reload_hint());
+            Ok(0)
+        }
+        CommandCmd::Remove { name } => {
+            let mut file = ConfigFile::open()?;
+            if !file.remove_command(&name) {
+                let generated = shell::commands(&cfg).into_iter().any(|c| c.name == name);
+                bail!(seatwise::error::UserError::new(if generated {
+                    format!("'{name}' is a generated command, not one of yours")
+                } else {
+                    format!("no command '{name}' of yours")
+                })
+                .resolution(if generated {
+                    "Switch it off with `seat command seat <seat> off`, or `seat command set aliases off`"
+                } else {
+                    "seat command list shows them"
+                }));
+            }
+            file.save()?;
+            outln!("command '{name}' removed ({})", reload_hint());
+            Ok(0)
+        }
+        CommandCmd::Set { option, value } => {
+            let mut file = ConfigFile::open()?;
+            let (key, v): (&str, toml_edit::Value) = match option.as_str() {
+                "prefix" | "codex-prefix" | "desktop-prefix" => {
+                    (&option, value.as_str().into())
+                }
+                "seats" | "aliases" | "desktop" => (&option, on_off(&value)?.into()),
+                "claude" | "override-claude" => ("override_claude", on_off(&value)?.into()),
+                o => bail!(
+                    seatwise::error::UserError::new(format!("no command option '{o}'")).resolution(
+                        "Use prefix, codex-prefix, desktop-prefix, seats, aliases, desktop or claude"
+                    )
+                ),
+            };
+            let key = key.replace('-', "_");
+            let default = toml::Value::try_from(seatwise::config::ShellOptions::default())?;
+            let is_default = default
+                .get(&key)
+                .is_some_and(|d| d.to_string() == v.to_string().trim());
+            file.set(&["shell"], &key, (!is_default).then_some(v))?;
+            file.save()?;
+            outln!("shell.{key} = {value} ({})", reload_hint());
+            Ok(0)
+        }
+        CommandCmd::Seat { seat, state } => {
+            let on = on_off(&state)?;
+            let name = cfg.seat_named(&seat)?.name.clone();
+            let mut file = ConfigFile::open()?;
+            file.set_seat_value(&name, "commands", (!on).then(|| false.into()))?;
+            file.save()?;
+            outln!(
+                "seat '{name}': its commands are {} ({})",
+                if on { "on" } else { "off" },
+                reload_hint()
+            );
+            Ok(0)
+        }
+    }
 }
 
 fn ask(question: &str) -> Result<String> {
@@ -1488,8 +1749,83 @@ fn run(cmd: Cmd) -> Result<i32> {
                     cfg.enforcement_of(seat).as_str()
                 );
             }
+            match seatwise::skills::install(&cfg, seat, &exe) {
+                Ok(done) => outln!(
+                    "skills installed in {}{}",
+                    paths::contract(&done.dir),
+                    seatwise::hybrid::install_note(&done)
+                ),
+                Err(e) => {
+                    outln!("skills not installed ({e:#}): `seat skills install {name}` tries again")
+                }
+            }
+            let names = command_names(&cfg, &seat.name);
+            if !names.is_empty() {
+                outln!("commands: {} ({})", names.join(", "), reload_hint());
+            }
             if claude::read_account(seat).is_none() {
                 outln!("next: `seat login {name}`, then `seat link {name}` in its project folders");
+            }
+            Ok(0)
+        }
+        Cmd::Remove {
+            seat,
+            purge,
+            yes,
+            dry_run,
+        } => {
+            let cfg = Config::load()?;
+            let seat = cfg.seat_named(&seat)?.clone();
+            let plan = seatwise::remove::plan(&cfg, &seat);
+            for line in plan.lines(purge) {
+                outln!("{line}");
+            }
+            if dry_run {
+                return Ok(0);
+            }
+            by_a_person("removing a seat")?;
+            if purge {
+                seatwise::remove::check_purge(&plan)?;
+            }
+            let busy = seatwise::remove::in_use(&cfg, &seat);
+            if !busy.is_empty() {
+                bail!(
+                    seatwise::error::UserError::new(format!(
+                        "seat '{}' is in use: {}",
+                        seat.name,
+                        busy.join(", ")
+                    ))
+                    .resolution("Quit them, then remove it")
+                );
+            }
+            if !yes {
+                if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+                    bail!(
+                        seatwise::error::UserError::new("nothing removed")
+                            .resolution("Pass --yes to remove it")
+                    );
+                }
+                let q = if purge && !plan.default_location {
+                    "Remove it and delete its folder? [y/N]"
+                } else {
+                    "Remove it? [y/N]"
+                };
+                if !matches!(ask(q)?.as_str(), "y" | "Y" | "yes") {
+                    outln!("nothing removed");
+                    return Ok(0);
+                }
+            }
+            let mut file = ConfigFile::open()?;
+            plan.apply(&mut file)?;
+            file.save()?;
+            outln!("seat '{}' removed", seat.name);
+            if purge {
+                for note in seatwise::remove::purge(&plan, &seat)? {
+                    outln!("{note}");
+                }
+            }
+            if !plan.commands.is_empty() {
+                outln!("its commands are gone from new shells ({})", reload_hint());
             }
             Ok(0)
         }
@@ -1882,6 +2218,7 @@ fn run(cmd: Cmd) -> Result<i32> {
             }
             Ok(0)
         }
+        Cmd::Command { cmd, json } => command_cmd(cmd.unwrap_or(CommandCmd::List { json }), json),
         Cmd::ShellInit { shell } => {
             out!("{}", shell::init(shell, &Config::load()?, &exe));
             Ok(0)

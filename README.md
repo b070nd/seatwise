@@ -47,7 +47,9 @@ seatwise fixes all three. If you only need to switch accounts, a shell alias is 
 - Links (including `/login`) open in the browser or profile you choose per seat, or go to the clipboard.
 
 **Start the right seat, every time**
-- `claude-work`, `claude-personal`: one command per seat. `seat run auto` picks the seat from the folder you are in.
+- `claude-work`, `claude-personal`: one command per seat, there as soon as the seat is and gone when it is. Rename them,
+  switch them off, or add your own (`cq` for a quick Sonnet session on work). `seat run auto` picks the seat from the
+  folder you are in.
 - A `claude` shim for IDEs, so VS Code or JetBrains use the right account per project.
 - The Claude **desktop app** on any seat (macOS), with a terminal on the same seat and project next to it.
 - Codex seats too: ChatGPT plan or API key.
@@ -174,6 +176,23 @@ seat run --with experimental work       # this session only: Claude Code's newes
 seat shim install                       # IDEs get the right seat per project too
 ```
 
+### Make the commands yours
+
+```sh
+seat command add cq work --with quick -- --model sonnet   # your own: cq
+seat command set prefix c-                                # c-work instead of claude-work
+seat command                                              # every command and what it runs
+```
+
+### Add and remove seats
+
+```sh
+seat add client --from work      # its own login; settings, skills and commands copied; claude-client is ready
+seat disable client              # paused: no command, can't start, nothing lost
+seat remove client               # shows what it touches, asks, keeps ~/.claude-client
+seat remove client --purge       # also signs it out and deletes its folder
+```
+
 ### See what's going on
 
 ```sh
@@ -274,6 +293,10 @@ are Claude Code only.
 **Can it switch accounts by itself when one runs out of quota?**
 No, on purpose. That would move work across the line seatwise exists to keep. `seat usage` shows the numbers; which
 seat to use stays your call. More in [Good to know](docs/limits.md).
+
+**How do I get rid of a seat?**
+`seat disable <seat>` pauses it. `seat remove <seat>` takes it out of the config with every mention of it (folders,
+roles, rules, vault, commands) and keeps its folder, so `seat add` brings it back. `--purge` deletes the folder too.
 
 **Where is the config?**
 `seat config-path` prints it. Every option is in [config.example.toml](config.example.toml), with comments.

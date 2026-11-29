@@ -402,6 +402,116 @@ impl ConfigFile {
         groups.len() != before
     }
 
+    /// Take a seat out of the config, with everything that names it: its folder entries, its places in roles,
+    /// rules and vault grants, its own vault values, the commands that start it, and `default_seat`. `names` is
+    /// the seat's name and aliases. Nothing outside the config file is touched.
+    pub fn remove_seat(&mut self, names: &[String]) -> Result<()> {
+        let named = |v: Option<&toml_edit::Value>| {
+            v.and_then(|v| v.as_str())
+                .is_some_and(|s| names.iter().any(|n| n == s))
+        };
+        let main = names.first().context("no seat name")?.clone();
+        self.seat_table_checked(&main)?;
+        self.tables("seat")
+            .retain(|t| t.get("name").and_then(|v| v.as_str()) != Some(main.as_str()));
+        self.tables("folder")
+            .retain(|t| !named(t.get("owner").and_then(|i| i.as_value())));
+        self.tables("rule").retain(|t| {
+            !named(t.get("from").and_then(|i| i.as_value()))
+                && !named(t.get("to").and_then(|i| i.as_value()))
+        });
+        for key in ["seat", "folder", "rule"] {
+            if self
+                .doc
+                .get(key)
+                .and_then(|i| i.as_array_of_tables())
+                .is_some_and(|a| a.is_empty())
+            {
+                self.doc.remove(key);
+            }
+        }
+        if named(self.doc.get("default_seat").and_then(|i| i.as_value())) {
+            self.doc.remove("default_seat");
+        }
+        let keep = |a: &mut toml_edit::Array| {
+            a.retain(|x| !x.as_str().is_some_and(|s| names.iter().any(|n| n == s)))
+        };
+        if let Some(roles) = self.doc.get_mut("role").and_then(|i| i.as_table_like_mut()) {
+            for (_, role) in roles.iter_mut() {
+                if let Some(a) = role.get_mut("seats").and_then(|i| i.as_array_mut()) {
+                    keep(a);
+                }
+            }
+        }
+        if let Some(vault) = self
+            .doc
+            .get_mut("vault")
+            .and_then(|i| i.as_table_like_mut())
+        {
+            for (_, entry) in vault.iter_mut() {
+                let Some(entry) = entry.as_table_like_mut() else {
+                    continue;
+                };
+                if let Some(a) = entry.get_mut("grant").and_then(|i| i.as_array_mut()) {
+                    keep(a);
+                }
+                if let Some(values) = entry.get_mut("values").and_then(|i| i.as_table_like_mut()) {
+                    for n in names {
+                        values.remove(n);
+                    }
+                }
+            }
+        }
+        if let Some(commands) = self
+            .doc
+            .get_mut("command")
+            .and_then(|i| i.as_table_like_mut())
+        {
+            let gone: Vec<String> = commands
+                .iter()
+                .filter(|(_, c)| named(c.get("seat").and_then(|i| i.as_value())))
+                .map(|(k, _)| k.to_string())
+                .collect();
+            for k in gone {
+                commands.remove(&k);
+            }
+            if commands.is_empty() {
+                self.doc.remove("command");
+            }
+        }
+        Ok(())
+    }
+
+    /// A `[command.<name>]` table, written whole (replacing one of that name).
+    pub fn set_command(&mut self, name: &str, c: &crate::config::CommandDef) -> Result<()> {
+        let text = toml::to_string(c)?;
+        let table = text
+            .parse::<DocumentMut>()
+            .context("writing the command")?
+            .as_table()
+            .clone();
+        let commands = self.table_at(&["command"])?;
+        commands.set_implicit(true);
+        commands.insert(name, Item::Table(table));
+        Ok(())
+    }
+
+    /// Remove a `[command.<name>]`. Returns whether there was one.
+    pub fn remove_command(&mut self, name: &str) -> bool {
+        let Some(commands) = self
+            .doc
+            .get_mut("command")
+            .and_then(|i| i.as_table_like_mut())
+        else {
+            return false;
+        };
+        let had = commands.remove(name).is_some();
+        if commands.is_empty() {
+            self.doc.remove("command");
+        }
+        had
+    }
+
     /// Give `path` to `owner` (a seat, "any" or "none"), replacing an entry for the same folder.
     pub fn link(&mut self, path: &Path, owner: &str) {
         let shown = paths::contract(path);

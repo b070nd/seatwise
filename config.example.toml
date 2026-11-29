@@ -96,6 +96,21 @@ override_claude = false
 codex_prefix = "codex-"
 # macOS: the desktop app on a seat is <desktop_prefix><seat> (runs `seat desktop <seat>`).
 desktop_prefix = "claude-desktop-"
+# Switch the generated commands off: all of them (only your [command.*] stay), the alias ones, or the desktop ones.
+# A seat drops its own with `commands = false` in its [[seat]]. `seat command` lists the result.
+seats = true
+aliases = true
+desktop = true
+
+# Commands of your own (`seat command add`). One with a generated command's name replaces it.
+# [command.cq]
+# seat = "work"                  # a seat, an alias or "auto"
+# with = ["quick"]               # usage profiles, as `seat run --with`
+# args = ["--model", "sonnet"]   # passed to the agent before what you type
+# home = false                   # start in the seat's home repo
+# desktop = false                # open the seat's desktop app instead (macOS)
+# description = "a quick session"
+# enabled = true
 
 [terminal]
 # `seat term` opens a new terminal window running a seat in a project folder (from the desktop app, via the

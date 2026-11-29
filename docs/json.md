@@ -18,6 +18,7 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 | `seat team tasks --json` | The task board (`--all` includes finished tasks): id, from, to, title, body, project, then, parent, status, owner, result, times |
 | `seat team chart --json` | The org chart as a Markov chain: `team_on`, and `flow` with `tasks`, `nodes` (name, role, on, arrived, open, seats, done, failed, cancelled, p_done, p_failed, visits, mean_secs; in the order work reaches them), `edges` (from, to, count, p), `path` (the likeliest way: [step, p] pairs), `steps`, `p_done`, `suggestions` (text, does). Odds are null until some work has ended |
 | `seat team requests --json` | The seats' requests (`--all` includes decided ones): id, seat, kind, name, why, status, reason, times |
+| `seat command list --json` | The shell commands: `commands`, each with name, seat (its main name, or `auto`), source (`claude`, `seat`, `alias`, `desktop`, `custom`), desktop, with, home, args, description and enabled (off ones are listed but not defined) |
 | `seat vault list --json` | The vault entries: name, kind, grant, export, and per granted seat whether it has its own value, the shared one or none (never a value) |
 
 `seat show <seat> --json` and `seat projects --json` exist too. They are older and carry no `schema` field yet.

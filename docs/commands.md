@@ -20,9 +20,9 @@ How every command reads its arguments:
 
 | Area | Commands |
 |---|---|
-| [Set up seats](#set-up-seats) | `init`, `add`, `login`, `pin`, `config-path`, `enable`, `disable` |
+| [Set up seats](#set-up-seats) | `init`, `add`, `login`, `pin`, `config-path`, `enable`, `disable`, `remove` |
 | [Give folders to seats](#give-folders-to-seats) | `link`, `unlink`, `owner`, `import projects` |
-| [Start sessions](#start-sessions) | `run`, `shell-init`, `shim`, `completions` |
+| [Start sessions](#start-sessions) | `run`, `shell-init`, `command`, `shim`, `completions` |
 | [Turn on isolation](#turn-on-isolation) | `install-hooks`, `sandbox`, `log`, `doctor` |
 | [See what's going on](#see-whats-going-on) | `list`, `show`, `projects`, `ps`, `explain`, `usage` |
 | [Plans, usage and compaction](#plans-usage-and-compaction) | `profile`, `compact`, `run --with` |
@@ -38,11 +38,12 @@ How every command reads its arguments:
 | Command | What it does |
 |---|---|
 | `seat init [--print] [--force]` | Finds the Claude Code config folders on this machine and proposes a config: one seat per folder, each one's account, and folders taken from session history. Writes it when there's no config yet. `--print` only shows it; `--force` replaces an existing config |
-| `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex]` | Adds a seat. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands and plugins, never its login |
+| `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex]` | Adds a seat. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands and plugins, never its login. It also installs the seatwise skills and the guard hooks, and prints the seat's shell commands (`claude-<name>`, one per alias) |
 | `seat login <seat>` | Runs `claude auth login` in the seat's environment, then pins the account if none is pinned yet, and offers the usage profile that fits the plan |
 | `seat pin <seat>` | Records the org and email the seat is signed into, so a later login to the wrong one is caught |
 | `seat config-path` | Prints where the config file is |
-| `seat enable <target>` / `seat disable <target>` | Turns a seat (`acme`), agent (`agent:codex`), preset (`preset:review`), folder group (`group:legacy`) or the `sentinel` on or off. The config stays |
+| `seat enable <target>` / `seat disable <target>` | Turns a seat (`acme`), agent (`agent:codex`), preset (`preset:review`), folder group (`group:legacy`), one of your commands (`command:cq`) or the `sentinel` on or off. The config stays |
+| `seat remove <seat> [--purge] [--yes] [--dry-run]` | Takes a seat out of the config with everything that names it: its folder entries, its places in roles, rules and vault grants, its own vault values, the commands that start it, and `default_seat`. It shows all that first and asks. Its config folder stays (so `seat add` takes it back) unless `--purge`: then the agent signs out first, so the login leaves the keychain too, and the folder and the seat's desktop app data are deleted. Refused while a session or its desktop app runs, and from inside a session |
 
 A first setup on a machine that already has two Claude config folders:
 
@@ -74,6 +75,18 @@ Taking a seat out of use while a contract is paused, without losing its config:
 seat disable globex           # its folders stay assigned, but it can't start
 seat enable globex
 ```
+
+Ending it for good, once the contract is over:
+
+```sh
+seat remove globex --dry-run  # what it touches: folders, roles, rules, vault, commands
+seat remove globex            # asks, then takes it out of the config; ~/.claude-globex stays
+seat remove globex --purge    # also signs it out and deletes ~/.claude-globex (cannot be undone)
+```
+
+The commands of a seat follow it on their own: a new shell reads `seat shell-init` again, so `claude-globex` is there
+after `seat add` and gone after `seat disable` or `seat remove`. An open shell catches up when you run the `eval`
+line again: it also takes away what it defined before.
 
 ## Give folders to seats
 
@@ -131,7 +144,12 @@ seat unlink --missing
 | `seat run --home <seat>` | Starts in the seat's home repo |
 | `keep_awake = false` (config) | Every session seatwise starts keeps the Mac from idle sleep while it runs (`caffeinate -i`), as the desktop app does for its own sessions, so a long turn in a terminal isn't cut off. On by default; this turns it off |
 | `claude-<seat>` / `claude-<alias>` | The same as `seat run <seat>`, defined by `seat shell-init`. Codex seats get `codex-<seat>`, and on macOS the desktop app gets `claude-desktop-<seat>` |
-| `seat shell-init <zsh\|bash\|fish\|powershell>` | Prints those shell functions. With `shell.override_claude = true` it also defines a plain `claude` that picks the seat by folder |
+| `seat shell-init <zsh\|bash\|fish\|powershell>` | Prints those shell functions. With `shell.override_claude = true` it also defines a plain `claude` that picks the seat by folder. Running it again in the same shell first takes away the functions it defined before |
+| `seat command [list] [--json]` | Every command `shell-init` defines, where it comes from (seat, alias, desktop, yours) and what it runs, the ones switched off too |
+| `seat command add <name> <seat\|auto> [--with p]... [--home] [--desktop] [--description d] [--replace] [-- args...]` | A command of your own: a seat (or `auto`) with session profiles, the home repo and agent arguments of your choice, or the seat's desktop app. One with a generated command's name replaces it |
+| `seat command remove <name>` | Removes one of yours (`seat disable command:<name>` only switches it off) |
+| `seat command set <option> <value>` | How the generated ones are made: `prefix`, `codex-prefix`, `desktop-prefix` (a text), or `seats`, `aliases`, `desktop`, `claude` (on or off) |
+| `seat command seat <seat> on\|off` | One seat's generated commands |
 | `seat shim install` / `seat shim uninstall` | A `claude` command on PATH that picks the seat by folder, for IDEs and tools that start `claude` themselves |
 | `seat completions <shell>` | Shell completions (bash, elvish, fish, powershell, zsh) |
 
@@ -164,6 +182,41 @@ seat: /Users/you/code/acme/billing belongs to seat 'acme', not 'personal'.
 ```
 
 Under `warn` the same message is printed as `seat: warning: ...` and the session starts anyway.
+
+### Your own commands
+
+The generated names are a start. Make the commands yours:
+
+```sh
+seat command add cq work --with quick -- --model sonnet   # cq: a quick session on work, on Sonnet
+seat command add review auto --with review -- --permission-mode plan
+seat command add claude-work work --home                  # replaces the generated claude-work
+seat command add dw work --desktop                        # the desktop app on work (macOS)
+seat command set prefix c-                                # c-work instead of claude-work
+seat command set aliases off                              # no command per alias
+seat command seat personal off                            # none for this seat
+seat command                                              # see the result
+```
+
+Each lands in the config, where you can edit it too:
+
+```toml
+[shell]
+prefix = "c-"        # also codex_prefix, desktop_prefix
+aliases = false      # also seats, desktop, override_claude
+
+[command.cq]
+seat = "work"        # a seat, an alias or "auto"
+with = ["quick"]     # usage profiles, as seat run --with
+args = ["--model", "sonnet"]   # go to the agent before whatever you type
+description = "a quick one"
+# home = true        # start in the seat's home repo
+# desktop = true     # open the desktop app instead (takes no with, home or args)
+# enabled = false
+```
+
+Whatever you type after a command goes to the agent: `cq -p "summarize"`. A name may use letters, digits, `-`, `_` and
+`.`; names a shell needs (`cd`, `exec`, ...) and `seat` itself are refused.
 
 IDEs such as VS Code and JetBrains start `claude` themselves, so the shell functions never run. Install the shim, and
 those IDEs get the right seat per project too:

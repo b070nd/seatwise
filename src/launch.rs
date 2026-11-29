@@ -365,6 +365,21 @@ pub fn login(seat: &Seat) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
+/// Sign a seat out (`claude auth logout` / `codex logout` in the seat's environment), so the agent removes its own
+/// login, including one it keeps in the system keychain.
+pub fn logout(seat: &Seat) -> Result<i32> {
+    let args: &[&str] = match seat.agent {
+        Agent::Claude => &["auth", "logout"],
+        Agent::Codex => &["logout"],
+    };
+    let status = seat_command(seat)?
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .with_context(|| format!("starting {}", seat.agent.binary()))?;
+    Ok(status.code().unwrap_or(1))
+}
+
 fn apply(level: Enforcement, check: Result<(), guard::Refusal>) -> Result<()> {
     if let Err(m) = &check {
         crate::runlog::line(&format!("guard ({level:?}): {m}"));

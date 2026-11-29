@@ -3286,3 +3286,128 @@ fn a_team_is_set_up_from_a_shape_or_a_description_switched_and_charted() {
             .any(|n| n["name"] == "qa")
     );
 }
+
+#[test]
+fn a_seat_gets_its_commands_and_skills_when_added_and_is_removed_whole() {
+    let e = setup_with("");
+    let run = |args: &[&str]| ok(&e.seat("", args).output().unwrap());
+    let t = run(&["add", "c", "--alias", "cc"]);
+    assert!(t.contains("skills installed"), "{t}");
+    assert!(t.contains("commands: claude-c, claude-cc"), "{t}");
+    assert!(e.home.join(".claude-c/skills").is_dir() || t.contains("skills installed in"));
+    run(&["link", "c", "proj-b"]);
+    run(&[
+        "vault",
+        "add",
+        "NOTE",
+        "--kind",
+        "placeholder",
+        "--grant",
+        "c",
+    ]);
+    run(&["vault", "set", "NOTE", "--seat", "c", "--value", "x"]);
+    // Your own commands: a profile, agent arguments, a replaced generated one, and one switched off.
+    let t = run(&[
+        "command",
+        "add",
+        "cq",
+        "cc",
+        "--with",
+        "experimental",
+        "--",
+        "--model",
+        "sonnet",
+    ]);
+    assert!(
+        t.contains("cq: seat run --with experimental c --model sonnet"),
+        "{t}"
+    );
+    let t = run(&["command", "add", "claude-a", "a", "--", "--resume"]);
+    assert!(t.contains("replaces the generated claude-a"), "{t}");
+    assert!(
+        !e.seat("", &["command", "add", "seat", "a"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        !e.seat("", &["command", "add", "x", "nobody"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    run(&["command", "set", "aliases", "off"]);
+    run(&["command", "seat", "b", "off"]);
+    let sh = run(&["shell-init", "zsh"]);
+    assert!(
+        sh.contains("function cq {")
+            && sh.contains("run --with experimental c --model sonnet \"$@\""),
+        "{sh}"
+    );
+    assert!(
+        sh.contains("function claude-a {") && sh.contains("run a --resume"),
+        "{sh}"
+    );
+    assert!(
+        sh.contains("function claude-c {") && !sh.contains("function claude-cc {"),
+        "{sh}"
+    );
+    assert!(!sh.contains("function claude-b {"), "{sh}");
+    // A second eval takes away what the first defined, so removed commands leave open shells too.
+    assert!(
+        sh.starts_with("# seatwise") && sh.contains("unset -f \"$__seatwise_f\""),
+        "{sh}"
+    );
+    assert!(sh.contains("__seatwise_commands='"), "{sh}");
+    let list = run(&["command", "list", "--json"]);
+    let all: serde_json::Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(all["schema"], 1);
+    let b = all["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "claude-b")
+        .unwrap();
+    assert_eq!(b["enabled"], false);
+    run(&["disable", "command:cq"]);
+    assert!(!run(&["shell-init", "zsh"]).contains("function cq {"));
+    run(&["command", "set", "aliases", "on"]);
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    assert!(
+        !cfg.contains("aliases = false") && !cfg.contains("prefix"),
+        "back to the default leaves no line: {cfg}"
+    );
+    // Removing: a preview first, nothing written without --yes outside a terminal.
+    let t = run(&["remove", "cc", "--dry-run"]);
+    assert!(
+        t.contains("Removing seat 'c'") && t.contains("~/proj-b") && t.contains("NOTE (its grant)"),
+        "{t}"
+    );
+    assert!(t.contains("cq") && t.contains("kept: ~/.claude-c"), "{t}");
+    assert!(
+        !e.seat("", &["remove", "c"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        fs::read_to_string(&e.config)
+            .unwrap()
+            .contains("name = \"c\"")
+    );
+    let t = run(&["remove", "c", "--purge", "--yes"]);
+    assert!(
+        t.contains("seat 'c' removed") && t.contains("deleted ~/.claude-c"),
+        "{t}"
+    );
+    assert!(!e.home.join(".claude-c").exists());
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    assert!(
+        !cfg.contains("\"c\"") && !cfg.contains("cq") && !cfg.contains("proj-b\"\nowner = \"c"),
+        "{cfg}"
+    );
+    run(&["list"]);
+}

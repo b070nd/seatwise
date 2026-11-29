@@ -7,6 +7,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-11-29
+
+### Added
+- `seat remove <seat>`: takes a seat out of the config with everything that names it (its folder entries, its places
+  in roles, rules and vault grants, its own vault values, the commands that start it, `default_seat`), after showing
+  all that and asking. Its config folder stays unless `--purge`, which signs the agent out first (so the login leaves
+  the keychain too) and deletes the folder and the seat's desktop app data. `--dry-run` only shows; `--yes` doesn't
+  ask. Refused while the seat has a session or desktop app running, and from inside a session.
+- Commands of your own: `seat command add <name> <seat|auto>` with session profiles, the home repo, agent arguments
+  or the desktop app (`[command.<name>]` in the config). One with a generated command's name replaces it.
+  `seat command` lists every command and what it runs (`--json`), `seat command remove` removes one, and
+  `seat enable|disable command:<name>` switches it.
+- `seat command set prefix|codex-prefix|desktop-prefix|seats|aliases|desktop|claude <value>` and
+  `seat command seat <seat> on|off` (`commands = false` on a seat) shape the generated commands.
+
+### Changed
+- `seat add` installs the seatwise skills right away and prints the seat's shell commands.
+- `seat shell-init`, run again in the same shell, first takes away the functions it defined before, so a removed or
+  renamed command doesn't linger in open shells.
+
 ## [0.13.1] - 2026-11-29
 
 ### Changed
@@ -395,7 +415,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/b070nd/seatwise/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/b070nd/seatwise/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/b070nd/seatwise/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/b070nd/seatwise/compare/v0.11.0...v0.12.0
