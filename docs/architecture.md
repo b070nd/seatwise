@@ -1,5 +1,7 @@
 # Architecture
 
+[← docs](README.md) · [README](../README.md)
+
 seatwise is one binary, `seat`, over one config file. Nothing runs in the background unless you schedule the sentinel.
 Claude Code and Codex call back into `seat` through their hooks, and `BROWSER` points at `seat` for seats whose links go
 somewhere other than the system default.

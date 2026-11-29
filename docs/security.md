@@ -1,5 +1,7 @@
 # Security model
 
+[← docs](README.md) · [README](../README.md)
+
 seatwise keeps several agent accounts ("seats") from crossing into each other's work. It is a guard against
 mistakes, such as a session on the wrong account or in the wrong folder, not a sandbox against a hostile process.
 
@@ -53,12 +55,21 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
 
 ## What it does not protect against
 
-- Shell commands that reach another seat's folder through relative paths (`../other`) or paths built at runtime. Give
-  the seat a sandbox (`seat sandbox`) if you need a hard boundary.
-- Programs other than the agent sessions, and you yourself, opening any folder.
-- Anyone who can edit seatwise's config file, the agent's settings files, or the `seat` binary: they can change or turn
-  off the hooks.
-- A compromised account or host.
+seatwise is built against mistakes and against an agent wandering off: a session on the wrong account, in the wrong
+folder, or reaching into another seat's files, and an agent trying to switch seats or lift the guard from inside its
+session. It does not protect against:
+
+- **A hostile program.** The guard is not a sandbox. Give a seat a sandbox (`seat sandbox`), the agent's own, for a
+  hard boundary.
+- **Shell commands that hide paths.** Relative paths (`../other`) and paths built at runtime are not caught.
+- **The agent binary.** seatwise trusts the `claude` and `codex` it finds on `PATH` (or in `SEATWISE_CLAUDE` /
+  `SEATWISE_CODEX`). It doesn't verify them.
+- **The network.** Sessions can reach any host the agent can.
+- **Other programs, and you.** Anything other than the agent sessions can open any folder.
+- **Anyone who can edit** seatwise's config, a seat's settings files or the `seat` binary. They can change or remove
+  the hooks. A guarded seat puts them back on its next start, but a running session isn't watched.
+- **A compromised account or host.**
+- **Changes in the hosts.** See [Host compatibility](#host-compatibility).
 
 ## Host compatibility
 

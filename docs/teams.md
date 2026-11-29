@@ -1,0 +1,208 @@
+# Teams
+
+[← docs](README.md) · [README](../README.md)
+
+A team lets seats work together while each stays its own account in its own folders. Seats fill **roles**; **rules**
+say who may message, hand tasks to or manage whom. Nothing is allowed without a rule. With no roles in the config there
+is no team, and nothing on this page changes anything.
+
+In short:
+
+```sh
+seat team init                      # set one up: a few questions, a shape, or your own words
+seat team chart                     # the org chart, and how work really flows
+seat team assign dev "Fix the bug" --then review
+seat team off review                # switch a role off; `seat team on review` brings it back
+```
+
+## Setting one up
+
+`seat team init` asks three questions (the shape, the role names, the seats in each) and fills a template:
+
+- **chart:** an org chart. A lead who assigns and manages, and a team that reports back.
+- **cross:** a cross-functional team. Peers who message and hand work to each other.
+- **chain:** a chain of experts. Each step hands its work on to the next.
+
+`seat team init --shape chain` takes the defaults without asking. `seat team init "a lead, two devs and a reviewer"`
+has a seat's agent draft it from your words instead (`--seat` picks which; it runs once, without tools that change
+anything). The agent may only propose seats, instructions, topics and rules: a draft that sets a sandbox, sources or
+switches is refused. Either way you see the roles and rules as they would read in the config, and nothing is written
+until you say yes (`--yes` for scripts). The TUI's Team tab offers the same shapes (`i`) when there is no team yet.
+
+## On and off
+
+`seat team off` turns the whole team off and `seat team on` back on. `seat team off <role>` turns one role off, and
+`seat team off <seat>` pauses one seat (`on` resumes it). In the TUI's Team tab it is space on the selected row.
+
+- An off role reaches nobody: no messages, tasks, rules or grants through it. Its seats lose what it gave them, and a
+  seat with no role left loses the team tools. New tasks for it are refused.
+- Its sandbox still holds. Turning a role off never loosens a seat.
+- The roles and rules stay as written (`enabled = false` on the role, or `[team] enabled = false`), so on puts back
+  exactly what was there.
+
+## The org chart
+
+`seat team chart` (and the TUI's Team tab) shows the team as it works: each role, on or off, with its seats, and how
+work moves between them. Every task is a step of a Markov chain. It arrives at a role from you or from the step before
+it, and leaves to the next step, or ends done, failed or cancelled. Counting those moves on the board gives:
+
+- the chance of each handoff, and the likeliest way through (`start → plan 80% → build 100% → review 80% → done 75%`);
+- for each role, the chance work that reaches it ends done or failed, how often a task visits it, and how long its
+  tasks take;
+- how many steps a task takes, and how much of the work ends done.
+
+The roles are listed in the order work reaches them. Below them come suggestions:
+
+- a role that fails a lot of its work;
+- work that is often cancelled;
+- tasks waiting with no seat to take them, or too few seats;
+- work that goes back and forth between two roles;
+- a role no work reached.
+
+A suggestion that is one change can be applied: `seat team chart --apply <n>`, or `a` in the TUI. The odds wait for
+enough finished tasks, and nothing is changed without you. `--json` prints it all (schema in
+[docs/json.md](json.md)).
+
+## The team tools
+
+Every seat in a role gets the team tools: a small MCP server built into `seat` (`seat mcp`, MCP 2026-07-28 and the
+earlier `initialize` handshake). They are wired into the seat with the agent's own `mcp add` command, so terminal,
+desktop and Codex sessions all have them. `seat run`, `seat desktop` and `seat team sync` keep the wiring current, and
+`seat doctor --fix` repairs it.
+
+```toml
+[role.lead]
+seats = ["work"]
+instructions = """
+You plan and split the work. Hand each piece to dev, and reviews to review.
+Releases go out from ${REGION}.
+"""
+write = ["specs"]
+
+[role.dev]
+seats = ["frontier", "personal"]
+topics = ["builds"]
+read = ["specs"]
+
+[role.review]
+seats = ["gpt"]
+
+[source.specs]
+path = "~/team/specs"
+note = "product specs"
+
+[[rule]]                # the lead may do anything with everyone
+from = "lead"
+to = "*"
+allow = ["message", "task", "manage"]
+
+[[rule]]                # developers report to the lead and hand finished work to review
+from = "dev"
+to = "lead"
+allow = ["message"]
+
+[[rule]]
+from = "dev"
+to = "review"
+allow = ["message", "task"]
+```
+
+The tools a session gets:
+
+| Tool | What it does |
+|---|---|
+| `team` | Who is in the team, their roles, who is live, paused or offline, their status, and what you may do. Sets your own status. |
+| `inbox` | Your unread messages, the tasks waiting for you, your requests not yet decided. |
+| `send` | A message to a seat, a role, a `#topic` or `*`. |
+| `task` | The task board: `new` (with `then`: the next steps of a chain), `next`, `claim`, `done`, `fail`, `cancel`, `reopen`, `show`, `list`. |
+| `source` | List, read and write the shared sources your roles name. Paths stay inside the source. |
+| `request` | Ask for a role, a vault entry, a rule (`task:review`) or a looser sandbox (`write`). You approve or deny it. |
+| `manage` | Pause or resume a seat (with a rule that allows `manage`). |
+
+What this gives you:
+
+- **Org charts and cross-functional teams.** Roles group seats however you work. One seat can fill several roles.
+- **A chain of experts.** `task new` with `then = ["review", "lead"]` sends the task to dev. When it's done, it goes to
+  review with dev's result attached, then to the lead. The rules are checked for every step up front.
+- **Loosely coupled experts.** A message to `#builds` reaches whoever follows the topic. The sender doesn't need to know
+  who that is.
+- **Asynchronous work.** Mail and tasks wait on the board in seatwise's data folder until a seat looks. Every tool
+  result ends with what is waiting ("2 unread, 1 task for you"). The role instructions tell a session to check its
+  inbox when it starts and after each piece of work.
+- **A shared heartbeat.** Each running session beats every 30 seconds, so `team`, `seat team` and the TUI show who is
+  live, offline or paused, and what each one says it is doing.
+- **Shared and designated sources.** Folders roles may read (`read`) or read and write (`write`), through the `source`
+  tool, whatever the seats' folder guards say.
+- **Seats on and off mid-run.** `seat team pause <seat>` (or `seat team off <seat>`, space in the TUI's Team tab, or a manager's `manage` tool) stops
+  role, topic and `*` messages and tasks from reaching the seat, and it can't claim tasks. Its session is told to finish
+  its step and stop. `seat team resume` brings it back. Config changes, such as roles, rules or grants, reach running
+  sessions on their next tool call.
+- **Sandboxed roles.** `sandbox = "read"` on a role keeps every seat in it from writing, whatever the seat allows (see
+  [Sandboxes](commands.md#sandboxes)). A worker's prompt names its sandbox and tells it to ask rather than work around it.
+- **Unattended workers.** `seat team work <seat>` claims the seat's waiting tasks one at a time. It runs the seat's
+  CLI on each one, without anyone typing, in the task's folder. A session that ends without finishing its task fails
+  it, so whoever handed it over hears back. Pass agent flags after `--`, for example `-- --permission-mode acceptEdits`.
+
+## Requests
+
+When a session finds something missing, such as a role, a connector or a rule, it calls `request` and carries on with
+what it can do. Requests appear in `seat tui` (Requests tab, `a` approves, `d` denies with an optional reason) and in
+`seat team requests`, `seat team approve <id>` and `seat team deny <id>`.
+
+- **Approving** changes the config (comments kept) and wires the seat again. The seat hears back in its inbox, and the
+  change applies on its next tool call.
+- **Only a person decides.** A session can't approve its own request, and neither can any other session.
+- **A sandbox request** sets the seat's own level. A role's level can't be asked past: change the role instead.
+
+## The vault
+
+Placeholders, secrets and connectors, set up once and granted to seats or roles (`grant`). Each granted seat can have
+its own value; without one it gets the shared value.
+
+| Kind | Value lives in | Used as |
+|---|---|---|
+| `placeholder` | the config (`value`, and `values = { seat = ... }` per seat) | `${NAME}` in role instructions and connector settings |
+| `secret` | the macOS keychain (elsewhere a file only you can read in seatwise's data folder) | `${NAME}` in connector settings |
+| `connector` | the config: an MCP server's `command`, `args` and `env`, or its `url` and `headers` | wired into each granted seat as its own MCP server |
+
+```toml
+[vault.REGION]
+kind = "placeholder"
+value = "eu-west-1"
+values = { frontier = "us-east-1" }
+grant = ["*"]
+
+[vault.GITHUB_TOKEN]          # the value: seat vault set GITHUB_TOKEN [--seat <seat>], or the TUI
+grant = ["dev"]
+
+[vault.github]
+kind = "connector"
+command = "github-mcp-server"
+args = ["stdio"]
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "${GITHUB_TOKEN}" }
+grant = ["dev"]
+```
+
+- **Secrets stay out of everything an agent reads.** They are never in the config, a seat's files or a session's
+  context.
+  - A connector is wired as `seat vault run <connector> --seat <seat>`, which fills in the seat's values and starts the
+    server with them.
+  - A URL connector's headers come from `seat vault headers` in the same way (Claude Code's `headersHelper`).
+  - `seat vault set` reads a secret without echo and refuses one given on the command line.
+- **`export = true`** also puts a placeholder or secret into the environment of the seat's `seat run` sessions, for
+  tools such as `gh`. The agent can read it there.
+- **Manage it** in `seat tui` (Vault tab: `n` new, `s` the shared value, `o` a seat's own, `x` remove, `g` grant,
+  `e` export, or drag an entry onto a seat or role to grant or revoke it) or with `seat vault list|add|set|unset|grant|revoke`. `seat doctor` names granted entries a seat has no
+  value for.
+
+## Limits of teams
+
+- **Nothing is pushed into a turn.** A session sees new mail and tasks on its next seatwise tool call, or when it checks
+  its inbox. MCP 2026-07-28 has no general message push.
+- **Pausing doesn't interrupt a turn.** It stops new work from reaching the seat and tells the session. To stop it now,
+  quit the session.
+- **The rules govern the team tools only.** They don't replace the folder guard, which still decides which folders
+  each seat's own tools may touch.
+- **A secret given to a connector is in that connector's process.** One with `export` is in the session's environment.
+  Grant secrets only to seats that need them.
+- **Codex URL connectors can't take secret headers.** Codex has no header helper. Use a command connector.

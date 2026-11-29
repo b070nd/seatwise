@@ -2670,7 +2670,7 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
             }
             if cfg.roles.is_empty() {
                 outln!(
-                    "No team yet: seat team init sets one up (or add [role.<name>] sections, see the README, Teams)."
+                    "No team yet: seat team init sets one up (or add [role.<name>] sections: docs/teams.md)."
                 );
                 return Ok(0);
             }

@@ -33,7 +33,8 @@ run the `seat` binary against temporary folders with fake `claude` and `codex` b
 - `catalog/claude-code.toml` is the settings catalog, taken from Claude Code's settings and env-var docs. When Claude
   Code adds or changes a setting, update the entry (type, values, `scopes`, `stability`) and `CHECKED` in
   `src/catalog.rs`. Add a `[[rule]]` for a documented combination.
-- `docs/` has the architecture and the security model.
+- `docs/` has the user guide (one page per topic, indexed in `docs/README.md`), the architecture and the security
+  model. The README is the front page: keep it short, and put details in `docs/`.
 
 ## Conventions
 

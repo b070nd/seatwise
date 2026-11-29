@@ -4,7 +4,7 @@ version = "0.13.0"
 edition = "2024"
 # The oldest Rust it builds with (sysinfo needs 1.95); CI checks it.
 rust-version = "1.95"
-description = "Agentic development seats manager: keep Claude Code and Codex accounts out of each other's work, with per-seat config, org, folders and optional guard hooks"
+description = "One computer, many Claude Code and Codex accounts, no mix-ups: a login, settings and folders per seat, an optional guard, and teams of seats"
 license = "MIT"
 repository = "https://github.com/b070nd/seatwise"
 documentation = "https://github.com/b070nd/seatwise#readme"

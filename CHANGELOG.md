@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- A new README: a short front page in plain English (what it is, a two-minute start, a tour, an FAQ), with the details
+  moved to `docs/`, one page per topic.
+
 ## [0.13.0] - 2026-11-29
 
 ### Added

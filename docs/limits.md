@@ -1,0 +1,59 @@
+# Good to know
+
+[← docs](README.md) · [README](../README.md)
+
+The small print: what to expect, what is checked and what isn't, and what seatwise leaves out on purpose.
+
+## Everyday notes
+
+- **Managing other seats from inside a seat's session.** With enforcement on, a session on one seat can't name another
+  seat's folders, read seatwise's own repository, or touch folders closed to all seats; that includes `seat unlink
+  <other seat's path>`. Change other seats' setup from your own terminal. Commands that name no paths still work,
+  such as `seat unlink --missing`, `seat list` and `seat doctor`.
+- **Exit codes** say why a command failed: 1 failure, 2 usage error, 3 refused by the isolation guard (wrong or closed
+  folder, wrong org), 4 no such seat, preset or group. An error may add a `resolution:` line with what to do.
+- **Logs.** Every `seat run` and every failing command writes a run log in `<data dir>/logs` (the newest 50 are kept;
+  a failure ends with `log: <path>`). Hook blocks and warnings go to `hooks.log`; `seat log` shows the latest. Lines
+  hold folder paths and seat names, redacted like all output, and never a session's arguments.
+- **Starting another seat from inside a session** is refused under `strict` when the current folder belongs to the
+  current seat: `claude-<other>` checks the folder the same way. Start it from that seat's folder or a shared start
+  folder.
+- **The first start of each seat** asks Claude Code's one-time questions (trusting the folder, the theme) again: every
+  seat has its own config folder.
+- **Sleep.** A session seatwise starts holds off idle sleep until it exits (macOS, `caffeinate -i`, the same hold
+  `caffeinate` gives any command); the display may still sleep, and closing a laptop's lid still puts it to sleep.
+  `keep_awake = false` in the config turns it off. A plain `claude` started without seatwise doesn't get it.
+- **Terminals that were already open** keep their old functions and aliases. Run `eval "$(seat shell-init zsh)"` again
+  there, or open a new one.
+- **The desktop app's sessions** may point `XDG_CONFIG_HOME` into their scratch workspace; seatwise ignores such
+  folders and keeps using `~/.config/seatwise`.
+
+## Limits (what is enforced and what isn't)
+
+- Enforcement is off unless you turn it on. Without it, folders only decide which seat `seat run auto` picks.
+- File tools (Read, Edit, Write, Glob, Grep, LS, NotebookEdit) are checked exactly, including nested folders and symlinks.
+- Shell commands (Bash, PowerShell) are scanned for absolute and home-relative paths only; relative paths such as `../other`
+  or paths built at runtime are not caught. Give the seat a [sandbox](commands.md#sandboxes) if you need a hard boundary.
+- The hooks guard Claude Code sessions. They don't stop you, or other programs, from opening the folders.
+- For seats whose `link` is not `"system"`, `BROWSER` is set to the `seat` binary; keep it installed at a path without spaces.
+
+## What seatwise leaves out, on purpose
+
+- **Moving sessions between seats** and **switching accounts automatically when one runs out of quota:** both move
+  work across the line seatwise exists to keep. `seat usage` shows the numbers; which seat to use stays your call.
+- **A per-repo file naming the seat** (`.claude-profile` and the like): anyone can commit one into a repository, so under
+  enforcement it would let a cloned repo choose its own seat. Folder ownership lives in your config only.
+- **Changing `CLAUDE_CONFIG_DIR` on `cd`:** it leaks into every program started from that shell. Use `claude-<seat>`,
+  `shell.override_claude`, or the shim.
+- **Linking (symlinking) shared items:** copies work the same on every OS and can't be edited from one seat to change another.
+
+## Privacy: identifiers stay on this computer
+
+Org UUIDs, org names, emails, account ids and login tokens are read only from your own machine's files.
+- When seatwise runs under an agent (Claude Code, Codex, or a session seatwise started) or its output isn't a
+  terminal, every identifier is replaced by a placeholder naming its seat (`<org:work>`, `<email:work>`), and any
+  other UUID or email address by `<uuid>` / `<email>`. Hook messages, which reach the model, never contain them.
+- `SEATWISE_REVEAL=1` shows them when you pipe output in your own shell. It has no effect under an agent.
+- Tokens are never printed. `seat usage` sends a seat's token only to Anthropic's usage endpoint, the same host
+  Claude Code sends it to; seatwise refuses any other host.
+- The skills tell agents not to read seatwise's config or any seat's account files.
