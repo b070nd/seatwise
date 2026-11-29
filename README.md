@@ -325,4 +325,4 @@ change. Security issues: see [SECURITY.md](SECURITY.md). Changes are listed in [
 
 ## License
 
-MIT © 2026 seatwise. See [LICENSE](LICENSE).
+[MIT](https://github.com/b070nd/seatwise/blob/main/LICENSE) © 2026 Botond Biro
