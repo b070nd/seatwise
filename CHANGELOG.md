@@ -7,6 +7,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- The Skill listing budget, `skillListingBudgetFraction`: the share of the context Claude Code gives to Skill names and
+  descriptions. The settings catalog knows its range (greater than 0, at most 1), its default (0.01) and its cost.
+  `seat settings check`, `seat preset set` and the TUI editor refuse invalid values and warn above 0.05; the TUI asks
+  before taking such a value. `seat settings show` and `seat preset options` explain the tradeoff.
+- Profiles `skill-light` (0.01), `skill-balanced` (0.02) and `skill-heavy` (0.03), which set only that value. They are
+  opt-in, for `--with` or a preset's `profiles`.
+- A sentinel rule, `skill-listing-budget`. It reports Skills that likely don't fit the listing (an estimate from the
+  installed Skills' descriptions), a share above 0.05, and invalid values, each with the command that changes it. It
+  never changes anything.
+- `seat doctor` reports a seat `settings.json` that isn't valid JSON, or that sets an invalid Skill listing budget. An
+  invalid value in a preset or profile now comes with `seat settings check <name>` and a valid example.
+- `seat explain` shows the settings Claude Code defaults when nothing sets them (`defaults` in `--json`). It also says
+  which profile, preset and folder group a value came from.
+
+### Changed
+- `seat settings search` takes plurals: `skills` finds "Skill listing".
+- The seat card in `seat tui` shows the seat's Skill listing budget, or that Claude Code's default applies.
+
 ## [0.14.0] - 2026-11-29
 
 ### Added

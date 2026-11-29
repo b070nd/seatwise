@@ -82,6 +82,12 @@ impl Pane for Seats {
                 "sandbox",
                 crate::sandbox::label(c.cfg, seat),
             ));
+            if seat.agent == crate::config::Agent::Claude {
+                out.push(super::super::widgets::fact(
+                    "skill list",
+                    crate::listing::label(&seat.config_dir()),
+                ));
+            }
         }
         out.push(Line::default());
         out.push(section("usage"));

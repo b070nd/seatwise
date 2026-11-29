@@ -206,7 +206,10 @@ impl Draft {
     }
 
     fn blocking(problems: &[Problem]) -> Vec<&Problem> {
-        problems.iter().filter(|p| p.level != Level::Info).collect()
+        problems
+            .iter()
+            .filter(|p| p.level != Level::Info && !p.cost)
+            .collect()
     }
 
     /// Settings matching `query` that this draft can take: honored where it is applied, not deprecated, one value
@@ -300,7 +303,7 @@ impl Draft {
         *self = next;
         Ok(after
             .into_iter()
-            .filter(|p| p.level == Level::Info && p.key == e.name)
+            .filter(|p| (p.level == Level::Info || p.cost) && p.key == e.name)
             .collect())
     }
 

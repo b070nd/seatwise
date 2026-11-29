@@ -3411,3 +3411,234 @@ fn a_seat_gets_its_commands_and_skills_when_added_and_is_removed_whole() {
     );
     run(&["list"]);
 }
+
+#[test]
+fn the_skill_listing_budget_is_documented_checked_layered_and_reported() {
+    const KEY: &str = "skillListingBudgetFraction";
+    let e = setup_with(
+        r#"[preset.research]
+        profiles = ["skill-balanced"]
+        [preset.research.settings]
+        skillListingBudgetFraction = 0.025
+        [preset.files]
+        [preset.files.settings]
+        skillListingBudgetFraction = 0.03
+        [profile.wide]
+        skillListingBudgetFraction = 0.04
+        [[group]]
+        name = "g1"
+        paths = ["~/proj-a"]
+        preset = "research"
+        [[group]]
+        name = "g2"
+        paths = ["~/proj-b"]
+        preset = "files"
+        apply = "project"
+        "#,
+    );
+    let run = |dir: &str, args: &[&str]| e.seat(dir, args).output().unwrap();
+    let write = |p: &str, v: serde_json::Value| {
+        let p = e.home.join(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, v.to_string()).unwrap();
+    };
+
+    // The catalog: found by searching, documented with its range, default and cost.
+    for q in ["skill", "skills"] {
+        assert!(
+            ok(&run("", &["settings", "search", q])).contains(KEY),
+            "{q}"
+        );
+    }
+    let t = ok(&run("", &["settings", "show", KEY]));
+    for want in [
+        "greater than 0 and at most 1",
+        "default    0.01",
+        "try        0.01, 0.02, 0.03",
+        "not a security",
+    ] {
+        assert!(t.contains(want), "{want}: {t}");
+    }
+
+    // `settings check`: what Claude Code wouldn't take is an error, a costly share a warning.
+    let check = |v: &str| {
+        fs::write(e.home.join("s.json"), v).unwrap();
+        run("", &["settings", "check", "--file", "s.json"])
+    };
+    for bad in ["0", "-0.5", "1.01", "\"0.02\"", "true", "[0.02]"] {
+        let out = check(&format!("{{\"{KEY}\": {bad}}}"));
+        assert_eq!(out.status.code(), Some(1), "{bad}: {}", text(&out));
+    }
+    assert!(text(&check(&format!("{{\"{KEY}\": 0}}"))).contains("out of range"));
+    for good in ["0.01", "0.02", "0.03", "0.1", "1"] {
+        assert!(
+            check(&format!("{{\"{KEY}\": {good}}}")).status.success(),
+            "{good}"
+        );
+    }
+    let t = text(&check(&format!("{{\"{KEY}\": 0.08}}")));
+    assert!(t.contains("reserves 8% of the context window"), "{t}");
+    assert!(!check("{not json").status.success());
+    assert!(ok(&run("", &["settings", "check", "wide"])).contains("no problems"));
+    assert!(ok(&run("", &["settings", "check", "research"])).contains("no problems"));
+
+    // Presets: set, refuse, warn, explain the choice, unset.
+    assert!(
+        !run("", &["preset", "set", "research", KEY, "0"])
+            .status
+            .success()
+    );
+    assert!(
+        !run("", &["preset", "set", "research", KEY, "lots"])
+            .status
+            .success()
+    );
+    let t = ok(&run("", &["preset", "set", "research", KEY, "0.08"]));
+    assert!(t.contains("warning:") && t.contains("8%"), "{t}");
+    let t = ok(&run("", &["preset", "options", "research", "skilllisting"]));
+    assert!(
+        t.contains("try: 0.01 | 0.02 | 0.03") && t.contains("above 0.05"),
+        "{t}"
+    );
+    ok(&run("", &["preset", "set", "research", KEY, "0.025"]));
+
+    // Layers, lowest first: user, project, profile of the preset, the preset, --with.
+    write(".seat-a/settings.json", serde_json::json!({ KEY: 0.015 }));
+    write(
+        "proj-a/.claude/settings.json",
+        serde_json::json!({ KEY: 0.012 }),
+    );
+    let line = |t: &str| {
+        t.lines()
+            .find(|l| l.trim_start().starts_with(KEY))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let t = ok(&run("proj-a", &["explain"]));
+    assert!(
+        line(&t).contains("= 0.025") && line(&t).contains("← preset research, group g1"),
+        "{t}"
+    );
+    let t = ok(&run("proj-a", &["explain", "--with", "skill-heavy"]));
+    assert!(
+        line(&t).contains("= 0.03") && line(&t).contains("--with skill-heavy (profile"),
+        "{t}"
+    );
+    ok(&run("", &["preset", "unset", "research", KEY]));
+    let t = ok(&run("proj-a", &["explain"]));
+    assert!(
+        line(&t).contains("= 0.02")
+            && line(&t).contains("profile skill-balanced (preset research, group g1)"),
+        "{t}"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&ok(&run("proj-a", &["explain", "--json"]))).unwrap();
+    let eff = v["effective"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["key"] == KEY)
+        .unwrap();
+    assert_eq!(eff["value"], 0.02);
+    // Without the preset, the project's own file wins over the seat's.
+    ok(&run("", &["disable", "group:g1"]));
+    let t = ok(&run("proj-a", &["explain"]));
+    assert!(
+        line(&t).contains("= 0.012") && line(&t).contains("← project"),
+        "{t}"
+    );
+    ok(&run("", &["enable", "group:g1"]));
+
+    // A session gets it in --settings, and the fingerprint follows it.
+    let t = ok(&run("proj-a", &["run", "a"]));
+    assert!(t.contains(&format!("\"{KEY}\":0.02")), "{t}");
+    let print = |t: &str| {
+        t.lines()
+            .find(|l| l.starts_with("PRESET="))
+            .unwrap()
+            .to_string()
+    };
+    let heavy = ok(&run("proj-a", &["run", "--with", "skill-heavy", "a"]));
+    assert!(heavy.contains(&format!("\"{KEY}\":0.03")), "{heavy}");
+    assert_ne!(
+        print(&t),
+        print(&heavy),
+        "another listing, another fingerprint"
+    );
+    assert_eq!(print(&t), print(&ok(&run("proj-a", &["run", "a"]))));
+    // apply = "project": into the project's settings.local.json, not --settings.
+    let t = ok(&run("proj-b", &["run", "b"]));
+    assert!(!t.contains(KEY), "{t}");
+    assert!(
+        read(&e.home.join("proj-b/.claude/settings.local.json"))
+            .contains(&format!("\"{KEY}\": 0.03"))
+    );
+
+    // The sentinel: many long descriptions at a small share, and a costly share.
+    for i in 0..40 {
+        write(
+            &format!(".seat-a/skills/s{i}/SKILL.md"),
+            serde_json::json!(null),
+        );
+        fs::write(
+            e.home.join(format!(".seat-a/skills/s{i}/SKILL.md")),
+            format!("---\nname: s{i}\ndescription: {}\n---\n", "x".repeat(400)),
+        )
+        .unwrap();
+    }
+    write(
+        ".seat-b/settings.json",
+        serde_json::json!({ KEY: 0.08, "model": "sonnet" }),
+    );
+    let t = text(&run("", &["sentinel"]));
+    assert!(
+        t.contains("[skill-listing-budget] seat a")
+            && t.contains("likely being truncated")
+            && t.contains("disable unused Skills with /skills"),
+        "{t}"
+    );
+    assert!(
+        t.contains("seat b") && t.contains("reserves 8% of the context"),
+        "{t}"
+    );
+    let here = text(&run("proj-a", &["sentinel", "--here"]));
+    assert!(
+        here.contains("seat preset set research skillListingBudgetFraction"),
+        "{here}"
+    );
+
+    // Doctor: an invalid value is an error with the way out; 0.01 is not.
+    write(".seat-b/settings.json", serde_json::json!({ KEY: 0 }));
+    let t = text(&run("", &["doctor"]));
+    assert!(
+        t.contains(&format!("sets {KEY} = 0")) && t.contains("seat run --with skill-balanced b"),
+        "{t}"
+    );
+    write(".seat-b/settings.json", serde_json::json!({ KEY: 0.01 }));
+    assert!(!text(&run("", &["doctor"])).contains(KEY));
+    ok(&run("", &["preset", "set", "research", KEY, "0.02"]));
+    let mut raw = fs::read_to_string(&e.config).unwrap();
+    raw = raw.replace(
+        "skillListingBudgetFraction = 0.04",
+        "skillListingBudgetFraction = 0",
+    );
+    fs::write(&e.config, raw).unwrap();
+    let out = run("", &["doctor"]);
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{t}");
+    assert!(
+        t.contains("profile 'wide'") && t.contains("seat settings check wide"),
+        "{t}"
+    );
+
+    // Nothing writes the key into a seat's settings.json because the default is in use.
+    write(
+        ".seat-b/settings.json",
+        serde_json::json!({ "model": "sonnet" }),
+    );
+    let before = read(&e.home.join(".seat-b/settings.json"));
+    run("proj-b", &["run", "b"]);
+    run("", &["sentinel"]);
+    run("", &["doctor"]);
+    assert_eq!(read(&e.home.join(".seat-b/settings.json")), before);
+}

@@ -69,7 +69,8 @@ name, or the config folder in parentheses when a session runs outside any seat.
 
 `seat explain --json`: `seat`, `agent`, `project`, and for Claude Code seats `group`, `preset`, `preset_note`,
 `apply`, `sources`, `fingerprint` (the same as `SEATWISE_PRESET` in a session seatwise started), `layers`
-(`name`, `path`, `exists`), and `effective` (`key`, `value`, `layer`).
+(`name`, `path`, `exists`), `effective` (`key`, `value`, `layer`), and `defaults` (`key`, `value`: settings with a
+documented Claude Code default that nothing sets, such as `skillListingBudgetFraction`).
 
 `seat doctor --json`: `ok` (no errors), `config`, `config_format` (the config format this seatwise reads),
 `hook_contract` (the hook contract it installs), and `findings` (`level`: `error`, `warn` or `info`; `message`;

@@ -40,6 +40,11 @@ track = []
 # Code's experimental Code Mode; your own can add more (`seat settings search --experimental` lists them):
 # [profile.experimental]
 # env = { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = "1", CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = "1" }
+# The built-in skill-light, skill-balanced and skill-heavy set only the Skill listing's share of the context
+# (skillListingBudgetFraction: 0.01, Claude Code's default; 0.02; 0.03). More keeps more Skill descriptions visible,
+# at that share of every turn; above 0.05 seatwise warns. Your own:
+# [profile.skills]
+# skillListingBudgetFraction = 0.025
 
 # When Claude Code compacts the conversation (its autoCompactWindow setting), enforced on every Claude seat: kept in
 # the seat's settings.json (desktop sessions too) and passed with every session seatwise starts, over project

@@ -50,6 +50,27 @@ pub struct Entry {
     /// False for entries taken from a summary of the docs rather than the docs themselves.
     #[serde(default = "yes")]
     pub checked: bool,
+    /// What it is about, for searching and `seat settings show` (`memory and context / Skill discovery`).
+    #[serde(default)]
+    pub category: Option<String>,
+    /// A number must be greater than this.
+    #[serde(default)]
+    pub above: Option<f64>,
+    /// A number must be at most this.
+    #[serde(default)]
+    pub max: Option<f64>,
+    /// Claude Code's default, as text.
+    #[serde(default)]
+    pub default: Option<String>,
+    /// Values worth starting from (offered by `seat preset options` and the TUI; any valid value goes).
+    #[serde(default)]
+    pub suggest: Vec<String>,
+    /// Above this a number is valid but costly: a warning, never a refusal.
+    #[serde(default)]
+    pub high: Option<f64>,
+    /// What a high value costs; `{pct}` is the value as a percentage.
+    #[serde(default)]
+    pub high_note: Option<String>,
     #[serde(skip)]
     pub kind: Option<Kind>,
 }
@@ -77,8 +98,73 @@ impl Entry {
             "enum" if !self.values.is_empty() => format!("one of {}", self.values.join(", ")),
             "flag" => "\"1\" to turn on".into(),
             "removed" => "removed".into(),
+            "number" if self.above.is_some() || self.max.is_some() => {
+                let mut s = format!("a number {}", self.range());
+                if let Some(d) = &self.default {
+                    s += &format!(" (default {d})");
+                }
+                s
+            }
             _ => self.shape.clone().unwrap_or_else(|| self.ty.clone()),
         }
+    }
+
+    /// `greater than 0 and at most 1`, from `above` and `max`.
+    pub fn range(&self) -> String {
+        let num = |f: f64| serde_json::Number::from_f64(f).map_or(f.to_string(), |n| n.to_string());
+        let num = |f: f64| num(f).trim_end_matches(".0").to_string();
+        match (self.above, self.max) {
+            (Some(a), Some(m)) => format!("greater than {} and at most {}", num(a), num(m)),
+            (Some(a), None) => format!("greater than {}", num(a)),
+            (None, Some(m)) => format!("at most {}", num(m)),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// Why a number is outside its range, if it is.
+    pub fn out_of_range(&self, n: f64) -> bool {
+        self.above.is_some_and(|a| n <= a) || self.max.is_some_and(|m| n > m) || !n.is_finite()
+    }
+
+    /// When a value starts to warn and why: `above 0.05 (at 0.05 it reserves 5% of ...)`.
+    pub fn high_text(&self) -> Option<String> {
+        let (h, note) = (self.high?, self.high_note.as_ref()?);
+        let pct = format!("{}", (h * 1000.0).round() / 10.0);
+        let pct = pct.trim_end_matches(".0");
+        Some(format!(
+            "above {} (at {} it already {})",
+            fmt_num(h),
+            fmt_num(h),
+            note.replace("{pct}", pct)
+        ))
+    }
+
+    /// What a valid but high value costs, if it is high.
+    pub fn cost(&self, n: f64) -> Option<String> {
+        let high = self.high?;
+        (n > high).then(|| {
+            let pct = (n * 1000.0).round() / 10.0;
+            let pct = format!("{pct}").trim_end_matches(".0").to_string();
+            let note = self
+                .high_note
+                .as_deref()
+                .unwrap_or("is unusually high")
+                .replace("{pct}", &pct);
+            format!("{} is {}: this {note}", self.name, fmt_num(n))
+        })
+    }
+}
+
+fn fmt_num(n: f64) -> String {
+    serde_json::Number::from_f64(n).map_or(n.to_string(), |x| x.to_string())
+}
+
+/// A settings value as a number, the way Claude Code reads it (a JSON number; for an env variable, its text).
+pub fn number_of(e: &Entry, v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) if e.kind() == Kind::Env => s.trim().parse().ok(),
+        _ => None,
     }
 }
 
@@ -163,11 +249,19 @@ pub fn search(query: &str, filter: Filter) -> Vec<&'static Entry> {
         .filter(|e| filter.kind.is_none_or(|k| e.kind() == k))
         .filter_map(|e| {
             let name = e.name.to_lowercase();
-            let text = format!("{name} {}", e.meaning.to_lowercase());
+            let text = format!(
+                "{name} {} {}",
+                e.meaning.to_lowercase(),
+                e.category.as_deref().unwrap_or_default().to_lowercase()
+            );
+            // A plural finds the singular too: `skills` matches "Skill listing".
+            let has = |t: &str, w: &str| {
+                t.contains(w) || (w.len() > 3 && w.ends_with('s') && t.contains(&w[..w.len() - 1]))
+            };
             words
                 .iter()
-                .all(|w| text.contains(w.as_str()))
-                .then(|| (words.iter().all(|w| name.contains(w.as_str())), e))
+                .all(|w| has(&text, w))
+                .then(|| (words.iter().all(|w| has(&name, w)), e))
         })
         .collect();
     hits.sort_by(|(a, x), (b, y)| {
@@ -218,6 +312,8 @@ pub struct Problem {
     pub level: Level,
     pub key: String,
     pub message: String,
+    /// A warning about what a valid value costs (context, say), not a mistake: it never blocks an edit.
+    pub cost: bool,
 }
 
 fn problem(level: Level, key: &str, message: impl Into<String>) -> Problem {
@@ -225,6 +321,7 @@ fn problem(level: Level, key: &str, message: impl Into<String>) -> Problem {
         level,
         key: key.to_string(),
         message: message.into(),
+        cost: false,
     }
 }
 
@@ -349,6 +446,30 @@ pub fn check(settings: &Value, target: Target) -> Vec<Problem> {
             ));
             continue;
         }
+        if let Some(n) = number_of(e, value) {
+            if e.out_of_range(n) {
+                let default = e
+                    .default
+                    .as_ref()
+                    .map(|d| format!("; Claude Code's default is {d}"))
+                    .unwrap_or_default();
+                out.push(problem(
+                    Level::Error,
+                    key,
+                    format!(
+                        "{key} = {value} is out of range: it takes a number {}{default}",
+                        e.range()
+                    ),
+                ));
+                continue;
+            }
+            if let Some(c) = e.cost(n) {
+                out.push(Problem {
+                    cost: true,
+                    ..problem(Level::Warn, key, c)
+                });
+            }
+        }
         let scopes = e.value_scopes.get(&as_text(value)).unwrap_or(&e.scopes);
         // seatwise exports a session's launch-only variables itself (see `launch`), so they work there.
         let exported = target == Target::Session
@@ -431,6 +552,18 @@ pub fn describe(e: &Entry) -> String {
     let mut s = format!("{}\n  {}\n\n", e.name, e.meaning);
     s += &format!("  kind       {kind}\n");
     s += &format!("  value      {}\n", e.type_label());
+    if let Some(d) = &e.default {
+        s += &format!("  default    {d} (Claude Code's own; seatwise never sets it for you)\n");
+    }
+    if !e.suggest.is_empty() {
+        s += &format!("  try        {}\n", e.suggest.join(", "));
+    }
+    if let Some(h) = e.high_text() {
+        s += &format!("  warns      {h}\n");
+    }
+    if let Some(c) = &e.category {
+        s += &format!("  about      {c}\n");
+    }
     s += &format!("  honored in {}\n", e.scopes.join(", "));
     for (v, sc) in &e.value_scopes {
         s += &format!("             {v}: only in {}\n", sc.join(", "));
@@ -455,6 +588,8 @@ pub fn describe(e: &Entry) -> String {
         "bool" if e.kind() == Kind::Env => "\"1\"".to_string(),
         "bool" => "true".to_string(),
         "enum" if !e.values.is_empty() => format!("\"{}\"", e.values[0]),
+        _ if e.suggest.len() > 1 => e.suggest[1].clone(),
+        _ if !e.suggest.is_empty() => e.suggest[0].clone(),
         _ => "...".to_string(),
     };
     let how = match (e.kind(), e.scopes.iter().any(|s| s == "session")) {
@@ -473,6 +608,14 @@ pub fn describe(e: &Entry) -> String {
             .trim_end()
     );
     s
+}
+
+/// Settings with a documented default (`default` in the catalog), for showing what applies when nothing sets them.
+pub fn with_defaults() -> impl Iterator<Item = &'static Entry> {
+    CATALOG
+        .entries
+        .iter()
+        .filter(|e| e.default.is_some() && e.kind() == Kind::Setting)
 }
 
 /// Only the problems that make settings wrong (errors), for edits that must stay valid.
@@ -568,5 +711,67 @@ mod tests {
                 assert!(check(&s, t).is_empty(), "{}: {:?}", p.name, check(&s, t));
             }
         }
+    }
+
+    #[test]
+    fn the_skill_listing_budget_has_a_range_a_default_and_a_cost() {
+        let e = lookup("skillListingBudgetFraction").unwrap();
+        assert_eq!(e.ty, "number");
+        assert_eq!(e.default.as_deref(), Some("0.01"));
+        assert_eq!(
+            e.type_label(),
+            "a number greater than 0 and at most 1 (default 0.01)"
+        );
+        assert!(e.category.as_deref().unwrap().contains("Skill discovery"));
+        let at = |v: Value| check(&json!({ "skillListingBudgetFraction": v }), Target::Session);
+        for bad in [
+            json!(0),
+            json!(-1),
+            json!(1.0001),
+            json!("0.02"),
+            json!(false),
+            json!({}),
+        ] {
+            let p = at(bad.clone());
+            assert!(p.iter().any(|p| p.level == Level::Error), "{bad}: {p:?}");
+        }
+        assert!(
+            at(json!(0))[0]
+                .message
+                .contains("out of range: it takes a number greater than 0")
+        );
+        for good in [0.01, 0.02, 0.03, 0.05, 0.1, 1.0] {
+            assert!(
+                at(json!(good)).iter().all(|p| p.level != Level::Error),
+                "{good}"
+            );
+        }
+        assert!(at(json!(0.05)).is_empty(), "0.05 is not high yet");
+        let high = at(json!(0.08));
+        assert!(
+            high.len() == 1 && high[0].cost && high[0].level == Level::Warn,
+            "{high:?}"
+        );
+        assert!(high[0].message.contains("8%"), "{high:?}");
+        for t in [Target::Session, Target::Local, Target::User] {
+            assert!(errors(&json!({ "skillListingBudgetFraction": 0.02 }), t).is_empty());
+        }
+        // Found by what it is about, singular or plural.
+        for q in ["skill", "skills", "skill discovery"] {
+            assert!(
+                search(q, Filter::default())
+                    .iter()
+                    .any(|x| x.name == e.name),
+                "{q}"
+            );
+        }
+        // A costly value warns but doesn't block a preset edit; an invalid one does.
+        let cfg: crate::config::Config = toml::from_str("").unwrap();
+        let mut d = crate::draft::Draft::new("x");
+        let notes = d.set(&cfg, "skillListingBudgetFraction", "0.08").unwrap();
+        assert!(notes.iter().any(|n| n.cost), "{notes:?}");
+        assert!(d.set(&cfg, "skillListingBudgetFraction", "0").is_err());
+        assert!(d.set(&cfg, "skillListingBudgetFraction", "abc").is_err());
+        assert_eq!(d.settings["skillListingBudgetFraction"], json!(0.08));
     }
 }

@@ -686,3 +686,66 @@ fn show_screens() {
         a.key(KeyCode::Right);
     }
 }
+
+#[test]
+fn the_skill_listing_budget_takes_valid_numbers_and_asks_before_a_costly_one() {
+    let (_t, mut a) = app(CFG);
+    goto(&mut a, Tab::Presets);
+    a.key(KeyCode::Down); // build
+    a.key(KeyCode::Char('e'));
+    for c in "skilllistingbudget".chars() {
+        a.key(KeyCode::Char(c));
+    }
+    let o = a.editor_options();
+    assert_eq!(o[0].entry.name, "skillListingBudgetFraction");
+    let mut t = term();
+    draw(&mut a, &mut t);
+    let screen = format!("{:?}", t.backend().buffer());
+    assert!(
+        screen.contains("greater than 0 and at most 1"),
+        "the range is shown"
+    );
+    let value = |a: &App| {
+        a.editor()
+            .unwrap()
+            .draft
+            .settings
+            .get("skillListingBudgetFraction")
+            .cloned()
+    };
+    let enter = |a: &mut App, text: &str| {
+        a.key(KeyCode::Enter);
+        while a
+            .editor()
+            .unwrap()
+            .input
+            .as_ref()
+            .is_some_and(|i| !i.is_empty())
+        {
+            a.key(KeyCode::Backspace);
+        }
+        typed(a, text);
+    };
+    // Not a number, zero and above 1 are refused, never rounded into range.
+    for bad in ["abc", "0", "-0.1", "1.5"] {
+        enter(&mut a, bad);
+        assert_eq!(value(&a), None, "{bad}");
+        assert!(!a.editor().unwrap().note.is_empty(), "{bad}: says why");
+    }
+    enter(&mut a, "0.02");
+    assert_eq!(value(&a), Some(serde_json::json!(0.02)));
+    // Above 0.05: the cost first, then the same value again sets it.
+    enter(&mut a, "0.08");
+    assert_eq!(value(&a), Some(serde_json::json!(0.02)), "not yet");
+    let note = a.editor().unwrap().note.clone();
+    assert!(
+        note.contains("8%") && note.contains("Enter sets it anyway"),
+        "{note}"
+    );
+    a.key(KeyCode::Enter);
+    assert_eq!(value(&a), Some(serde_json::json!(0.08)));
+    // Esc on the question keeps the value as it was.
+    enter(&mut a, "0.2");
+    a.key(KeyCode::Esc);
+    assert_eq!(value(&a), Some(serde_json::json!(0.08)));
+}

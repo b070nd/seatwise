@@ -23,7 +23,7 @@ const RECENT_SESSIONS: usize = 20;
 /// MCP servers are only judged unused after at least this many sessions.
 const MIN_SESSIONS: usize = 3;
 
-pub const RULES: [(&str, &str); 5] = [
+pub const RULES: [(&str, &str); 6] = [
     (
         "plan-fit",
         "a seat's settings or a group's preset uses Opus on a plan with small limits",
@@ -44,7 +44,79 @@ pub const RULES: [(&str, &str); 5] = [
         "preset-drift",
         "project settings that differ from the folder group's preset",
     ),
+    (
+        "skill-listing-budget",
+        "Skill descriptions that likely don't fit the Skill listing's share of the context, a share set unusually \
+         high, or a skillListingBudgetFraction that isn't valid",
+    ),
 ];
+
+/// What the sentinel says about a Skill listing budget: an invalid value, a costly one, or a listing that likely
+/// doesn't fit. `set_in` names where the value is written; `raise` is the command that would change it.
+fn skill_budget(
+    budget: &crate::listing::Budget,
+    check_value: bool,
+    set_in: &str,
+    skills: Option<&[crate::listing::Skill]>,
+    desc_cap: Option<usize>,
+    scope: Scope,
+    raise: &dyn Fn(f64) -> String,
+) -> Vec<Finding> {
+    use crate::listing::{Budget, HIGH, KEY};
+    let mut out = Vec::new();
+    match budget {
+        _ if !check_value => {}
+        Budget::Invalid(v) => out.push(Finding {
+            rule: "skill-listing-budget",
+            scope: scope.clone(),
+            message: format!(
+                "{set_in} sets {KEY} = {v}, which is not a number greater than 0 and at most 1; Claude Code falls back \
+                 to its default"
+            ),
+            fix: format!("set a valid share, e.g. {}, or remove the key", raise(0.02)),
+        }),
+        Budget::Set(n) if *n > HIGH => out.push(Finding {
+            rule: "skill-listing-budget",
+            scope: scope.clone(),
+            message: format!(
+                "{set_in} sets {KEY} = {n}: this reserves {}% of the context for Skill metadata and may reduce the space \
+                 available for conversation and code",
+                (n * 1000.0).round() / 10.0
+            ),
+            fix: format!(
+                "lower it to 0.02 or 0.03 ({}), or keep it if your Skills need the room",
+                raise(0.03)
+            ),
+        }),
+        _ => {}
+    }
+    if let Some(skills) = skills {
+        let fit = crate::listing::fit(skills, budget.fraction(), desc_cap);
+        if fit.over() {
+            let more = match fit.enough() {
+                Some(f) => format!(
+                    "Skill descriptions are being truncated. Consider {}",
+                    raise(f)
+                ),
+                None => "Even 5% would not hold them all; turn off the Skills you don't use".into(),
+            };
+            out.push(Finding {
+                rule: "skill-listing-budget",
+                scope,
+                message: format!(
+                    "{} Skills need about {} characters for their names and descriptions, against a listing budget of about {} \
+                     at {KEY} = {}: Skill descriptions are likely being truncated, so Claude picks those Skills less often by itself",
+                    fit.skills,
+                    fit.needed,
+                    fit.budget,
+                    budget.fraction()
+                ),
+                fix: format!("{more}, or disable unused Skills with /skills"),
+            });
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
@@ -142,6 +214,27 @@ pub fn check_seat(cfg: &Config, seat: &Seat) -> Vec<Finding> {
         Scope::Seat(n.clone()),
         &paths::contract(&seat.config_dir().join("settings.json")),
     ));
+    let skills = crate::listing::skills(&seat.config_dir(), None);
+    out.extend(skill_budget(
+        &crate::listing::Budget::of(&user),
+        true,
+        &paths::contract(&seat.config_dir().join("settings.json")),
+        Some(&skills),
+        crate::listing::desc_cap(&user),
+        Scope::Seat(n.clone()),
+        &|f| match crate::plan::skill_profile(f) {
+            Some(p) => format!(
+                "{} = {f} in {} (or `seat run --with {p} {n}` for one session)",
+                crate::listing::KEY,
+                paths::contract(&seat.config_dir().join("settings.json"))
+            ),
+            None => format!(
+                "{} = {f} in {}",
+                crate::listing::KEY,
+                paths::contract(&seat.config_dir().join("settings.json"))
+            ),
+        },
+    ));
     out
 }
 
@@ -217,6 +310,61 @@ fn recent_sessions(seat: &Seat, project: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The Skill listing in one project: its value where something other than the seat's settings.json sets it (that
+/// one is checked per seat), and the fit when the project brings Skills of its own or changes the value.
+fn project_skill_budget(
+    cfg: &Config,
+    seat: &Seat,
+    root: &Path,
+    r: &preset::Resolved,
+) -> Vec<Finding> {
+    use crate::listing::{Budget, KEY};
+    let (_, layers) = preset::layers(cfg, seat, root, &[]);
+    let eff = preset::effective(&layers);
+    let get = |k: &str| eff.iter().find(|(key, _, _)| key == k);
+    let (budget, from) = match get(KEY) {
+        Some((_, v, layer)) => (
+            Budget::of(&serde_json::json!({ KEY: v })),
+            Some(layer.clone()),
+        ),
+        None => (Budget::Default, None),
+    };
+    let desc_cap = get("skillListingMaxDescChars")
+        .and_then(|(_, v, _)| v.as_u64())
+        .map(|n| n as usize);
+    let own_skills =
+        std::fs::read_dir(root.join(".claude/skills")).is_ok_and(|mut d| d.next().is_some());
+    let by_project = from.as_deref().is_some_and(|l| l != "user");
+    if !own_skills && !by_project {
+        return vec![];
+    }
+    let skills = crate::listing::skills(&seat.config_dir(), Some(root));
+    let set_in = match &from {
+        Some(l) => format!("the {l} layer"),
+        None => "nothing".into(),
+    };
+    let name = seat.name.clone();
+    let raise = |f: f64| match &r.preset {
+        Some(p) => format!("`seat preset set {p} {KEY} {f}`"),
+        None => match crate::plan::skill_profile(f) {
+            Some(p) => format!(
+                "`seat run --with {p} {name}`, or {KEY} = {f} in .claude/settings.local.json"
+            ),
+            None => format!("{KEY} = {f} in .claude/settings.local.json"),
+        },
+    };
+    // A value from the seat's settings.json is checked per seat; here only how the project's listing fits it.
+    skill_budget(
+        &budget,
+        by_project,
+        &set_in,
+        Some(&skills),
+        desc_cap,
+        Scope::Project(root.to_path_buf()),
+        &raise,
+    )
+}
+
 /// Checks for one project, as used by `seat`.
 pub fn check_project(cfg: &Config, seat: &Seat, root: &Path) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -287,6 +435,7 @@ pub fn check_project(cfg: &Config, seat: &Seat, root: &Path) -> Vec<Finding> {
     out.extend(allow_list(&local, scope(), ".claude/settings.local.json"));
 
     let r = preset::resolve(cfg, seat, root);
+    out.extend(project_skill_budget(cfg, seat, root, &r));
     if let Some(name) = &r.preset {
         match r.apply {
             Apply::Project if !preset::contained(&local, &r.settings) => out.push(Finding {

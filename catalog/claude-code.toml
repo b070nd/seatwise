@@ -1283,9 +1283,20 @@ scopes = ["user", "project", "local", "managed", "session"]
 [[setting]]
 name = "skillListingBudgetFraction"
 type = "number"
-meaning = "context share for skill listing"
-shape = "number in (0,1] (default 0.01)"
+meaning = "reserve more or less context for Claude Code's Skill listing. Higher values keep more Skill descriptions visible, but consume more context each turn"
+category = "memory and context / Skill discovery"
+above = 0
+max = 1
+default = "0.01"
+suggest = ["0.01", "0.02", "0.03"]
+high = 0.05
+high_note = "reserves {pct}% of the context window for Skill metadata on every turn, which leaves less room for conversation and code"
 scopes = ["user", "project", "local", "managed", "session"]
+note = """Claude Code lists every Skill's name and description so the model can pick one by itself. The listing gets \
+this share of the context window; when the Skills don't fit, descriptions are cut short or dropped and only names \
+stay. A Skill without its description can still be invoked by name (/skill-name), but is less likely to be picked \
+on its own. 0.02 or 0.03 suit many Skills; above 0.05 the listing takes a real share of every turn. This is a \
+context preference, not a security or isolation control."""
 
 [[setting]]
 name = "skillListingMaxDescChars"

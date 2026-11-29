@@ -23,6 +23,8 @@ pub struct Editor {
     pub note: String,
     /// The first setting shown (the list scrolls).
     pub offset: usize,
+    /// A costly value (`key`, `value`) shown once with its warning; entering it again sets it.
+    pub confirm: Option<(String, String)>,
 }
 
 impl Editor {
@@ -35,6 +37,7 @@ impl Editor {
             input: None,
             note: String::new(),
             offset: 0,
+            confirm: None,
         }
     }
 }
@@ -90,7 +93,10 @@ impl App {
                 KeyCode::Backspace => {
                     text.pop();
                 }
-                KeyCode::Esc => ed.input = None,
+                KeyCode::Esc => {
+                    ed.input = None;
+                    ed.confirm = None;
+                }
                 KeyCode::Enter => {
                     let raw = text.clone();
                     ed.input = None;
@@ -159,6 +165,23 @@ impl App {
         let Some(ed) = self.editor_mut() else {
             return;
         };
+        // A valid but costly number: say what it costs and wait for the same value again.
+        let entry = crate::catalog::lookup(key);
+        let cost = entry.and_then(|e| {
+            let v = crate::draft::parse_value(e, raw).ok()?;
+            let n = crate::catalog::number_of(e, &v)?;
+            (!e.out_of_range(n)).then(|| e.cost(n)).flatten()
+        });
+        let pending = (key.to_string(), raw.trim().to_string());
+        if let Some(c) = cost
+            && ed.confirm.as_ref() != Some(&pending)
+        {
+            ed.note = format!("{c}. Enter sets it anyway, esc keeps it as it was");
+            ed.input = Some(pending.1.clone());
+            ed.confirm = Some(pending);
+            return;
+        }
+        ed.confirm = None;
         let mut d = ed.draft.clone();
         match d.set(&cfg, key, raw) {
             Ok(notes) => {
@@ -194,7 +217,7 @@ impl App {
         let [head, list, foot] = Layout::vertical([
             Constraint::Length(3),
             Constraint::Min(5),
-            Constraint::Length(6),
+            Constraint::Length(8),
         ])
         .areas(area);
         let search = Line::from(vec![
@@ -269,15 +292,24 @@ impl App {
                 o.entry.meaning.clone(),
                 Style::new().add_modifier(Modifier::ITALIC),
             )));
-            let values = if o.values.is_empty() {
+            let mut values = if o.values.is_empty() {
                 o.entry.type_label()
             } else {
                 o.values.join(" · ")
             };
+            if !o.entry.suggest.is_empty() {
+                values += &format!("; try {}", o.entry.suggest.join(" · "));
+            }
             info.push(Line::from(vec![
                 Span::styled("values ", Style::new().fg(Color::DarkGray)),
                 Span::raw(values),
             ]));
+            if let Some(h) = o.entry.high_text() {
+                info.push(Line::from(Span::styled(
+                    format!("warns {h}"),
+                    Style::new().fg(Color::Yellow),
+                )));
+            }
             if let Some(b) = &o.blocked {
                 info.push(Line::from(Span::styled(
                     format!("not now: {b}"),
@@ -297,6 +329,12 @@ impl App {
                     Style::new().fg(Color::DarkGray),
                 ),
             ]));
+            if ed.confirm.is_some() {
+                info.push(Line::from(Span::styled(
+                    ed.note.clone(),
+                    Style::new().fg(Color::Yellow),
+                )));
+            }
         } else if !ed.note.is_empty() {
             info.push(Line::from(Span::styled(
                 ed.note.clone(),

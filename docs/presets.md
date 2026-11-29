@@ -113,6 +113,42 @@ The built-in `experimental` profile turns on Claude Code's newest experimental f
 Code Mode: Claude writes a short script that batches tool calls, and each call still goes through your permission
 rules and seatwise's hooks.
 
+### Skill listing budget
+
+Claude Code shows the model a listing of the Skills it may use by itself: each Skill's name and description. The
+description is how the model decides that a Skill fits the task. The listing gets a share of the context window,
+`skillListingBudgetFraction`, which defaults to `0.01` (1%). When the installed Skills don't fit, Claude Code shortens
+descriptions or drops them, and only names remain. A Skill whose description is gone still works when you call it by
+name (`/skill-name`), but the model is less likely to pick it on its own.
+
+A larger share keeps more descriptions, at the cost of that much context on every turn. `0.02` or `0.03` are good
+starting points if you have many Skills. Above `0.05`, seatwise warns: the listing then takes a real share of the room
+for conversation and code. Valid values are numbers greater than 0 and at most 1. Anything else is refused by
+`seat preset set`, flagged by `seat settings check` and `seat doctor`, and ignored by Claude Code.
+
+```sh
+seat settings show skillListingBudgetFraction        # range, default, what it costs
+seat preset set research skillListingBudgetFraction 0.02
+seat preset unset research skillListingBudgetFraction
+seat run --with skill-balanced work                  # this session only: 0.02
+seat explain ~/code/acme/billing                     # the value that applies, and which layer set it
+seat sentinel --here                                 # do this project's Skills likely fit?
+```
+
+Three optional profiles set only this value, on top of anything else: `skill-light` (0.01, the default), `skill-balanced`
+(0.02) and `skill-heavy` (0.03, for many Skills, at 3% of every turn). Use them with `--with`, or list them in a preset's
+`profiles`. seatwise never applies one by itself, never raises the budget for you, and never writes the key into a
+seat's `settings.json`.
+
+It goes where every preset setting goes. With `apply = "session"` it is part of the `--settings` a session gets; with
+`apply = "project"` it is written to the project's `.claude/settings.local.json`. `seat explain` shows the layer that set
+it: `user`, `project`, `local`, `profile <name> (preset <name>, group <name>)`, `preset <name>, group <name>`, or
+`--with <name> (profile, this session)`. When nothing sets it, it says that Claude Code's default applies. Two sessions
+with the same `seat ps` fingerprint have the same Skill listing.
+
+This is a preference for how context is spent. It is not a security or isolation control: those are the guard, the
+sandbox and the seats themselves.
+
 ## Sentinel
 
 `seat sentinel` checks every enabled seat and its projects against a fixed list of rules (`seat sentinel rules`):
@@ -124,6 +160,7 @@ rules and seatwise's hooks.
 | `mcp-unused` | project MCP servers that none of the last 20 sessions used |
 | `allow-list` | permission allow lists that repeat rules or have piled up past 40 entries |
 | `preset-drift` | project settings that differ from the group's preset |
+| `skill-listing-budget` | Skills whose names and descriptions likely don't fit the listing's share of the context (an estimate: a 200K window at about four characters a token, counting the seat's, its enabled plugins' and the project's Skills); a share above 0.05; a value that isn't a number greater than 0 and at most 1 |
 
 Each finding names its rule, its scope (a seat or one project), the evidence and the change to make. The sentinel never
 makes the change: that keeps your settings yours, and the results the same for the same files. Silence a rule with

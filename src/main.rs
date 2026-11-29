@@ -2490,7 +2490,7 @@ fn run(cmd: Cmd) -> Result<i32> {
             file.save()?;
             outln!("preset '{name}': {key} = {value}");
             for n in notes {
-                outln!("note: {}", n.message);
+                outln!("{}: {}", if n.cost { "warning" } else { "note" }, n.message);
             }
             Ok(0)
         }
@@ -2557,6 +2557,12 @@ fn run(cmd: Cmd) -> Result<i32> {
                     o.entry.name,
                     o.entry.meaning
                 );
+                if !o.entry.suggest.is_empty() {
+                    outln!("    try: {}", o.entry.suggest.join(" | "));
+                }
+                if let Some(h) = o.entry.high_text() {
+                    outln!("    warns {h}");
+                }
                 if let Some(b) = &o.blocked {
                     outln!("    not now: {b}");
                 }

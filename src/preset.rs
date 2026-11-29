@@ -272,17 +272,41 @@ pub fn layers(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> (Resolv
     file("project", root.join(".claude").join("settings.json"));
     file("local", root.join(".claude").join("settings.local.json"));
     if let Some(p) = &r.preset {
+        let group = r
+            .group
+            .as_deref()
+            .map(|g| format!(", group {g}"))
+            .unwrap_or_default();
         match r.apply {
-            Apply::Session => out.push(Layer {
-                name: format!("preset {p}"),
-                path: None,
-                settings: r.settings.clone(),
-            }),
+            Apply::Session => match get(cfg, p) {
+                // Each of its profiles, then its own settings, so a value is put down to the one that set it.
+                Some(def) => {
+                    for prof in &def.profiles {
+                        if let Some(v) = crate::plan::settings_of(cfg, prof) {
+                            out.push(Layer {
+                                name: format!("profile {prof} (preset {p}{group})"),
+                                path: None,
+                                settings: v,
+                            });
+                        }
+                    }
+                    out.push(Layer {
+                        name: format!("preset {p}{group}"),
+                        path: None,
+                        settings: def.extra.clone(),
+                    });
+                }
+                None => out.push(Layer {
+                    name: format!("preset {p}{group}"),
+                    path: None,
+                    settings: r.settings.clone(),
+                }),
+            },
             Apply::Project => {
                 // Written into the local file on start; until then, show it where it will land.
                 if let Some(local) = out.iter_mut().find(|l| l.name == "local") {
                     merge_deep(&mut local.settings, &r.settings);
-                    local.name = format!("local (preset {p})");
+                    local.name = format!("local (preset {p}{group})");
                 }
             }
         }
@@ -290,7 +314,7 @@ pub fn layers(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> (Resolv
     for w in with {
         if let Some(v) = crate::plan::settings_of(cfg, w) {
             out.push(Layer {
-                name: format!("--with {w}"),
+                name: format!("--with {w} (profile, this session)"),
                 path: None,
                 settings: v,
             });
@@ -383,7 +407,12 @@ pub fn explain_doc(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Va
             })
         })
         .collect();
-    doc["effective"] = effective(&layers)
+    let eff = effective(&layers);
+    doc["defaults"] = crate::catalog::with_defaults()
+        .filter(|e| !eff.iter().any(|(k, _, _)| *k == e.name))
+        .map(|e| json!({ "key": e.name, "value": e.default }))
+        .collect();
+    doc["effective"] = eff
         .into_iter()
         .map(|(k, v, l)| json!({ "key": k, "value": v, "layer": l }))
         .collect();
@@ -447,8 +476,18 @@ pub fn explain(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> String
         s += "  (Claude Code defaults)\n";
     }
     let width = eff.iter().map(|(k, _, _)| k.len()).max().unwrap_or(0);
+    let unset: Vec<&crate::catalog::Entry> = crate::catalog::with_defaults()
+        .filter(|e| !eff.iter().any(|(k, _, _)| *k == e.name))
+        .collect();
     for (k, v, l) in eff {
         s += &format!("  {k:<width$} = {v}   ← {l}\n");
+    }
+    for e in unset {
+        s += &format!(
+            "  {} not set: Claude Code's default {} applies\n",
+            e.name,
+            e.default.as_deref().unwrap_or_default()
+        );
     }
     let mut notes = crate::catalog::check(&session, crate::catalog::Target::Session);
     if r.apply == Apply::Project {

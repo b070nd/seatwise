@@ -341,6 +341,7 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
     }
     out.extend(unused_default_and_logins(cfg));
     out.extend(settings_problems(cfg));
+    out.extend(seat_settings(cfg));
     for var in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
         if let Some(p) = std::env::var_os(var).map(PathBuf::from)
             && paths::session_scoped(&p)
@@ -469,16 +470,31 @@ fn unguarded_codex(cfg: &Config) -> Vec<Finding> {
 fn settings_problems(cfg: &Config) -> Vec<Finding> {
     use crate::catalog::{Level as L, Target, check};
     let mut out = Vec::new();
-    let mut push = |what: String, problems: Vec<crate::catalog::Problem>| {
-        for p in problems {
-            let level = match p.level {
-                L::Error => Level::Error,
-                L::Warn => Level::Warn,
-                L::Info => continue,
-            };
-            out.push(finding(level, format!("{what}: {}", p.message)));
-        }
-    };
+    let mut push =
+        |what: String, name: &str, preset: bool, problems: Vec<crate::catalog::Problem>| {
+            for p in problems {
+                let level = match p.level {
+                    L::Error => Level::Error,
+                    L::Warn => Level::Warn,
+                    L::Info => continue,
+                };
+                let mut message = format!("{what}: {}", p.message);
+                if p.level == L::Error {
+                    message += &format!(" (seat settings check {name}");
+                    if let Some(v) = crate::catalog::lookup(&p.key)
+                        .and_then(|e| e.suggest.get(1).or(e.suggest.first()))
+                    {
+                        if preset {
+                            message += &format!("; seat preset set {name} {} {v}", p.key);
+                        } else {
+                            message += &format!("; e.g. {} = {v} in [profile.{name}]", p.key);
+                        }
+                    }
+                    message += ")";
+                }
+                out.push(finding(level, message));
+            }
+        };
     for p in crate::preset::all(cfg)
         .iter()
         .filter(|p| p.enabled && !p.builtin)
@@ -496,11 +512,54 @@ fn settings_problems(cfg: &Config) -> Vec<Finding> {
                 }
             }
         }
-        push(format!("preset '{}'", p.name), problems);
+        push(format!("preset '{}'", p.name), &p.name, true, problems);
     }
     for name in cfg.profiles.keys() {
         if let Some(s) = crate::plan::settings_of(cfg, name) {
-            push(format!("profile '{name}'"), check(&s, Target::Session));
+            push(
+                format!("profile '{name}'"),
+                name,
+                false,
+                check(&s, Target::Session),
+            );
+        }
+    }
+    out
+}
+
+/// A seat's own settings.json: whether Claude Code can read it, and a Skill listing budget it would ignore. Only that
+/// key is judged here; the rest of the file is the seat's business.
+fn seat_settings(cfg: &Config) -> Vec<Finding> {
+    use crate::listing::{Budget, KEY};
+    let mut out = Vec::new();
+    for seat in cfg.seats.iter().filter(|s| s.agent == Agent::Claude) {
+        let path = seat.config_dir().join("settings.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let file = paths::contract(&path);
+        let v: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                out.push(finding(
+                    Level::Error,
+                    format!(
+                        "seat '{}': {file} is not valid JSON ({e}); Claude Code can't read its settings (fix the file)",
+                        seat.name
+                    ),
+                ));
+                continue;
+            }
+        };
+        if let Budget::Invalid(bad) = Budget::of(&v) {
+            out.push(finding(
+                Level::Error,
+                format!(
+                    "seat '{}': {file} sets {KEY} = {bad}, which is not a number greater than 0 and at most 1 (Claude \
+                     Code's default is 0.01); set e.g. 0.02 there, remove it, or use `seat run --with skill-balanced {}`",
+                    seat.name, seat.name
+                ),
+            ));
         }
     }
     out

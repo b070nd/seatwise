@@ -87,7 +87,7 @@ impl Plan {
 }
 
 /// Built-in profiles, lightest first: (name, what it is).
-pub const BUILTIN: [(&str, &str); 4] = [
+pub const BUILTIN: [(&str, &str); 7] = [
     (
         "light",
         "Sonnet, Haiku subagents, low effort, no extended thinking: makes a small plan last",
@@ -104,12 +104,44 @@ pub const BUILTIN: [(&str, &str); 4] = [
         "experimental",
         "Claude Code's newest experimental features on top of your settings: Code Mode (tool calls batched in a script)",
     ),
+    (
+        "skill-light",
+        "Skill listing at Claude Code's default 1% of the context: the least overhead, for a few Skills",
+    ),
+    (
+        "skill-balanced",
+        "Skill listing at 2% of the context: room for the descriptions of a moderate number of Skills",
+    ),
+    (
+        "skill-heavy",
+        "Skill listing at 3% of the context, for many Skills: more of them keep their descriptions, at 3% of every turn",
+    ),
 ];
+
+/// The built-in Skill-listing profile that sets exactly this share, if one does.
+pub fn skill_profile(fraction: f64) -> Option<&'static str> {
+    ["skill-light", "skill-balanced", "skill-heavy"]
+        .into_iter()
+        .find(|p| skill_budget(p) == Some(fraction))
+}
+
+/// The Skill-listing profiles: only `skillListingBudgetFraction`, on top of anything else.
+pub fn skill_budget(name: &str) -> Option<f64> {
+    match name {
+        "skill-light" => Some(0.01),
+        "skill-balanced" => Some(0.02),
+        "skill-heavy" => Some(0.03),
+        _ => None,
+    }
+}
 
 pub fn builtin(name: &str) -> Option<Value> {
     if let Some(tier) = crate::compact::profile(name) {
         // A compaction tier: only the window, on top of anything else (`--with heavy,sharp`).
         return Some(tier);
+    }
+    if let Some(f) = skill_budget(name) {
+        return Some(json!({ "skillListingBudgetFraction": f }));
     }
     if name == "experimental" {
         // Only the features: it goes on top of a seat's own profile (`--with experimental`).
