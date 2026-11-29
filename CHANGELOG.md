@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- Every command that changes the config now brings the seats in line afterwards (sandbox and team wiring), not only the
+  ones that did before. If a seat can't be brought in line, the command fails and says the config is written.
+
 ## [0.15.1] - 2026-11-29
 
 ### Fixed

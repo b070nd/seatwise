@@ -762,9 +762,10 @@ fn preset_session(cfg: &Config, d: seatwise::draft::Draft, interactive: bool) ->
     } else {
         d
     };
-    let mut file = ConfigFile::open()?;
-    d.save(cfg, &mut file)?;
-    file.save()?;
+    write_config(|file| {
+        d.save(cfg, file)?;
+        Ok(())
+    })?;
     outln!(
         "preset '{}' written; `seat group add <folder> --preset {}` gives it to folders",
         d.name,
@@ -815,18 +816,19 @@ fn compact_cmd(seat: Option<String>, value: Option<String>) -> Result<i32> {
         }
         (seat, Some(value)) => {
             compact::parse(&value)?; // refuse before writing
-            let mut file = ConfigFile::open()?;
-            let off = value.eq_ignore_ascii_case("off");
-            match seat.as_deref() {
-                None | Some("all") => {
-                    file.set(&[], "compact", (!off).then(|| value.as_str().into()))?;
+            write_config(|file| {
+                let off = value.eq_ignore_ascii_case("off");
+                match seat.as_deref() {
+                    None | Some("all") => {
+                        file.set(&[], "compact", (!off).then(|| value.as_str().into()))?;
+                    }
+                    Some(s) => {
+                        let name = cfg.seat_named(s)?.name.clone();
+                        file.set_seat(&name, "compact", &value)?;
+                    }
                 }
-                Some(s) => {
-                    let name = cfg.seat_named(s)?.name.clone();
-                    file.set_seat(&name, "compact", &value)?;
-                }
-            }
-            file.save()?;
+                Ok(())
+            })?;
             let cfg = Config::load()?;
             let seats: Vec<&Seat> = match seat.as_deref() {
                 None | Some("all") => cfg.seats.iter().collect(),
@@ -1164,17 +1166,18 @@ fn toggle(target: &str, on: bool) -> Result<String> {
             many[0]
         ),
     };
-    let mut file = ConfigFile::open()?;
-    let default_on = |on: bool| (!on).then(|| toml_edit::Value::from(false));
-    match kind {
-        "seat" => file.set_seat_enabled(&cfg.seat(name).expect("checked").name, on)?,
-        "agent" => file.set(&["agents"], name, default_on(on))?,
-        "preset" => file.set_preset_enabled(&cfg, name, on)?,
-        "group" => file.set_group(name, "enabled", default_on(on))?,
-        "command" => file.set(&["command", name], "enabled", default_on(on))?,
-        _ => file.set(&["sentinel"], "enabled", Some(on.into()))?,
-    }
-    file.save()?;
+    write_config(|file| {
+        let default_on = |on: bool| (!on).then(|| toml_edit::Value::from(false));
+        match kind {
+            "seat" => file.set_seat_enabled(&cfg.seat(name).expect("checked").name, on)?,
+            "agent" => file.set(&["agents"], name, default_on(on))?,
+            "preset" => file.set_preset_enabled(&cfg, name, on)?,
+            "group" => file.set_group(name, "enabled", default_on(on))?,
+            "command" => file.set(&["command", name], "enabled", default_on(on))?,
+            _ => file.set(&["sentinel"], "enabled", Some(on.into()))?,
+        }
+        Ok(())
+    })?;
     let state = if on { "enabled" } else { "disabled" };
     Ok(if kind == "sentinel" {
         format!("sentinel {state}")
@@ -1286,21 +1289,22 @@ fn command_cmd(cmd: CommandCmd, json_flag: bool) -> Result<i32> {
             let replaces = shell::commands(&cfg)
                 .into_iter()
                 .find(|c| c.name == name && c.source != shell::Source::Custom);
-            let mut file = ConfigFile::open()?;
-            file.set_command(
-                &name,
-                &seatwise::config::CommandDef {
-                    seat,
-                    with,
-                    home,
-                    args,
-                    desktop,
-                    description,
-                    enabled: true,
-                },
-            )?;
-            file.save()?;
-            let c = shell::commands(&file.config()?)
+            write_config(|file| {
+                file.set_command(
+                    &name,
+                    &seatwise::config::CommandDef {
+                        seat,
+                        with,
+                        home,
+                        args,
+                        desktop,
+                        description,
+                        enabled: true,
+                    },
+                )?;
+                Ok(())
+            })?;
+            let c = shell::commands(&Config::load()?)
                 .into_iter()
                 .find(|c| c.name == name)
                 .expect("just added");
@@ -1318,10 +1322,10 @@ fn command_cmd(cmd: CommandCmd, json_flag: bool) -> Result<i32> {
             Ok(0)
         }
         CommandCmd::Remove { name } => {
-            let mut file = ConfigFile::open()?;
-            if !file.remove_command(&name) {
-                let generated = shell::commands(&cfg).into_iter().any(|c| c.name == name);
-                bail!(seatwise::error::UserError::new(if generated {
+            write_config(|file| {
+                if !file.remove_command(&name) {
+                    let generated = shell::commands(&cfg).into_iter().any(|c| c.name == name);
+                    bail!(seatwise::error::UserError::new(if generated {
                     format!("'{name}' is a generated command, not one of yours")
                 } else {
                     format!("no command '{name}' of yours")
@@ -1331,13 +1335,13 @@ fn command_cmd(cmd: CommandCmd, json_flag: bool) -> Result<i32> {
                 } else {
                     "seat command list shows them"
                 }));
-            }
-            file.save()?;
+                }
+                Ok(())
+            })?;
             outln!("command '{name}' removed ({})", reload_hint());
             Ok(0)
         }
         CommandCmd::Set { option, value } => {
-            let mut file = ConfigFile::open()?;
             let (key, v): (&str, toml_edit::Value) = match option.as_str() {
                 "prefix" | "codex-prefix" | "desktop-prefix" => {
                     (&option, value.as_str().into())
@@ -1355,17 +1359,17 @@ fn command_cmd(cmd: CommandCmd, json_flag: bool) -> Result<i32> {
             let is_default = default
                 .get(&key)
                 .is_some_and(|d| d.to_string() == v.to_string().trim());
-            file.set(&["shell"], &key, (!is_default).then_some(v))?;
-            file.save()?;
+            write_config(|file| file.set(&["shell"], &key, (!is_default).then_some(v)))?;
             outln!("shell.{key} = {value} ({})", reload_hint());
             Ok(0)
         }
         CommandCmd::Seat { seat, state } => {
             let on = on_off(&state)?;
             let name = cfg.seat_named(&seat)?.name.clone();
-            let mut file = ConfigFile::open()?;
-            file.set_seat_value(&name, "commands", (!on).then(|| false.into()))?;
-            file.save()?;
+            write_config(|file| {
+                file.set_seat_value(&name, "commands", (!on).then(|| false.into()))?;
+                Ok(())
+            })?;
             outln!(
                 "seat '{name}': its commands are {} ({})",
                 if on { "on" } else { "off" },
@@ -1399,16 +1403,17 @@ fn pin(seat: &Seat) -> Result<String> {
             seat.name, seat.name
         )
     })?;
-    let mut file = ConfigFile::open()?;
     let plan = Plan::of(&account);
-    file.pin(
-        &seat.name,
-        account.org_uuid.as_deref(),
-        account.org_name.as_deref(),
-        account.email.as_deref(),
-        plan.as_ref().map(Plan::key).as_deref(),
-    )?;
-    file.save()?;
+    write_config(|file| {
+        file.pin(
+            &seat.name,
+            account.org_uuid.as_deref(),
+            account.org_name.as_deref(),
+            account.email.as_deref(),
+            plan.as_ref().map(Plan::key).as_deref(),
+        )?;
+        Ok(())
+    })?;
     Ok(format!(
         "seat '{}' pinned to {} in {}",
         seat.name,
@@ -1456,9 +1461,10 @@ fn offer_profile(cfg: &Config, seat: &Seat) -> Result<()> {
     std::io::stdin().read_line(&mut answer)?;
     if answer.trim().eq_ignore_ascii_case("y") {
         plan::apply(cfg, seat, &s.profile)?;
-        let mut file = ConfigFile::open()?;
-        file.set_seat(&seat.name, "profile", &s.profile)?;
-        file.save()?;
+        write_config(|file| {
+            file.set_seat(&seat.name, "profile", &s.profile)?;
+            Ok(())
+        })?;
         outln!("profile '{}' applied", s.profile);
     }
     Ok(())
@@ -1593,10 +1599,11 @@ fn run(cmd: Cmd) -> Result<i32> {
                 bail!("{} belongs to seat '{other}'", dir.display());
             }
             let made = seatwise::home::scaffold(&seat, &dir)?;
-            let mut file = ConfigFile::open()?;
-            file.set_seat(&seat.name, "home", &paths::contract(&dir))?;
-            file.link(&dir, &seat.name);
-            file.save()?;
+            write_config(|file| {
+                file.set_seat(&seat.name, "home", &paths::contract(&dir))?;
+                file.link(&dir, &seat.name);
+                Ok(())
+            })?;
             let cfg = Config::load()?;
             let seat = cfg.seat(&seat.name).expect("still there");
             let agents = seatwise::home::sync(&cfg, seat)?;
@@ -1720,17 +1727,18 @@ fn run(cmd: Cmd) -> Result<i32> {
                 a => bail!("unknown agent '{a}' (claude or codex)"),
             };
             let dir = config_dir.unwrap_or_else(|| format!("~/{}-{name}", agent.default_dir()));
-            let mut file = ConfigFile::open()?;
-            file.add_seat(&name, &dir, &aliases)?;
-            if agent != seatwise::config::Agent::Claude {
-                file.set_seat(&name, "agent", agent.as_str())?;
-            }
-            let cfg = file.config()?;
-            let source = match &from {
-                Some(f) => Some(cfg.seat_named(f)?.clone()),
-                None => None,
-            };
-            file.save()?;
+            let (cfg, source) = write_config(|file| {
+                file.add_seat(&name, &dir, &aliases)?;
+                if agent != seatwise::config::Agent::Claude {
+                    file.set_seat(&name, "agent", agent.as_str())?;
+                }
+                let cfg = file.config()?;
+                let source = match &from {
+                    Some(f) => Some(cfg.seat_named(f)?.clone()),
+                    None => None,
+                };
+                Ok((cfg, source))
+            })?;
             let seat = cfg.seat(&name).expect("just added");
             let existed = seat.config_dir().is_dir();
             std::fs::create_dir_all(seat.config_dir())?;
@@ -1815,9 +1823,10 @@ fn run(cmd: Cmd) -> Result<i32> {
                     return Ok(0);
                 }
             }
-            let mut file = ConfigFile::open()?;
-            plan.apply(&mut file)?;
-            file.save()?;
+            write_config(|file| {
+                plan.apply(file)?;
+                Ok(())
+            })?;
             outln!("seat '{}' removed", seat.name);
             if purge {
                 for note in seatwise::remove::purge(&plan, &seat)? {
@@ -1869,9 +1878,10 @@ fn run(cmd: Cmd) -> Result<i32> {
             match name {
                 Some(name) => {
                     plan::apply(&cfg, seat, &name)?;
-                    let mut file = ConfigFile::open()?;
-                    file.set_seat(&seat.name, "profile", &name)?;
-                    file.save()?;
+                    write_config(|file| {
+                        file.set_seat(&seat.name, "profile", &name)?;
+                        Ok(())
+                    })?;
                     outln!(
                         "seat '{}': profile '{name}' applied to {}",
                         seat.name,
@@ -1987,11 +1997,12 @@ fn run(cmd: Cmd) -> Result<i32> {
             if !errors.is_empty() {
                 bail!("nothing written:\n  {}", errors.join("\n  "));
             }
-            let mut file = ConfigFile::open()?;
-            for (owner, path) in &entries {
-                file.link(path, owner);
-            }
-            file.save()?;
+            write_config(|file| {
+                for (owner, path) in &entries {
+                    file.link(path, owner);
+                }
+                Ok(())
+            })?;
             for (owner, path) in &entries {
                 outln!("{}: {owner}", path.display());
             }
@@ -2013,20 +2024,19 @@ fn run(cmd: Cmd) -> Result<i32> {
                     .clone(),
             };
             let path = here_or(path)?;
-            let mut file = ConfigFile::open()?;
-            file.link(&path, &owner);
-            file.save()?;
+            write_config(|file| {
+                file.link(&path, &owner);
+                Ok(())
+            })?;
             outln!("{}: {owner}", path.display());
             Ok(0)
         }
         Cmd::Unlink { missing: true, .. } => {
-            let mut file = ConfigFile::open()?;
-            let removed = file.unlink_missing();
-            if removed.is_empty() {
+            if ConfigFile::open()?.unlink_missing().is_empty() {
                 outln!("every folder entry exists");
                 return Ok(0);
             }
-            file.save()?;
+            let removed = write_config(|file| Ok(file.unlink_missing()))?;
             for p in removed {
                 outln!("{p}: entry removed (folder doesn't exist)");
             }
@@ -2034,14 +2044,15 @@ fn run(cmd: Cmd) -> Result<i32> {
         }
         Cmd::Unlink { path, .. } => {
             let path = here_or(path)?;
-            let mut file = ConfigFile::open()?;
-            if !file.unlink(&path) {
-                bail!(
-                    "{} has no entry of its own (see `seat owner`)",
-                    path.display()
-                );
-            }
-            file.save()?;
+            write_config(|file| {
+                if !file.unlink(&path) {
+                    bail!(
+                        "{} has no entry of its own (see `seat owner`)",
+                        path.display()
+                    );
+                }
+                Ok(())
+            })?;
             outln!("{}: entry removed", path.display());
             Ok(0)
         }
@@ -2180,23 +2191,24 @@ fn run(cmd: Cmd) -> Result<i32> {
                 outln!("no skills in ~/.claude/skills or ~/.agents/skills");
                 return Ok(0);
             }
-            let mut file = ConfigFile::open()?;
-            let named = pick_seats(&cfg, &seats)?;
-            for seat in named.iter().filter(|s| {
-                s.agent == seatwise::config::Agent::Claude
-                    && (!seats.is_empty() || cfg.is_enabled(s))
-            }) {
-                let mut list = seat.share.clone();
-                for i in &items {
-                    if !list.contains(i) {
-                        list.push(i.clone());
+            write_config(|file| {
+                let named = pick_seats(&cfg, &seats)?;
+                for seat in named.iter().filter(|s| {
+                    s.agent == seatwise::config::Agent::Claude
+                        && (!seats.is_empty() || cfg.is_enabled(s))
+                }) {
+                    let mut list = seat.share.clone();
+                    for i in &items {
+                        if !list.contains(i) {
+                            list.push(i.clone());
+                        }
                     }
+                    let array: toml_edit::Array = list.iter().map(String::as_str).collect();
+                    file.set_seat_value(&seat.name, "share", Some(array.into()))?;
+                    outln!("seat '{}': shares {}", seat.name, items.join(", "));
                 }
-                let array: toml_edit::Array = list.iter().map(String::as_str).collect();
-                file.set_seat_value(&seat.name, "share", Some(array.into()))?;
-                outln!("seat '{}': shares {}", seat.name, items.join(", "));
-            }
-            file.save()?;
+                Ok(())
+            })?;
             let cfg = Config::load()?;
             for seat in pick_seats(&cfg, &seats)? {
                 for n in share::apply(&cfg, seat)? {
@@ -2485,9 +2497,10 @@ fn run(cmd: Cmd) -> Result<i32> {
             let cfg = Config::load()?;
             let mut d = draft_of(&cfg, &name)?;
             let notes = d.set(&cfg, &key, &value)?;
-            let mut file = ConfigFile::open()?;
-            d.save(&cfg, &mut file)?;
-            file.save()?;
+            write_config(|file| {
+                d.save(&cfg, file)?;
+                Ok(())
+            })?;
             outln!("preset '{name}': {key} = {value}");
             for n in notes {
                 outln!("{}: {}", if n.cost { "warning" } else { "note" }, n.message);
@@ -2501,9 +2514,10 @@ fn run(cmd: Cmd) -> Result<i32> {
                 outln!("preset '{name}' doesn't set {key}");
                 return Ok(1);
             }
-            let mut file = ConfigFile::open()?;
-            d.save(&cfg, &mut file)?;
-            file.save()?;
+            write_config(|file| {
+                d.save(&cfg, file)?;
+                Ok(())
+            })?;
             outln!("preset '{name}': {key} removed");
             Ok(0)
         }
@@ -2511,9 +2525,10 @@ fn run(cmd: Cmd) -> Result<i32> {
             let cfg = Config::load()?;
             let mut d = draft_of(&cfg, &name)?;
             d.set_profiles(&cfg, &profiles)?;
-            let mut file = ConfigFile::open()?;
-            d.save(&cfg, &mut file)?;
-            file.save()?;
+            write_config(|file| {
+                d.save(&cfg, file)?;
+                Ok(())
+            })?;
             outln!(
                 "preset '{name}': profiles {}",
                 if profiles.is_empty() {
@@ -2670,9 +2685,10 @@ fn run(cmd: Cmd) -> Result<i32> {
                 sources: sources.map(|s| s.split(',').map(|x| x.trim().to_string()).collect()),
                 enabled: true,
             };
-            let mut file = ConfigFile::open()?;
-            file.add_group(&group)?;
-            file.save()?;
+            write_config(|file| {
+                file.add_group(&group)?;
+                Ok(())
+            })?;
             outln!(
                 "group '{name}': {} → preset {}",
                 paths::contract(&dir),
@@ -2682,11 +2698,12 @@ fn run(cmd: Cmd) -> Result<i32> {
             Ok(0)
         }
         Cmd::Group(GroupCmd::Remove { name }) => {
-            let mut file = ConfigFile::open()?;
-            if !file.remove_group(&name) {
-                bail!("no group '{name}'");
-            }
-            file.save()?;
+            write_config(|file| {
+                if !file.remove_group(&name) {
+                    bail!("no group '{name}'");
+                }
+                Ok(())
+            })?;
             outln!("group '{name}' removed");
             Ok(0)
         }
@@ -2763,6 +2780,23 @@ fn by_a_person(what: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Change the config file and bring the seats in line with it (see `intent::transact`); what that changed on the
+/// seats is said.
+fn write_config<T>(change: impl FnOnce(&mut ConfigFile) -> Result<T>) -> Result<T> {
+    let exe = std::env::current_exe()?;
+    let (value, notes) = seatwise::intent::transact(
+        &seatwise::intent::Ctx {
+            exe: &exe,
+            config: &seatwise::paths::config_file(),
+        },
+        change,
+    )?;
+    for line in notes {
+        outln!("{line}");
+    }
+    Ok(value)
 }
 
 fn commit_intent(i: &seatwise::intent::Intent, exe: &std::path::Path) -> Result<()> {
@@ -3056,22 +3090,13 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
         Some(TeamCmd::Sync { seats }) => {
             let mut failed = false;
             for seat in pick_seats(&cfg, &seats)? {
-                match seatwise::sandbox::enforce(&cfg, seat) {
-                    Ok(Some(n)) => outln!("seat '{}': {n}", seat.name),
-                    Ok(None) => {}
-                    Err(e) => {
-                        failed = true;
-                        errln!("seat '{}': {e:#}", seat.name);
-                    }
+                let done = seatwise::intent::settle_seat(&cfg, seat, exe);
+                failed |= !done.failed.is_empty();
+                done.failed.iter().for_each(|f| errln!("{f}"));
+                if done.notes.is_empty() && done.failed.is_empty() {
+                    outln!("seat '{}': up to date", seat.name);
                 }
-                match seatwise::wiring::ensure(&cfg, seat, exe) {
-                    Ok(notes) if notes.is_empty() => outln!("seat '{}': up to date", seat.name),
-                    Ok(notes) => notes.iter().for_each(|n| outln!("{n}")),
-                    Err(e) => {
-                        failed = true;
-                        errln!("seat '{}': {e:#}", seat.name);
-                    }
-                }
+                done.notes.iter().for_each(|n| outln!("{n}"));
             }
             Ok(i32::from(failed))
         }
@@ -3337,13 +3362,6 @@ fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
             },
         )
     };
-    let rewire = |cfg: &Config| {
-        for seat in &cfg.seats {
-            if let Ok(notes) = seatwise::wiring::ensure(cfg, seat, exe) {
-                notes.iter().for_each(|n| outln!("{n}"));
-            }
-        }
-    };
     match cmd {
         VaultCmd::List { json } => {
             if json {
@@ -3417,26 +3435,26 @@ fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
                     "'{name}' is in the vault already"
                 )));
             }
-            let mut file = ConfigFile::open()?;
-            file.set(&["vault", &name], "kind", Some(kind.as_str().into()))?;
-            if !grant.is_empty() {
-                file.set(&["vault", &name], "grant", Some(strings(&grant)))?;
-            }
-            if let Some(n) = note {
-                file.set(&["vault", &name], "note", Some(n.into()))?;
-            }
-            if let Some(c) = command {
-                file.set(&["vault", &name], "command", Some(c.into()))?;
-            }
-            if let Some(u) = url {
-                file.set(&["vault", &name], "url", Some(u.into()))?;
-            }
-            if !args.is_empty() {
-                file.set(&["vault", &name], "args", Some(strings(&args)))?;
-            }
-            file.save()?;
+            write_config(|file| {
+                file.set(&["vault", &name], "kind", Some(kind.as_str().into()))?;
+                if !grant.is_empty() {
+                    file.set(&["vault", &name], "grant", Some(strings(&grant)))?;
+                }
+                if let Some(n) = note {
+                    file.set(&["vault", &name], "note", Some(n.into()))?;
+                }
+                if let Some(c) = command {
+                    file.set(&["vault", &name], "command", Some(c.into()))?;
+                }
+                if let Some(u) = url {
+                    file.set(&["vault", &name], "url", Some(u.into()))?;
+                }
+                if !args.is_empty() {
+                    file.set(&["vault", &name], "args", Some(strings(&args)))?;
+                }
+                Ok(())
+            })?;
             outln!("added {} '{name}'", kind.as_str());
-            rewire(&file.config()?);
             Ok(0)
         }
         VaultCmd::Set { name, seat, value } => {
@@ -3454,12 +3472,13 @@ fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
                         Some(v) => v,
                         None => read_secret(&format!("value of {name}: "))?,
                     };
-                    let mut file = ConfigFile::open()?;
-                    match &seat {
-                        Some(s) => file.set(&["vault", &name, "values"], s, Some(v.into()))?,
-                        None => file.set(&["vault", &name], "value", Some(v.into()))?,
-                    }
-                    file.save()?;
+                    write_config(|file| {
+                        match &seat {
+                            Some(s) => file.set(&["vault", &name, "values"], s, Some(v.into()))?,
+                            None => file.set(&["vault", &name], "value", Some(v.into()))?,
+                        }
+                        Ok(())
+                    })?;
                 }
                 Kind::Secret => {
                     if value.is_some() {
@@ -3498,12 +3517,13 @@ fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
             let gone = match e.kind {
                 Kind::Secret => vault::forget(&name, seat.as_deref())?,
                 Kind::Placeholder => {
-                    let mut file = ConfigFile::open()?;
-                    match &seat {
-                        Some(s) => file.set(&["vault", &name, "values"], s, None)?,
-                        None => file.set(&["vault", &name], "value", None)?,
-                    }
-                    file.save()?;
+                    write_config(|file| {
+                        match &seat {
+                            Some(s) => file.set(&["vault", &name, "values"], s, None)?,
+                            None => file.set(&["vault", &name], "value", None)?,
+                        }
+                        Ok(())
+                    })?;
                     true
                 }
                 Kind::Connector => false,

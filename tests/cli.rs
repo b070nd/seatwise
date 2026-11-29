@@ -3025,6 +3025,26 @@ fn vault_values_reach_connectors_and_never_the_config_or_the_seats_files() {
 }
 
 #[test]
+fn a_plain_config_change_brings_every_seat_in_line_with_the_config() {
+    let e = team_env();
+    // The config was edited by hand: seat a should be sandboxed, but nobody has settled it yet.
+    let cfg = read(&e.config).replace("seats = [\"a\"]", "seats = [\"a\"]\nsandbox = \"read\"");
+    fs::write(&e.config, cfg).unwrap();
+    let settings = || -> serde_json::Value {
+        serde_json::from_str(&read(&e.home.join(".seat-a/settings.json")))
+            .unwrap_or(serde_json::json!({}))
+    };
+    assert!(settings()["sandbox"].is_null(), "{}", settings());
+
+    // Not a sandbox command at all: any write to the config settles the seats.
+    ok(&e
+        .seat("", &["link", "b", &p(&e.home.join("proj-b"))])
+        .output()
+        .unwrap());
+    assert_eq!(settings()["sandbox"]["enabled"], true, "{}", settings());
+}
+
+#[test]
 fn sandboxes_sit_on_seats_roles_only_tighten_and_seatwise_takes_back_what_it_wrote() {
     let e = team_env();
     let cfg = read(&e.config).replace(

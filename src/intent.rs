@@ -545,20 +545,29 @@ pub fn now(cfg: &Config, i: &Intent, ctx: &Ctx) -> Result<String> {
 pub fn settle(cfg: &Config, exe: &Path) -> Settled {
     let mut out = Settled::default();
     for seat in &cfg.seats {
-        match crate::sandbox::enforce(cfg, seat) {
-            Ok(Some(n)) => out.notes.push(format!("seat '{}': {n}", seat.name)),
-            Ok(None) => {}
-            Err(e) => out
-                .failed
-                .push(format!("seat '{}': sandbox not set: {e:#}", seat.name)),
-        }
-        match crate::wiring::ensure(cfg, seat, exe) {
-            Ok(n) => out.notes.extend(n),
-            Err(e) => out.failed.push(format!(
-                "seat '{}': team wiring not updated: {e:#}",
-                seat.name
-            )),
-        }
+        let one = settle_seat(cfg, seat, exe);
+        out.notes.extend(one.notes);
+        out.failed.extend(one.failed);
+    }
+    out
+}
+
+/// [`settle`] for one seat: the one place that knows which steps keep a seat in line with the config.
+pub fn settle_seat(cfg: &Config, seat: &crate::config::Seat, exe: &Path) -> Settled {
+    let mut out = Settled::default();
+    match crate::sandbox::enforce(cfg, seat) {
+        Ok(Some(n)) => out.notes.push(format!("seat '{}': {n}", seat.name)),
+        Ok(None) => {}
+        Err(e) => out
+            .failed
+            .push(format!("seat '{}': sandbox not set: {e:#}", seat.name)),
+    }
+    match crate::wiring::ensure(cfg, seat, exe) {
+        Ok(n) => out.notes.extend(n),
+        Err(e) => out.failed.push(format!(
+            "seat '{}': team wiring not updated: {e:#}",
+            seat.name
+        )),
     }
     out
 }
@@ -597,6 +606,20 @@ pub fn commit(i: &Intent, ctx: &Ctx) -> Result<Vec<String>> {
         }
         Effect::Now => Ok(vec![now(&file.config()?, i, ctx)?]),
     }
+}
+
+/// Change the config file by hand-written `change` and bring the seats in line, as [`commit`] does for an intent.
+/// For the command line's changes that are not (yet) an [`Intent`] of their own. Nothing is written when
+/// `change` fails or leaves the config invalid. Returns what `change` returned and what changed on the seats.
+pub fn transact<T>(
+    ctx: &Ctx,
+    change: impl FnOnce(&mut ConfigFile) -> Result<T>,
+) -> Result<(T, Vec<String>)> {
+    let mut file = ConfigFile::open_at(ctx.config)?;
+    let value = change(&mut file)?;
+    file.save()?;
+    let notes = settle(&file.config()?, ctx.exe).ok()?;
+    Ok((value, notes))
 }
 
 /// The change an approved request asks for.
