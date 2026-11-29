@@ -348,6 +348,8 @@ mod tests {
         );
     }
 
+    // Unix only: on Windows `bash` may be the WSL launcher, and /bin/echo isn't there.
+    #[cfg(unix)]
     #[test]
     fn the_functions_run_and_a_second_eval_takes_removed_ones_away() {
         let mut cfg = Config {
