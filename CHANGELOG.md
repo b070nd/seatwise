@@ -7,12 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-11-29
+
 ### Fixed
 - `seat hybrid` no longer says "experimental" twice when the `experimental` profile is chosen. A profile with another
   name that turns on experimental features is now noted as "(turns on experimental features)".
 
 ### Changed
 - Teams are marked experimental in the README and docs, and are outside what 1.0 will promise until they settle.
+- The README's license footer and the LICENSE file name the copyright holder.
 
 ## [0.15.0] - 2026-11-29
 
@@ -443,7 +446,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/b070nd/seatwise/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/b070nd/seatwise/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/b070nd/seatwise/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/b070nd/seatwise/compare/v0.13.0...v0.13.1
