@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- Teams are marked experimental in the README and docs, and are outside what 1.0 will promise until they settle.
+
 ## [0.15.0] - 2026-11-29
 
 ### Added

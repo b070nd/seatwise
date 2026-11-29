@@ -18,5 +18,5 @@ From 1.0 on, these change only with a new major version:
 - **Environment.** The variables seatwise reads (`SEATWISE_CONFIG`, `SEATWISE_DATA`, `SEATWISE_FORCE`,
   `SEATWISE_REVEAL`, `SEATWISE_CLAUDE`, `SEATWISE_CODEX`) and sets for a session (`SEATWISE_SEAT`, `SEATWISE_PRESET`).
 
-Not covered: the TUI, the sentinel's rules, the built-in presets and usage profiles, the settings catalog, and the
+Not covered: teams (roles, rules, the task board, the vault, `seat team`), which are experimental, the TUI, the sentinel's rules, the built-in presets and usage profiles, the settings catalog, and the
 desktop app support, which follows whatever the Claude desktop app does and is best effort.

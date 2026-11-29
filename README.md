@@ -20,7 +20,8 @@ codex         ~/.codex            API key                         pay per use   
 
 <sub>Example output, shown as an agent or a pipe sees it: account details become placeholders.</sub>
 
-> **Status:** early (0.x). Works on macOS, Linux and Windows. Not affiliated with Anthropic or OpenAI.
+> **Status:** early (0.x) and looking for testers. Works on macOS, Linux and Windows. Seats, folders, the guard and
+> presets are the core; teams of seats are **experimental**. Not affiliated with Anthropic or OpenAI.
 
 ## Why you might want it
 
@@ -67,7 +68,7 @@ seatwise fixes all three. If you only need to switch accounts, a shell alias is 
 - `seat tui`: one full-screen app for all of it. Use the mouse or the keys: click, scroll, right-click for a menu, and
   drag a row onto a target.
 
-**Seats as a team**
+**Seats as a team** *(experimental: new, and may change in any release)*
 - Seats fill **roles** and work together through built-in MCP tools: messages, a task board with chains of steps,
   shared folders, and a heartbeat of every session.
 - **Rules** decide who may do what. A seat that needs more **asks**, and you approve or deny.
@@ -233,7 +234,7 @@ seat skills install        # then ask the app for "a terminal for this project"
 
 More in [Desktop app, terminals and home repos](docs/desktop.md).
 
-### Seats as a team
+### Seats as a team (experimental)
 
 ```sh
 seat team init "a lead, two devs and a reviewer"   # a seat's agent drafts it; you approve
@@ -244,6 +245,9 @@ seat team assign dev "Fix the login bug" --then review
 
 Each seat stays its own account in its own folders. The seats talk only through the team tools, and only as the rules
 allow. More in [Teams](docs/teams.md).
+
+Teams are the newest part of seatwise and the least tried. Their commands, config and behavior may change in any 0.x
+release, and they are outside what 1.0 will promise until they settle. Nothing about them runs unless you add a role.
 
 ### For scripts and orchestrators
 

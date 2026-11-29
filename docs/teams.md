@@ -2,6 +2,9 @@
 
 [← docs](README.md) · [README](../README.md)
 
+> **Experimental.** Teams are new and the least tried part of seatwise. The commands, config keys and behavior on this
+> page may change in any 0.x release. Reports of what works and what doesn't are very welcome.
+
 A team lets seats work together while each stays its own account in its own folders. Seats fill **roles**; **rules**
 say who may message, hand tasks to or manage whom. Nothing is allowed without a rule. With no roles in the config there
 is no team, and nothing on this page changes anything.
