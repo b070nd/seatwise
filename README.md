@@ -142,7 +142,7 @@ How every command reads its arguments:
 | [Use-case presets](#use-case-presets) | `preset`, `group`, `settings` |
 | [Desktop app and terminals](#desktop-app-and-terminals) | `desktop`, `term`, `hybrid`, `url` |
 | [Keep settings in check](#keep-settings-in-check) | `sentinel`, `sync restore`, `tui` |
-| [Teams](#teams) | `team`, `vault` |
+| [Teams](#teams) | `team` (`init`, `on`, `off`, `chart`), `vault` |
 | [For tools and scripts](#for-tools-and-scripts) | `--json`, `hook` |
 
 ### Set up seats
@@ -598,7 +598,7 @@ seat sync restore acme                # changed your mind: swap again
 
 ### For tools and scripts
 
-`owner`, `list`, `ps`, `explain`, `doctor`, `team`, `team tasks`, `team requests` and `vault list` take `--json` for orchestrators and scripts that start agent sessions
+`owner`, `list`, `ps`, `explain`, `doctor`, `team`, `team tasks`, `team requests`, `team chart` and `vault list` take `--json` for orchestrators and scripts that start agent sessions
 themselves. The schema, the exit codes and how an orchestrator should start sessions are in [docs/json.md](docs/json.md).
 
 ```sh
@@ -899,6 +899,56 @@ A team lets seats work together while each stays its own account in its own fold
 say who may message, hand tasks to or manage whom. Nothing is allowed without a rule. With no roles in the config there
 is no team, and nothing below changes anything.
 
+### Setting one up
+
+`seat team init` asks three questions (the shape, the role names, the seats in each) and fills a template:
+
+- **chart:** an org chart. A lead who assigns and manages, and a team that reports back.
+- **cross:** a cross-functional team. Peers who message and hand work to each other.
+- **chain:** a chain of experts. Each step hands its work on to the next.
+
+`seat team init --shape chain` takes the defaults without asking. `seat team init "a lead, two devs and a reviewer"`
+has a seat's agent draft it from your words instead (`--seat` picks which; it runs once, without tools that change
+anything). The agent may only propose seats, instructions, topics and rules: a draft that sets a sandbox, sources or
+switches is refused. Either way you see the roles and rules as they would read in the config, and nothing is written
+until you say yes (`--yes` for scripts). The TUI's Team tab offers the same shapes (`i`) when there is no team yet.
+
+### On and off
+
+`seat team off` turns the whole team off and `seat team on` back on. `seat team off <role>` turns one role off, and
+`seat team off <seat>` pauses one seat (`on` resumes it). In the TUI's Team tab it is space on the selected row.
+
+- An off role reaches nobody: no messages, tasks, rules or grants through it. Its seats lose what it gave them, and a
+  seat with no role left loses the team tools. New tasks for it are refused.
+- Its sandbox still holds. Turning a role off never loosens a seat.
+- The roles and rules stay as written (`enabled = false` on the role, or `[team] enabled = false`), so on puts back
+  exactly what was there.
+
+### The org chart
+
+`seat team chart` (and the TUI's Team tab) shows the team as it works: each role, on or off, with its seats, and how
+work moves between them. Every task is a step of a Markov chain. It arrives at a role from you or from the step before
+it, and leaves to the next step, or ends done, failed or cancelled. Counting those moves on the board gives:
+
+- the chance of each handoff, and the likeliest way through (`start → plan 80% → build 100% → review 80% → done 75%`);
+- for each role, the chance work that reaches it ends done or failed, how often a task visits it, and how long its
+  tasks take;
+- how many steps a task takes, and how much of the work ends done.
+
+The roles are listed in the order work reaches them. Below them come suggestions:
+
+- a role that fails a lot of its work;
+- work that is often cancelled;
+- tasks waiting with no seat to take them, or too few seats;
+- work that goes back and forth between two roles;
+- a role no work reached.
+
+A suggestion that is one change can be applied: `seat team chart --apply <n>`, or `a` in the TUI. The odds wait for
+enough finished tasks, and nothing is changed without you. `--json` prints it all (schema in
+[docs/json.md](docs/json.md)).
+
+### The team tools
+
 Every seat in a role gets the team tools: a small MCP server built into `seat` (`seat mcp`, MCP 2026-07-28 and the
 earlier `initialize` handshake). They are wired into the seat with the agent's own `mcp add` command, so terminal,
 desktop and Codex sessions all have them. `seat run`, `seat desktop` and `seat team sync` keep the wiring current, and
@@ -967,7 +1017,7 @@ What this gives you:
   live, offline or paused, and what each one says it is doing.
 - **Shared and designated sources.** Folders roles may read (`read`) or read and write (`write`), through the `source`
   tool, whatever the seats' folder guards say.
-- **Seats on and off mid-run.** `seat team pause <seat>` (or `p` in the TUI's Team tab, or a manager's `manage` tool) stops
+- **Seats on and off mid-run.** `seat team pause <seat>` (or `seat team off <seat>`, space in the TUI's Team tab, or a manager's `manage` tool) stops
   role, topic and `*` messages and tasks from reaching the seat, and it can't claim tasks. Its session is told to finish
   its step and stop. `seat team resume` brings it back. Config changes, such as roles, rules or grants, reach running
   sessions on their next tool call.

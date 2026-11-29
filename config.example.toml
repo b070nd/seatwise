@@ -167,6 +167,10 @@ path = "~/seats"
 owner = "any"
 
 # Teams (optional; no roles, no team). Seats fill roles and talk through the team tools under rules.
+# `seat team init` sets one up for you; `seat team off [role|seat]` switches parts off, `seat team chart` shows it.
+# [team]
+# enabled = false              # the whole team off at once (roles and rules stay)
+#
 # [role.lead]
 # seats = ["work"]
 # instructions = """
@@ -179,6 +183,7 @@ owner = "any"
 # topics = ["builds"]          # a message to "#builds" reaches this role
 # sandbox = "write"            # the loosest sandbox its seats run at: a role only tightens a seat's
 # read = ["specs"]
+# enabled = false              # the role off: it reaches nobody, its sandbox still holds
 #
 # [source.specs]
 # path = "~/team/specs"

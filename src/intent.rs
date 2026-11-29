@@ -88,6 +88,16 @@ pub enum Intent {
         seat: String,
         on: bool,
     },
+    /// The team as a whole on or off.
+    TeamOn {
+        on: bool,
+    },
+    RoleOn {
+        role: String,
+        on: bool,
+    },
+    /// New roles and rules at once, as `seat team init` drafted them.
+    Blueprint(Box<crate::blueprint::Blueprint>),
     Enforcement {
         seat: String,
         level: Option<Enforcement>,
@@ -191,6 +201,15 @@ impl Intent {
             Intent::SeatOn { seat, on } => {
                 format!("{} seat '{seat}'", if *on { "enable" } else { "disable" })
             }
+            Intent::TeamOn { on } => format!("turn the team {}", if *on { "on" } else { "off" }),
+            Intent::RoleOn { role, on } => {
+                format!("turn role '{role}' {}", if *on { "on" } else { "off" })
+            }
+            Intent::Blueprint(b) => format!(
+                "set up roles {} with {} rule(s)",
+                b.roles.keys().cloned().collect::<Vec<_>>().join(", "),
+                b.rules.len()
+            ),
             Intent::Enforcement { seat, level } => format!(
                 "enforcement of seat '{seat}': {}",
                 level.map_or("global", |l| l.as_str())
@@ -345,7 +364,7 @@ fn change(f: &mut ConfigFile, cfg: &Config, i: &Intent) -> Result<()> {
         Intent::JoinRole { seat, role } => {
             let seat = cfg.seat_named(seat)?.name.clone();
             let mut seats = role_seats(cfg, role)?;
-            if crate::team::roles_of(cfg, &seat).contains(&role.as_str()) {
+            if crate::team::roles_held(cfg, &seat).contains(&role.as_str()) {
                 bail!(Unchanged(format!(
                     "seat '{seat}' has role '{role}' already"
                 )));
@@ -394,6 +413,47 @@ fn change(f: &mut ConfigFile, cfg: &Config, i: &Intent) -> Result<()> {
         Intent::SeatOn { seat, on } => {
             let seat = cfg.seat_named(seat)?.name.clone();
             f.set_seat_enabled(&seat, *on)
+        }
+        Intent::TeamOn { on } => {
+            if cfg.roles.is_empty() {
+                bail!(
+                    UserError::new("there is no team yet").resolution("Set one up: seat team init")
+                );
+            }
+            if cfg.team.enabled == *on {
+                bail!(Unchanged(format!(
+                    "the team is {} already",
+                    if *on { "on" } else { "off" }
+                )));
+            }
+            f.set(&["team"], "enabled", (!*on).then(|| false.into()))
+        }
+        Intent::RoleOn { role, on } => {
+            let r = role_seats(cfg, role).map(|_| &cfg.roles[role])?;
+            if r.enabled == *on {
+                bail!(Unchanged(format!(
+                    "role '{role}' is {} already",
+                    if *on { "on" } else { "off" }
+                )));
+            }
+            f.set(&["role", role], "enabled", (!*on).then(|| false.into()))
+        }
+        Intent::Blueprint(b) => {
+            b.check(cfg)?;
+            for (name, r) in &b.roles {
+                f.set(&["role", name], "seats", Some(strings(&r.seats)))?;
+                if let Some(i) = &r.instructions {
+                    f.set(&["role", name], "instructions", Some(i.as_str().into()))?;
+                }
+                if !r.topics.is_empty() {
+                    f.set(&["role", name], "topics", Some(strings(&r.topics)))?;
+                }
+            }
+            for r in &b.rules {
+                let allow: Vec<&str> = r.allow.iter().map(|a| a.as_str()).collect();
+                f.add_rule(&r.from, &r.to, &allow);
+            }
+            Ok(())
         }
         Intent::Enforcement { seat, level } => {
             let seat = cfg.seat_named(seat)?.name.clone();

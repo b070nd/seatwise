@@ -555,6 +555,90 @@ fn the_selection_follows_its_item_and_the_divider_resizes() {
 }
 
 #[test]
+fn the_team_tab_sets_up_switches_and_charts_the_team() {
+    let (_t, mut a) = app(
+        "[[seat]]\nname = \"w\"\nconfig_dir = \"~/.cw\"\n[[seat]]\nname = \"p\"\nconfig_dir = \"~/.cp\"\n",
+    );
+    goto(&mut a, Tab::Team);
+    assert!(a.detail().contains("No team yet"), "{}", a.detail());
+    a.key(KeyCode::Char('i'));
+    a.key(KeyCode::Char('h')); // chain of experts
+    assert_eq!(
+        a.cfg.roles.keys().collect::<Vec<_>>(),
+        ["build", "plan", "review"],
+        "{}",
+        a.msg
+    );
+    assert!(a.dirty);
+    let rows = a.rows();
+    assert!(
+        rows[0].contains("team") && rows.iter().any(|r| r.contains("· w")),
+        "{rows:?}"
+    );
+    // A role off and on, the team off, a seat paused: one key each.
+    a.go(Cmd::Select(ItemId::Role("build".into())));
+    a.key(KeyCode::Char(' '));
+    assert!(!a.cfg.roles["build"].enabled);
+    a.go(Cmd::Select(ItemId::Role("build".into())));
+    assert!(
+        a.detail().contains("OFF") || a.detail().contains("off"),
+        "{}",
+        a.detail()
+    );
+    a.key(KeyCode::Char(' '));
+    assert!(a.cfg.roles["build"].enabled);
+    a.go(Cmd::Select(ItemId::Team));
+    a.key(KeyCode::Char(' '));
+    assert!(!a.cfg.team.enabled);
+    a.key(KeyCode::Char(' '));
+    assert!(a.cfg.team.enabled);
+    a.go(Cmd::Select(ItemId::Member {
+        role: "plan".into(),
+        seat: "w".into(),
+    }));
+    a.key(KeyCode::Char(' '));
+    assert_eq!(a.recorded.as_deref().unwrap(), ["pause seat 'w'"]);
+    // Work on the board: the chain's odds on the cards, and a suggestion that applies.
+    a.go(Cmd::Select(ItemId::Role("review".into())));
+    a.key(KeyCode::Char(' ')); // review off
+    let mut t1 = task("t-1", crate::board::Status::Done);
+    t1.to = "plan".into();
+    let mut t2 = task("t-2", crate::board::Status::Open);
+    t2.to = "build".into();
+    t2.parent = Some("t-1".into());
+    let mut t3 = task("t-3", crate::board::Status::Open);
+    t3.to = "review".into();
+    a.snap.tasks = vec![t1, t2, t3];
+    a.snap.generation += 1;
+    a.go(Cmd::Select(ItemId::Role("plan".into())));
+    assert!(
+        a.detail().contains("build") && a.detail().contains("100%"),
+        "{}",
+        a.detail()
+    );
+    a.go(Cmd::Select(ItemId::Team));
+    assert!(a.detail().contains("start → plan"), "{}", a.detail());
+    let i = a
+        .rows()
+        .iter()
+        .position(|r| r.contains("'review'") && r.contains("turn it on"))
+        .expect("a suggestion");
+    a.go(Cmd::Select(ItemId::Suggestion(
+        i - a.rows().iter().position(|r| r.contains("★")).unwrap(),
+    )));
+    a.key(KeyCode::Char('a'));
+    assert!(a.cfg.roles["review"].enabled, "{}", a.msg);
+    a.go(Cmd::Select(ItemId::Team));
+    let mut t = term();
+    draw(&mut a, &mut t);
+    let screen = format!("{:?}", t.backend().buffer());
+    assert!(
+        !screen.contains("% end done"),
+        "no odds before any work ends"
+    );
+}
+
+#[test]
 fn every_tab_draws() {
     let (_t, mut a) = app(TEAM);
     let mut t = term();

@@ -247,7 +247,8 @@ impl ConfigFile {
         Ok(t)
     }
 
-    /// Set a value at `path` + `key`; `None` removes it (back to the default).
+    /// Set a value at `path` + `key`; `None` removes it (back to the default), and a top-level table it leaves empty
+    /// goes too, so turning something off and on again leaves the file as it was.
     pub fn set(&mut self, path: &[&str], key: &str, v: Option<toml_edit::Value>) -> Result<()> {
         let t = if path.is_empty() {
             self.doc.as_table_mut()
@@ -259,7 +260,10 @@ impl ConfigFile {
                 t[key] = Item::Value(v);
             }
             None => {
-                t.remove(key);
+                let emptied = t.remove(key).is_some() && t.is_empty();
+                if emptied && let [table] = path {
+                    self.doc.as_table_mut().remove(table);
+                }
             }
         }
         Ok(())

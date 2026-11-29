@@ -19,7 +19,7 @@ use std::path::PathBuf;
 /// "Every seat" in rules and addresses.
 pub const ALL: &str = "*";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Role {
     /// The seats filling the role (names or aliases).
@@ -40,6 +40,51 @@ pub struct Role {
     /// The loosest sandbox the role's seats run at: a role makes a seat's sandbox stricter, never looser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<crate::sandbox::Level>,
+    /// Off: the role reaches nobody (messages, tasks, rules, grants) and its seats lose what it gave them, except its
+    /// sandbox, which still holds. Unset: on.
+    #[serde(
+        default = "crate::config::yes",
+        skip_serializing_if = "crate::config::is_true"
+    )]
+    pub enabled: bool,
+}
+
+impl Default for Role {
+    fn default() -> Self {
+        Role {
+            seats: Vec::new(),
+            instructions: None,
+            topics: Vec::new(),
+            read: Vec::new(),
+            write: Vec::new(),
+            sandbox: None,
+            enabled: true,
+        }
+    }
+}
+
+/// `[team]`: switches for the team as a whole.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TeamOptions {
+    /// Off: every role is off at once. Unset: on.
+    #[serde(
+        default = "crate::config::yes",
+        skip_serializing_if = "crate::config::is_true"
+    )]
+    pub enabled: bool,
+}
+
+impl Default for TeamOptions {
+    fn default() -> Self {
+        TeamOptions { enabled: true }
+    }
+}
+
+impl TeamOptions {
+    pub fn is_default(&self) -> bool {
+        *self == TeamOptions::default()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -147,17 +192,30 @@ pub fn explicit_seat(cfg: &Config) -> Option<&Seat> {
     None
 }
 
-/// Whether the team is set up (any role).
+/// Whether the team is set up (any role) and on.
 pub fn on(cfg: &Config) -> bool {
-    !cfg.roles.is_empty()
+    !cfg.roles.is_empty() && cfg.team.enabled
+}
+
+/// Whether a role is in effect: it and the team are on.
+pub fn role_on(cfg: &Config, role: &str) -> bool {
+    cfg.team.enabled && cfg.roles.get(role).is_some_and(|r| r.enabled)
 }
 
 fn main_name<'a>(cfg: &'a Config, name: &str) -> Option<&'a str> {
     cfg.seat(name).map(|s| s.name.as_str())
 }
 
-/// The roles a seat fills, in config order.
+/// The roles a seat fills now (those that are on), in config order.
 pub fn roles_of<'a>(cfg: &'a Config, seat: &str) -> Vec<&'a str> {
+    roles_held(cfg, seat)
+        .into_iter()
+        .filter(|r| role_on(cfg, r))
+        .collect()
+}
+
+/// Every role a seat is listed in, on or off: what holds a seat's sandbox, and what it is in on paper.
+pub fn roles_held<'a>(cfg: &'a Config, seat: &str) -> Vec<&'a str> {
     cfg.roles
         .iter()
         .filter(|(_, r)| r.seats.iter().any(|s| main_name(cfg, s) == Some(seat)))
@@ -181,10 +239,11 @@ pub fn is_member(cfg: &Config, seat: &str) -> bool {
 pub fn names_seat(cfg: &Config, pattern: &str, seat: &str) -> bool {
     pattern == ALL
         || main_name(cfg, pattern) == Some(seat)
-        || cfg
-            .roles
-            .get(pattern)
-            .is_some_and(|r| r.seats.iter().any(|s| main_name(cfg, s) == Some(seat)))
+        || (role_on(cfg, pattern)
+            && cfg.roles[pattern]
+                .seats
+                .iter()
+                .any(|s| main_name(cfg, s) == Some(seat)))
 }
 
 /// Where a message or task goes.
@@ -368,7 +427,7 @@ pub fn instructions(cfg: &Config, seat: &str) -> String {
     out
 }
 
-fn name_ok(name: &str) -> bool {
+pub(crate) fn name_ok(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
@@ -563,10 +622,12 @@ pub fn task_new(cfg: &Config, caller: &Caller, t: NewTask) -> Result<Task> {
     }
     let addr = Address::parse(cfg, &t.to)?;
     check(cfg, caller, Action::Task, &addr)?;
+    switched_on(cfg, &addr)?;
     let mut then = Vec::new();
     for step in &t.then {
         let a = Address::parse(cfg, step)?;
         check(cfg, caller, Action::Task, &a)?;
+        switched_on(cfg, &a)?;
         then.push(a.label());
     }
     if let Some(p) = &t.project
@@ -595,6 +656,22 @@ pub fn task_new(cfg: &Config, caller: &Caller, t: NewTask) -> Result<Task> {
     board::save_task(&task)?;
     announce(cfg, &task, &addr);
     Ok(task)
+}
+
+/// Refuse new work for a role, or a team, that is switched off. (Paused seats are different: their work waits.)
+fn switched_on(cfg: &Config, addr: &Address) -> Result<()> {
+    if !cfg.team.enabled {
+        bail!(UserError::new("the team is off").resolution("Turn it on: seat team on"));
+    }
+    if let Address::Role(r) = addr
+        && !role_on(cfg, r)
+    {
+        bail!(
+            UserError::new(format!("role '{r}' is off"))
+                .resolution(format!("Turn it on: seat team on {r}"))
+        );
+    }
+    Ok(())
 }
 
 fn announce(cfg: &Config, task: &Task, addr: &Address) {
@@ -1232,6 +1309,36 @@ mod tests {
         assert!(!allows(&c, "b", Action::Message, &addr("#builds")));
         assert!(Address::parse(&c, "#nope").is_err());
         assert!(Address::parse(&c, "nobody").is_err());
+    }
+
+    #[test]
+    fn an_off_role_or_team_reaches_nobody_but_keeps_its_sandbox() {
+        let mut c = cfg();
+        c.roles.get_mut("dev").unwrap().enabled = false;
+        c.roles.get_mut("dev").unwrap().sandbox = Some(crate::sandbox::Level::Read);
+        let dev = Address::parse(&c, "dev").unwrap();
+        assert!(reach(&c, &dev).is_empty());
+        assert!(!is_member(&c, "a") && is_member(&c, "lead"));
+        assert!(!allows(
+            &c,
+            "a",
+            Action::Message,
+            &Address::parse(&c, "boss").unwrap()
+        ));
+        assert_eq!(roles_held(&c, "a"), ["dev"]);
+        let a = c.seat("a").unwrap().clone();
+        assert_eq!(
+            crate::sandbox::of(&c, &a).map(|e| e.level),
+            Some(crate::sandbox::Level::Read),
+            "an off role still holds its sandbox"
+        );
+        c.roles.get_mut("dev").unwrap().enabled = true;
+        c.team.enabled = false;
+        assert!(!on(&c) && !is_member(&c, "lead") && reach(&c, &dev).is_empty());
+        assert_eq!(
+            crate::sandbox::of(&c, &a).map(|e| e.level),
+            Some(crate::sandbox::Level::Read)
+        );
     }
 
     #[test]

@@ -157,11 +157,11 @@ fn is_claude(a: &Agent) -> bool {
     *a == Agent::Claude
 }
 
-fn yes() -> bool {
+pub(crate) fn yes() -> bool {
     true
 }
 
-fn is_true(b: &bool) -> bool {
+pub(crate) fn is_true(b: &bool) -> bool {
     *b
 }
 
@@ -383,6 +383,9 @@ pub struct Config {
     pub seats: Vec<Seat>,
     #[serde(default, rename = "folder")]
     pub folders: Vec<Folder>,
+    /// The team as a whole: `enabled = false` turns every role off at once (the roles and rules stay as written).
+    #[serde(default, skip_serializing_if = "crate::team::TeamOptions::is_default")]
+    pub team: crate::team::TeamOptions,
     /// Team roles: which seats fill them, what they are told, the topics they follow and the sources they use.
     /// No roles: the team is off.
     #[serde(

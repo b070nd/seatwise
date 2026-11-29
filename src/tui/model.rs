@@ -51,6 +51,14 @@ pub enum ItemId {
     Agent(crate::config::Agent),
     /// A row of the General tab.
     Setting(usize),
+    /// The team as a whole, a role of it, a seat in a role, a suggestion of its flow (Team tab).
+    Team,
+    Role(String),
+    Member {
+        role: String,
+        seat: String,
+    },
+    Suggestion(usize),
 }
 
 #[derive(Clone)]
@@ -121,6 +129,8 @@ pub enum Cmd {
     EditPreset(String),
     Select(ItemId),
     Say(String),
+    /// Offer a choice of actions, as a menu.
+    Choose(Vec<Action>),
     Seq(Vec<Cmd>),
     /// Write the config.
     Write,

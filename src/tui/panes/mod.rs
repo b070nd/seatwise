@@ -33,7 +33,7 @@ pub fn pane(tab: Tab) -> &'static dyn Pane {
 
 /// A seat's roles as drop targets: "+ role" puts it in, "− role" takes it out.
 pub fn role_drops(c: &Ctx, seat: &str) -> Vec<Drop> {
-    let mine = crate::team::roles_of(c.cfg, seat);
+    let mine = crate::team::roles_held(c.cfg, seat);
     c.cfg
         .roles
         .keys()

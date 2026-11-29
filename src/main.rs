@@ -326,6 +326,34 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum TeamCmd {
+    /// Set up a team: answer a few questions, pick a shape, or describe it and let a seat's agent draft it. Shown
+    /// first; written only when you say yes
+    Init {
+        /// What the team should be, in your words ("a lead, two devs and a reviewer"): a seat's agent drafts it
+        description: Vec<String>,
+        /// Start from a shape without questions: chart (a lead and a team), cross (peers), chain (steps in order)
+        #[arg(long)]
+        shape: Option<String>,
+        /// The seat whose agent drafts from the description (default: the first enabled seat)
+        #[arg(long)]
+        seat: Option<String>,
+        /// Write it without asking
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Turn the team on, or a role, or resume a seat (no name: the whole team)
+    On { name: Option<String> },
+    /// Turn the team off, or a role, or pause a seat (no name: the whole team). Roles and rules stay as written
+    Off { name: Option<String> },
+    /// The org chart: roles and seats, on and off, and how work moves between them (a Markov chain learned from the
+    /// board), with suggestions
+    Chart {
+        /// Apply suggestion N (the numbers the chart shows)
+        #[arg(long)]
+        apply: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Wire the team tools and granted connectors into the seats' agents (all seats, or the ones named)
     Sync { seats: Vec<String> },
     /// Send a message to a seat, a role, a #topic or * (as you, or as the seat whose session runs this)
@@ -864,6 +892,10 @@ fn real_main() -> ExitCode {
         let key = std::env::var_os("ANTHROPIC_API_KEY").is_some();
         println!("KEY={}", if key { "set" } else { "none" });
         println!("ARGS={}", argv[1..].join(" "));
+        // An agent's answer, for tests that read one (`seat team init "<description>"`).
+        if let Ok(a) = std::env::var("SEATWISE_FAKE_ANSWER") {
+            println!("{a}");
+        }
         // `claude mcp add-json --scope user <name> <json>` / `mcp remove` keep the servers in the state file, as
         // Claude Code does; `codex mcp add|remove` in config.toml.
         if argv
@@ -2377,6 +2409,247 @@ fn run(cmd: Cmd) -> Result<i32> {
     }
 }
 
+/// Refuse what only a person may do to the team from inside an agent session.
+fn by_a_person(what: &str) -> Result<()> {
+    if seatwise::privacy::agent() || std::env::var_os("SEATWISE_SEAT").is_some() {
+        bail!(
+            seatwise::error::UserError::new(format!(
+                "{what} is done by a person, not from a session"
+            ))
+            .resolution("Run it in your own terminal, or use seat tui")
+        );
+    }
+    Ok(())
+}
+
+fn commit_intent(i: &seatwise::intent::Intent, exe: &std::path::Path) -> Result<()> {
+    for line in seatwise::intent::commit(
+        i,
+        &seatwise::intent::Ctx {
+            exe,
+            config: &seatwise::paths::config_file(),
+        },
+    )? {
+        outln!("{line}");
+    }
+    Ok(())
+}
+
+fn team_init(
+    cfg: &Config,
+    description: &str,
+    shape: Option<String>,
+    seat: Option<String>,
+    yes: bool,
+    exe: &std::path::Path,
+) -> Result<i32> {
+    use seatwise::blueprint::{self, Shape};
+    by_a_person("setting up a team")?;
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let b = if !description.trim().is_empty() {
+        let seat = match seat {
+            Some(s) => cfg.seat_named(&s)?.clone(),
+            None => cfg
+                .seats
+                .iter()
+                .find(|s| s.enabled)
+                .cloned()
+                .ok_or_else(|| seatwise::error::UserError::new("no enabled seat to draft with"))?,
+        };
+        err!("seat '{}' drafts the team...", seat.name);
+        blueprint::draft(cfg, &seat, description, exe)?
+    } else if let Some(shape) = shape {
+        let shape = Shape::parse(&shape)?;
+        let seats: Vec<&str> = cfg
+            .seats
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.name.as_str())
+            .collect();
+        let names = shape.roles();
+        let roles: Vec<(String, Vec<String>)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let picked = blueprint::default_seats(shape, &seats, i, names.len());
+                (
+                    n.to_string(),
+                    picked.iter().map(|s| s.to_string()).collect(),
+                )
+            })
+            .collect();
+        blueprint::template(shape, &roles)
+    } else if terminal {
+        blueprint::wizard(cfg, &mut std::io::stdin().lock(), &mut std::io::stdout())?
+    } else {
+        bail!(
+            seatwise::error::UserError::new("describe the team, or pick a shape")
+                .resolution("seat team init \"a lead and two devs\", or seat team init --shape chart|cross|chain")
+        );
+    };
+    b.check(cfg)?;
+    outln!("\n{}", b.toml().trim_end());
+    if !yes {
+        if !terminal {
+            bail!(
+                seatwise::error::UserError::new("not written").resolution("Pass --yes to write it")
+            );
+        }
+        print!("\nWrite it to the config? [y/N] ");
+        std::io::Write::flush(&mut std::io::stdout())?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if !matches!(line.trim(), "y" | "Y" | "yes") {
+            outln!("not written");
+            return Ok(0);
+        }
+    }
+    commit_intent(&seatwise::intent::Intent::Blueprint(Box::new(b)), exe)?;
+    outln!("seat team chart shows it; seat team off <role> switches a part off");
+    Ok(0)
+}
+
+fn team_switch(cfg: &Config, name: Option<String>, on: bool, exe: &std::path::Path) -> Result<i32> {
+    use seatwise::intent::Intent;
+    match name {
+        Some(n) if cfg.seat(&n).is_some() => {
+            let caller = seatwise::team::Caller::here(cfg)?;
+            outln!(
+                "{}",
+                seatwise::team::set_paused(cfg, &caller, &n, !on, None)?
+            );
+        }
+        Some(role) => {
+            by_a_person("switching a role")?;
+            commit_intent(&Intent::RoleOn { role, on }, exe)?;
+        }
+        None => {
+            by_a_person("switching the team")?;
+            commit_intent(&Intent::TeamOn { on }, exe)?;
+        }
+    }
+    Ok(0)
+}
+
+fn team_chart(
+    cfg: &Config,
+    apply: Option<usize>,
+    json: bool,
+    exe: &std::path::Path,
+) -> Result<i32> {
+    use seatwise::flow;
+    let paused: Vec<String> = cfg
+        .seats
+        .iter()
+        .filter(|s| seatwise::board::paused(&s.name).is_some())
+        .map(|s| s.name.clone())
+        .collect();
+    let f = flow::of(cfg, &seatwise::board::tasks(), &paused);
+    if let Some(n) = apply {
+        by_a_person("applying a suggestion")?;
+        let s = f
+            .suggestions
+            .get(n.wrapping_sub(1))
+            .ok_or_else(|| seatwise::error::UserError::not_found(format!("no suggestion {n}")))?;
+        let Some(i) = &s.intent else {
+            bail!(seatwise::error::UserError::new(format!(
+                "suggestion {n} isn't one change; do it by hand: {}",
+                s.text
+            )));
+        };
+        commit_intent(i, exe)?;
+        return Ok(0);
+    }
+    if json {
+        outln!(
+            "{}",
+            serde_json::json!({ "schema": 1, "team_on": cfg.team.enabled, "flow": f })
+        );
+        return Ok(0);
+    }
+    if cfg.roles.is_empty() {
+        outln!("No team yet: seat team init sets one up.");
+        return Ok(0);
+    }
+    for line in chart_lines(cfg, &f, &paused) {
+        outln!("{line}");
+    }
+    Ok(0)
+}
+
+/// The org chart as text, roles in the order work reaches them.
+fn chart_lines(cfg: &Config, f: &seatwise::flow::Flow, paused: &[String]) -> Vec<String> {
+    let pct = |p: f64| format!("{:.0}%", p * 100.0);
+    let mut out = Vec::new();
+    let mut head = format!(
+        "team {} · {} task(s)",
+        if cfg.team.enabled { "on" } else { "off" },
+        f.tasks
+    );
+    if let Some(p) = f.p_done {
+        head += &format!(" · {} end done", pct(p));
+    }
+    if let Some(s) = f.steps {
+        head += &format!(" · {s:.1} steps each");
+    }
+    out.push(head);
+    if !f.path.is_empty() {
+        let path: Vec<String> = f
+            .path
+            .iter()
+            .map(|(s, p)| format!("{s} ({})", pct(*p)))
+            .collect();
+        out.push(format!("likeliest way: start → {}", path.join(" → ")));
+    }
+    out.push(String::new());
+    for n in &f.nodes {
+        let dot = if n.on { "●" } else { "○" };
+        let mut line = format!(
+            "{dot} {:<12} {:<4} {} seat(s)  {} in  {} open",
+            n.name,
+            if n.on { "on" } else { "off" },
+            n.seats,
+            n.arrived,
+            n.open
+        );
+        if let Some(p) = n.p_done {
+            line += &format!("  {} done", pct(p));
+        }
+        if let Some(sec) = n.mean_secs {
+            line += &format!("  ~{}", seatwise::board::span(sec));
+        }
+        let next: Vec<String> = f
+            .out_of(&n.name)
+            .iter()
+            .take(3)
+            .map(|e| format!("{} {}", e.to, pct(e.p)))
+            .collect();
+        if !next.is_empty() {
+            line += &format!("  → {}", next.join(", "));
+        }
+        out.push(line);
+        if let Some(r) = cfg.roles.get(&n.name) {
+            for s in &r.seats {
+                let state = if paused.contains(s) { " (paused)" } else { "" };
+                out.push(format!("    · {s}{state}"));
+            }
+        }
+    }
+    if !f.suggestions.is_empty() {
+        out.push(String::new());
+        out.push("suggestions".into());
+        for (i, s) in f.suggestions.iter().enumerate() {
+            let apply = if s.intent.is_some() {
+                format!("  (seat team chart --apply {})", i + 1)
+            } else {
+                String::new()
+            };
+            out.push(format!("  {}. {}{apply}", i + 1, s.text));
+        }
+    }
+    out
+}
+
 fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i32> {
     use seatwise::board;
     use seatwise::team::{self, Caller, NewTask};
@@ -2395,10 +2668,14 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
                 );
                 return Ok(0);
             }
-            if !team::on(&cfg) {
+            if cfg.roles.is_empty() {
                 outln!(
-                    "No team: add [role.<name>] sections with seats to the config (see the README, Teams)."
+                    "No team yet: seat team init sets one up (or add [role.<name>] sections, see the README, Teams)."
                 );
+                return Ok(0);
+            }
+            if !team::on(&cfg) {
+                outln!("The team is off: seat team on turns it back on.");
                 return Ok(0);
             }
             for m in roster {
@@ -2424,6 +2701,15 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
             }
             Ok(0)
         }
+        Some(TeamCmd::Init {
+            description,
+            shape,
+            seat,
+            yes,
+        }) => team_init(&cfg, &joined(&description), shape, seat, yes, exe),
+        Some(TeamCmd::On { name }) => team_switch(&cfg, name, true, exe),
+        Some(TeamCmd::Off { name }) => team_switch(&cfg, name, false, exe),
+        Some(TeamCmd::Chart { apply, json }) => team_chart(&cfg, apply, json, exe),
         Some(TeamCmd::Sync { seats }) => {
             let mut failed = false;
             for seat in pick_seats(&cfg, &seats)? {

@@ -7,6 +7,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- `seat team init` sets up a team: a wizard (shape, role names, seats), a shape without questions (`--shape
+  chart|cross|chain`), or a description a seat's agent drafts (`seat team init "a lead and two devs"`). The draft may
+  only hold seats, instructions, topics and rules. It is shown first and written only on yes (`--yes`). The TUI's
+  Team tab offers the shapes when there is no team.
+- `seat team on|off [role|seat]`: the whole team, one role (`enabled = false`) or one seat (pause). An off role reaches
+  nobody and takes no new tasks; its sandbox still holds.
+- `seat team chart` and the TUI's Team tab show the org chart, learned from the board as a Markov chain. You get each
+  handoff's odds, the likeliest way through, each role's chance of ending done or failed, visits, steps and times. It
+  also makes suggestions: failing or idle roles, waiting work, back-and-forth. A suggestion that is one change applies
+  with `--apply <n>` or `a`; `--json` prints it all.
+
+### Changed
+- The TUI's Team tab is the org chart: the team, its roles in the order work reaches them, their seats, and the
+  suggestions. Space switches the selected part on or off.
+- A config value set back to its default no longer leaves an empty table behind.
+
 ## [0.12.0] - 2026-11-28
 
 ### Added

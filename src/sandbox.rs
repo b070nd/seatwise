@@ -89,7 +89,8 @@ pub fn of(cfg: &Config, seat: &Seat) -> Option<Effective> {
         level,
         from: "the seat".into(),
     });
-    for r in crate::team::roles_of(cfg, &seat.name) {
+    // An off role's sandbox still holds: turning a role off never loosens a seat.
+    for r in crate::team::roles_held(cfg, &seat.name) {
         if let Some(level) = cfg.roles.get(r).and_then(|x| x.sandbox)
             && best.as_ref().is_none_or(|b| level < b.level)
         {
@@ -104,7 +105,7 @@ pub fn of(cfg: &Config, seat: &Seat) -> Option<Effective> {
 
 /// The strictest level a seat's roles allow (what a request can't go past). None: no role sets one.
 pub fn role_cap(cfg: &Config, seat: &str) -> Option<(Level, String)> {
-    crate::team::roles_of(cfg, seat)
+    crate::team::roles_held(cfg, seat)
         .into_iter()
         .filter_map(|r| cfg.roles.get(r)?.sandbox.map(|l| (l, r.to_string())))
         .min_by_key(|(l, _)| *l)

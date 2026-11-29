@@ -421,6 +421,15 @@ impl App {
                 self.msg = text;
                 false
             }
+            Cmd::Choose(actions) => {
+                let at = self.row_anchor();
+                self.modes.push(input::Mode::Menu {
+                    actions,
+                    sel: 0,
+                    at,
+                });
+                true
+            }
             Cmd::Seq(cmds) => cmds.into_iter().all(|c| self.exec(c)),
             Cmd::Write => match self.file.save() {
                 Ok(()) => {

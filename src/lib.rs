@@ -1,6 +1,7 @@
 //! seatwise: keep several Claude Code subscriptions ("seats") out of each other's work, each with its own
 //! config folder, organization and project folders, and optional hooks that guard the folders.
 
+pub mod blueprint;
 pub mod board;
 pub mod catalog;
 pub mod claude;
@@ -11,6 +12,7 @@ pub mod doctor;
 pub mod draft;
 pub mod edit;
 pub mod error;
+pub mod flow;
 pub mod folders;
 pub mod guard;
 pub mod home;

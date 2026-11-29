@@ -3148,3 +3148,141 @@ fn sandboxes_sit_on_seats_roles_only_tighten_and_seatwise_takes_back_what_it_wro
     let t = read(&e.home.join(".seat-c/config.toml"));
     assert!(t.contains("sandbox_mode = \"workspace-write\""), "{t}");
 }
+
+#[test]
+fn a_team_is_set_up_from_a_shape_or_a_description_switched_and_charted() {
+    let e = setup_with("");
+    let run = |args: &[&str]| e.seat("", args).output().unwrap();
+    // Shown, but not written without a yes.
+    let r = run(&["team", "init", "--shape", "chain"]);
+    assert!(
+        !r.status.success() && text(&r).contains("--yes"),
+        "{}",
+        text(&r)
+    );
+    assert!(
+        text(&r).contains("[role.plan]"),
+        "the blueprint is shown: {}",
+        text(&r)
+    );
+    assert!(!read(&e.config).contains("[role."));
+    let r = run(&["team", "init", "--shape", "chain", "--yes"]);
+    assert!(r.status.success(), "{}", text(&r));
+    let cfg = read(&e.config);
+    assert!(
+        cfg.contains("[role.plan]") && cfg.contains("[role.review]") && cfg.contains("[[rule]]"),
+        "{cfg}"
+    );
+    // A second blueprint can't take a name that is taken.
+    let r = run(&["team", "init", "--shape", "chain", "--yes"]);
+    assert!(
+        !r.status.success() && text(&r).contains("exists already"),
+        "{}",
+        text(&r)
+    );
+
+    // Drafted by a seat's agent: only what it may set, checked, then written.
+    let answer = r#"{"roles": {"qa": {"seats": ["b"], "instructions": "Test it."}}, "rules": [{"from": "build", "to": "qa", "allow": ["task"]}]}"#;
+    let r = e
+        .seat("", &["team", "init", "a", "tester", "--seat", "a", "--yes"])
+        .env("SEATWISE_FAKE_ANSWER", answer)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", text(&r));
+    let cfg = read(&e.config);
+    assert!(
+        cfg.contains("[role.qa]") && cfg.contains("Test it."),
+        "{cfg}"
+    );
+    let sneaky = r#"{"roles": {"ops": {"seats": ["b"], "sandbox": "full"}}}"#;
+    let r = e
+        .seat("", &["team", "init", "ops", "--seat", "a", "--yes"])
+        .env("SEATWISE_FAKE_ANSWER", sneaky)
+        .output()
+        .unwrap();
+    assert!(
+        !r.status.success() && !read(&e.config).contains("[role.ops]"),
+        "{}",
+        text(&r)
+    );
+
+    // The chart, then parts off and on.
+    let r = run(&["team", "chart"]);
+    assert!(r.status.success(), "{}", text(&r));
+    assert!(
+        text(&r).contains("● plan") && text(&r).contains("· a"),
+        "{}",
+        text(&r)
+    );
+    let r = run(&["team", "off", "build"]);
+    assert!(r.status.success(), "{}", text(&r));
+    assert!(read(&e.config).contains("enabled = false"));
+    assert!(text(&run(&["team", "chart"])).contains("○ build"));
+    let r = run(&["team", "assign", "build", "do it"]);
+    assert!(
+        !r.status.success(),
+        "an off role takes no tasks: {}",
+        text(&r)
+    );
+    let r = run(&["team", "on", "build"]);
+    assert!(
+        r.status.success() && !read(&e.config).contains("enabled = false"),
+        "{}",
+        text(&r)
+    );
+    let r = run(&["team", "on", "build"]);
+    assert!(
+        r.status.success() && text(&r).contains("already"),
+        "{}",
+        text(&r)
+    );
+    let r = run(&["team", "off"]);
+    assert!(
+        r.status.success() && read(&e.config).contains("[team]"),
+        "{}",
+        text(&r)
+    );
+    assert!(text(&run(&["team"])).contains("The team is off"));
+    let r = run(&["team", "on"]);
+    assert!(
+        r.status.success() && !read(&e.config).contains("[team]"),
+        "{}",
+        text(&r)
+    );
+    // A seat is paused and resumed by the same switch.
+    let r = run(&["team", "off", "b"]);
+    assert!(
+        r.status.success() && text(&r).contains("paused"),
+        "{}",
+        text(&r)
+    );
+    assert!(text(&run(&["team", "chart"])).contains("· b (paused)"));
+    assert!(run(&["team", "on", "b"]).status.success());
+    // Not from a session; and only real suggestions apply.
+    let r = e
+        .seat("", &["team", "off"])
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    assert!(
+        !r.status.success() && text(&r).contains("by a person"),
+        "{}",
+        text(&r)
+    );
+    let r = run(&["team", "chart", "--apply", "9"]);
+    assert!(
+        !r.status.success() && text(&r).contains("no suggestion 9"),
+        "{}",
+        text(&r)
+    );
+    let j: serde_json::Value =
+        serde_json::from_slice(&run(&["team", "chart", "--json"]).stdout).unwrap();
+    assert_eq!(j["schema"], 1);
+    assert!(
+        j["flow"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["name"] == "qa")
+    );
+}

@@ -388,11 +388,15 @@ pub fn requests() -> Vec<Request> {
 
 /// "3m ago" for a time in seconds.
 pub fn ago(at: u64) -> String {
-    let d = now().saturating_sub(at);
+    format!("{} ago", span(now().saturating_sub(at)))
+}
+
+/// "3m" for a number of seconds.
+pub fn span(d: u64) -> String {
     match d {
-        0..60 => format!("{d}s ago"),
-        60..3600 => format!("{}m ago", d / 60),
-        3600..86400 => format!("{}h ago", d / 3600),
-        _ => format!("{}d ago", d / 86400),
+        0..60 => format!("{d}s"),
+        60..3600 => format!("{}m", d / 60),
+        3600..86400 => format!("{}h", d / 3600),
+        _ => format!("{}d", d / 86400),
     }
 }
