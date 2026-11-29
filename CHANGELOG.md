@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-11-29
+
 ### Changed
 - A new README: a short front page in plain English (what it is, a two-minute start, a tour, an FAQ), with the details
   moved to `docs/`, one page per topic.
@@ -393,7 +395,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/b070nd/seatwise/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/b070nd/seatwise/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/b070nd/seatwise/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/b070nd/seatwise/compare/v0.10.0...v0.11.0
