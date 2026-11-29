@@ -3662,3 +3662,54 @@ fn the_skill_listing_budget_is_documented_checked_layered_and_reported() {
     run("", &["doctor"]);
     assert_eq!(read(&e.home.join(".seat-b/settings.json")), before);
 }
+
+#[test]
+fn a_plain_config_change_wires_the_team_tools_into_the_seats() {
+    let e = team_env();
+    // Nobody ran `team sync`; any write to the config does it.
+    ok(&e
+        .seat("", &["link", "b", &p(&e.home.join("proj-b"))])
+        .output()
+        .unwrap());
+    let state = fs::read_to_string(e.home.join(".seat-a/.claude.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&state).unwrap();
+    assert_eq!(
+        v["mcpServers"]["seatwise"]["args"],
+        serde_json::json!(["mcp", "--seat", "a"])
+    );
+}
+
+#[test]
+fn a_seat_that_cannot_be_settled_fails_the_command_after_the_config_is_written() {
+    let e = team_env();
+    let cfg = read(&e.config).replace("seats = [\"a\"]", "seats = [\"a\"]\nsandbox = \"read\"");
+    fs::write(&e.config, cfg).unwrap();
+    // Seat a's settings can't be written: a folder sits where the file belongs.
+    fs::create_dir_all(e.home.join(".seat-a/settings.json")).unwrap();
+    let dir = p(&e.home.join("proj-b"));
+    let out = e.seat("", &["link", "b", &dir]).output().unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let t = text(&out);
+    assert!(t.contains("the config is written, but"), "{t}");
+    assert!(t.contains("seat team sync"), "the way back is named: {t}");
+    assert!(read(&e.config).contains("proj-b"), "the link stays");
+}
+
+#[test]
+fn a_new_seat_is_added_and_settled_before_its_folder_exists() {
+    let e = team_env();
+    let out = e.seat("", &["add", "zz"]).output().unwrap();
+    ok(&out);
+    assert!(text(&out).contains("created"), "{}", text(&out));
+    assert!(read(&e.config).contains("zz"));
+}
+
+#[test]
+fn main_only_changes_the_config_through_the_one_write_path() {
+    // A command that opens the file itself would skip settling the seats.
+    let main = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).unwrap();
+    assert!(
+        !main.contains("ConfigFile::open"),
+        "write the config with write_config"
+    );
+}

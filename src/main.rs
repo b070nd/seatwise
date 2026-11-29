@@ -2032,11 +2032,10 @@ fn run(cmd: Cmd) -> Result<i32> {
             Ok(0)
         }
         Cmd::Unlink { missing: true, .. } => {
-            if ConfigFile::open()?.unlink_missing().is_empty() {
-                outln!("every folder entry exists");
-                return Ok(0);
-            }
             let removed = write_config(|file| Ok(file.unlink_missing()))?;
+            if removed.is_empty() {
+                outln!("every folder entry exists");
+            }
             for p in removed {
                 outln!("{p}: entry removed (folder doesn't exist)");
             }

@@ -585,7 +585,10 @@ impl Settled {
         if self.failed.is_empty() {
             return Ok(self.notes);
         }
-        bail!("the config is written, but {}", self.failed.join("; "))
+        bail!(
+            "the config is written, but {}\nFix that, then run `seat team sync` to settle the seats again.",
+            self.failed.join("; ")
+        )
     }
 }
 
