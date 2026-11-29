@@ -762,10 +762,7 @@ fn preset_session(cfg: &Config, d: seatwise::draft::Draft, interactive: bool) ->
     } else {
         d
     };
-    write_config(|file| {
-        d.save(cfg, file)?;
-        Ok(())
-    })?;
+    write_config(|file| d.save(cfg, file))?;
     outln!(
         "preset '{}' written; `seat group add <folder> --preset {}` gives it to folders",
         d.name,
@@ -1367,8 +1364,7 @@ fn command_cmd(cmd: CommandCmd, json_flag: bool) -> Result<i32> {
             let on = on_off(&state)?;
             let name = cfg.seat_named(&seat)?.name.clone();
             write_config(|file| {
-                file.set_seat_value(&name, "commands", (!on).then(|| false.into()))?;
-                Ok(())
+                file.set_seat_value(&name, "commands", (!on).then(|| false.into()))
             })?;
             outln!(
                 "seat '{name}': its commands are {} ({})",
@@ -1461,10 +1457,7 @@ fn offer_profile(cfg: &Config, seat: &Seat) -> Result<()> {
     std::io::stdin().read_line(&mut answer)?;
     if answer.trim().eq_ignore_ascii_case("y") {
         plan::apply(cfg, seat, &s.profile)?;
-        write_config(|file| {
-            file.set_seat(&seat.name, "profile", &s.profile)?;
-            Ok(())
-        })?;
+        write_config(|file| file.set_seat(&seat.name, "profile", &s.profile))?;
         outln!("profile '{}' applied", s.profile);
     }
     Ok(())
@@ -1599,12 +1592,11 @@ fn run(cmd: Cmd) -> Result<i32> {
                 bail!("{} belongs to seat '{other}'", dir.display());
             }
             let made = seatwise::home::scaffold(&seat, &dir)?;
-            write_config(|file| {
+            let cfg = write_config(|file| {
                 file.set_seat(&seat.name, "home", &paths::contract(&dir))?;
                 file.link(&dir, &seat.name);
-                Ok(())
+                file.config()
             })?;
-            let cfg = Config::load()?;
             let seat = cfg.seat(&seat.name).expect("still there");
             let agents = seatwise::home::sync(&cfg, seat)?;
             if made.is_empty() {
@@ -1823,10 +1815,7 @@ fn run(cmd: Cmd) -> Result<i32> {
                     return Ok(0);
                 }
             }
-            write_config(|file| {
-                plan.apply(file)?;
-                Ok(())
-            })?;
+            write_config(|file| plan.apply(file))?;
             outln!("seat '{}' removed", seat.name);
             if purge {
                 for note in seatwise::remove::purge(&plan, &seat)? {
@@ -1878,10 +1867,7 @@ fn run(cmd: Cmd) -> Result<i32> {
             match name {
                 Some(name) => {
                     plan::apply(&cfg, seat, &name)?;
-                    write_config(|file| {
-                        file.set_seat(&seat.name, "profile", &name)?;
-                        Ok(())
-                    })?;
+                    write_config(|file| file.set_seat(&seat.name, "profile", &name))?;
                     outln!(
                         "seat '{}': profile '{name}' applied to {}",
                         seat.name,
@@ -2496,10 +2482,7 @@ fn run(cmd: Cmd) -> Result<i32> {
             let cfg = Config::load()?;
             let mut d = draft_of(&cfg, &name)?;
             let notes = d.set(&cfg, &key, &value)?;
-            write_config(|file| {
-                d.save(&cfg, file)?;
-                Ok(())
-            })?;
+            write_config(|file| d.save(&cfg, file))?;
             outln!("preset '{name}': {key} = {value}");
             for n in notes {
                 outln!("{}: {}", if n.cost { "warning" } else { "note" }, n.message);
@@ -2513,10 +2496,7 @@ fn run(cmd: Cmd) -> Result<i32> {
                 outln!("preset '{name}' doesn't set {key}");
                 return Ok(1);
             }
-            write_config(|file| {
-                d.save(&cfg, file)?;
-                Ok(())
-            })?;
+            write_config(|file| d.save(&cfg, file))?;
             outln!("preset '{name}': {key} removed");
             Ok(0)
         }
@@ -2524,10 +2504,7 @@ fn run(cmd: Cmd) -> Result<i32> {
             let cfg = Config::load()?;
             let mut d = draft_of(&cfg, &name)?;
             d.set_profiles(&cfg, &profiles)?;
-            write_config(|file| {
-                d.save(&cfg, file)?;
-                Ok(())
-            })?;
+            write_config(|file| d.save(&cfg, file))?;
             outln!(
                 "preset '{name}': profiles {}",
                 if profiles.is_empty() {
@@ -2684,10 +2661,7 @@ fn run(cmd: Cmd) -> Result<i32> {
                 sources: sources.map(|s| s.split(',').map(|x| x.trim().to_string()).collect()),
                 enabled: true,
             };
-            write_config(|file| {
-                file.add_group(&group)?;
-                Ok(())
-            })?;
+            write_config(|file| file.add_group(&group))?;
             outln!(
                 "group '{name}': {} → preset {}",
                 paths::contract(&dir),
