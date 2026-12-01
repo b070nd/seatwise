@@ -266,6 +266,9 @@ pub struct PresetDef {
     pub profiles: Vec<String>,
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     pub settings: toml::Table,
+    /// Log this preset's sessions' operations (overrides the global `log_operations`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_operations: Option<bool>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
 }
@@ -396,6 +399,10 @@ pub struct Config {
     /// desktop app does for its own sessions. Unset: on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_awake: Option<bool>,
+    /// Log every tool call of the sessions seatwise starts (title, operation, commands) in `operations.log`; a
+    /// preset can override it. Unset: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_operations: Option<bool>,
     #[serde(default)]
     pub shell: ShellOptions,
     #[serde(default)]
@@ -639,6 +646,16 @@ impl Config {
     /// Whether sessions keep the computer awake (`keep_awake`, on unless set to false).
     pub fn keeps_awake(&self) -> bool {
         self.keep_awake.unwrap_or(true)
+    }
+
+    /// Whether a session under `preset` (if any) has its operations logged: the preset's own setting, else the
+    /// global one, else off.
+    pub fn logs_operations(&self, preset: Option<&str>) -> bool {
+        preset
+            .and_then(|p| self.presets.get(p))
+            .and_then(|p| p.log_operations)
+            .or(self.log_operations)
+            .unwrap_or(false)
     }
 
     pub fn load() -> Result<Self> {

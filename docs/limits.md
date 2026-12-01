@@ -13,7 +13,7 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 - **Exit codes** say why a command failed: 1 failure, 2 usage error, 3 refused by the isolation guard (wrong or closed
   folder, wrong org), 4 no such seat, preset or group. An error may add a `resolution:` line with what to do.
 - **Logs.** Every `seat run` and every failing command writes a run log in `<data dir>/logs` (the newest 50 are kept;
-  a failure ends with `log: <path>`). Hook blocks and warnings go to `hooks.log`; `seat log` shows the latest. Lines
+  a failure ends with `log: <path>`). Hook blocks and warnings go to `hooks.log`; `seat log` shows the latest. With `log_operations`, every tool call of a Claude Code session seatwise starts goes to `operations.log` (`seat log --operations`); only calls that ran are logged, not refused ones, and Codex seats and sessions started without seatwise aren't covered. Lines
   hold folder paths and seat names, redacted like all output, and never a session's arguments.
 - **Starting another seat from inside a session** is refused under `strict` when the current folder belongs to the
   current seat: `claude-<other>` checks the folder the same way. Start it from that seat's folder or a shared start

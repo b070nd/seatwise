@@ -59,6 +59,7 @@ to its parent.
 | `build` | balanced | acceptEdits | day-to-day coding |
 | `review` | heavy | plan | careful review |
 | `quick` | light | (unchanged) | small fixes |
+| `housekeeping` | light | acceptEdits | chores on this computer; other shell commands still ask |
 
 Each group chooses how its preset arrives (`apply`, default `preset_apply`):
 - `session`: passed as `--settings` when seatwise starts the session. Nothing on disk changes, and `--settings` outranks
@@ -112,6 +113,10 @@ The built-in `experimental` profile turns on Claude Code's newest experimental f
 `seat run <seat> --with experimental`, or `seat hybrid --with experimental` next to the desktop app. Today that's
 Code Mode: Claude writes a short script that batches tool calls, and each call still goes through your permission
 rules and seatwise's hooks.
+
+### Logging what a session does
+
+`housekeeping` and every other preset can come with an operation log. Set `log_operations = true` in the config (or in one `[preset.<name>]`, which wins over the top-level value) and each tool call of a Claude Code session seatwise starts is written to `operations.log` in the data folder: a title, the operation (tool and target) and the commands it ran. `seat log --operations` shows the latest. It is off by default; see [security](security.md#what-it-protects) for what the log can hold.
 
 ### Skill listing budget
 

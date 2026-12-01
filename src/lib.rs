@@ -24,6 +24,7 @@ pub mod link;
 pub mod listing;
 pub mod machine;
 pub mod mcp;
+pub mod oplog;
 pub mod output;
 pub mod paths;
 pub mod plan;

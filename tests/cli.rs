@@ -372,6 +372,55 @@ fn blocks_are_logged_and_failures_name_their_log() {
 }
 
 #[test]
+fn housekeeping_sessions_log_their_operations_when_asked() {
+    let top = "log_operations = true\n[[group]]\nname = \"chores\"\npaths = [\"~/proj-b\"]\npreset = \"housekeeping\"\n";
+    let e = setup_with(top);
+    // The session gets the preset's permission mode and the logging hook, in --settings only.
+    let t = ok(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    assert!(t.contains("acceptEdits") && t.contains("hook log b"), "{t}");
+    // The hook writes title, operation and commands; nothing else changes.
+    let out = e.hook(
+        "log",
+        "b",
+        serde_json::json!({
+            "cwd": p(&e.home.join("proj-b")),
+            "tool_name": "Bash",
+            "tool_input": { "command": "ls ~/Downloads\nmkdir old", "description": "Sort downloads" },
+        }),
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let log = read(&e.home.join("data/logs/operations.log"));
+    assert!(
+        log.contains("seat=b")
+            && log.contains("  title: Sort downloads\n  operation: Bash\n")
+            && log.contains("    - ls ~/Downloads\n    - mkdir old\n"),
+        "{log}"
+    );
+    let shown = ok(&e.seat("", &["log", "--operations"]).output().unwrap());
+    assert!(shown.contains("title: Sort downloads"), "{shown}");
+    // Emails and UUIDs typed into a command are replaced before they reach the log.
+    e.hook(
+        "log",
+        "b",
+        serde_json::json!({
+            "cwd": p(&e.home.join("proj-b")),
+            "tool_name": "Bash",
+            "tool_input": { "command": "mail someone@example.com 123e4567-e89b-12d3-a456-426614174000" },
+        }),
+    );
+    let log = read(&e.home.join("data/logs/operations.log"));
+    assert!(
+        !log.contains("someone@example.com") && !log.contains("123e4567"),
+        "{log}"
+    );
+    assert!(log.contains("<email>") && log.contains("<uuid>"), "{log}");
+    // Off by default: no hook in the session, so nothing to log.
+    let e = setup_with(&top.replace("log_operations = true\n", ""));
+    let t = ok(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    assert!(t.contains("acceptEdits") && !t.contains("hook log"), "{t}");
+}
+
+#[test]
 fn version_and_help_probes_run_in_folders_no_seat_owns() {
     let e = setup();
     let t = text(

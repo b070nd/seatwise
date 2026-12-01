@@ -255,6 +255,9 @@ enum Cmd {
         /// How many of the latest hook events to show
         #[arg(short = 'n', long, default_value_t = 20)]
         lines: usize,
+        /// Show the operation log (what sessions did, with `log_operations` on) instead
+        #[arg(long)]
+        operations: bool,
     },
     /// Install or refresh the guard hooks in each seat's settings.json, or remove them where enforcement is off
     /// (all seats if none are named)
@@ -658,6 +661,8 @@ enum HookCmd {
         #[arg(long)]
         contract: Option<u32>,
     },
+    /// PostToolUse: writes the call to the operation log (only passed to sessions when `log_operations` is on)
+    Log { seat: String },
 }
 
 #[derive(Subcommand)]
@@ -1054,12 +1059,19 @@ fn finish(result: Result<i32>) -> ExitCode {
 /// Exit 2 blocks the prompt / tool call and shows the message; a warning is JSON on stdout.
 /// Fails closed: an unreadable config blocks too (the hook is only installed when enforcement is on).
 fn hook(h: HookCmd) -> ExitCode {
+    let mut raw = String::new();
+    let _ = std::io::stdin().read_to_string(&mut raw);
     let (seat_name, prompt) = match h {
         HookCmd::Prompt { seat, .. } => (seat, true),
         HookCmd::Tool { seat, .. } => (seat, false),
+        HookCmd::Log { seat } => {
+            // Logging never blocks or changes a tool call: an unreadable input is skipped.
+            if let Ok(input) = serde_json::from_str::<serde_json::Value>(&raw) {
+                seatwise::oplog::record(&input, &seat);
+            }
+            return ExitCode::SUCCESS;
+        }
     };
-    let mut raw = String::new();
-    let _ = std::io::stdin().read_to_string(&mut raw);
     let verdict = (|| -> Result<Verdict, String> {
         let cfg = Config::load().map_err(|e| format!("{e:#}"))?;
         let seat = cfg.seat(&seat_name).ok_or_else(|| {
@@ -2132,7 +2144,20 @@ fn run(cmd: Cmd) -> Result<i32> {
                 findings.iter().any(|f| f.level == doctor::Level::Error),
             ))
         }
-        Cmd::Log { lines } => {
+        Cmd::Log {
+            lines,
+            operations: true,
+        } => {
+            let entries = seatwise::runlog::operations_tail(lines);
+            if entries.is_empty() {
+                outln!("no operations recorded yet (turn on `log_operations`)");
+            }
+            for l in entries {
+                outln!("{l}");
+            }
+            Ok(0)
+        }
+        Cmd::Log { lines, .. } => {
             let events = seatwise::runlog::tail(lines);
             if events.is_empty() {
                 outln!("no hook blocks or warnings recorded yet");

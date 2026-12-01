@@ -249,7 +249,7 @@ A seat signed into the wrong org always gets a warning, and under `strict` it is
 | Command | What it does |
 |---|---|
 | `seat install-hooks [seats]...` | Installs or refreshes the guard hooks in each seat's `settings.json`, or removes them where enforcement is off. `seat run` also puts missing hooks back on a guarded seat, and a `strict` seat that can't get them doesn't start |
-| `seat log [-n N]` | What the hooks blocked or warned about lately (20 events by default), and where the run logs are |
+| `seat log [-n N] [--operations]` | What the hooks blocked or warned about lately (20 events by default), and where the run logs are. `--operations` shows the end of the operation log instead (see `log_operations`) |
 | `seat doctor [--fix]` | Everything that weakens isolation or stops a seat from working; `--fix` installs or removes hooks and the shim |
 
 ```console

@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// Built-in presets: (name, what it's for, profiles, extra settings).
-pub const BUILTIN: [(&str, &str); 4] = [
+pub const BUILTIN: [(&str, &str); 5] = [
     (
         "explore",
         "Reading and planning: light profile, plan mode (nothing is edited without asking)",
@@ -28,6 +28,10 @@ pub const BUILTIN: [(&str, &str); 4] = [
     ),
     ("review", "Careful review: heavy profile, plan mode"),
     ("quick", "Small fixes: light profile"),
+    (
+        "housekeeping",
+        "Chores on this computer: light profile, file edits accepted without asking, other commands still ask",
+    ),
 ];
 
 fn builtin(name: &str) -> Option<(Vec<String>, Value)> {
@@ -39,6 +43,10 @@ fn builtin(name: &str) -> Option<(Vec<String>, Value)> {
         ),
         "review" => ("heavy", json!({ "permissions": { "defaultMode": "plan" } })),
         "quick" => ("light", json!({})),
+        "housekeeping" => (
+            "light",
+            json!({ "permissions": { "defaultMode": "acceptEdits" } }),
+        ),
         _ => return None,
     };
     Some((vec![profile.to_string()], extra))
@@ -512,6 +520,37 @@ mod tests {
         let c: Config = toml::from_str(&text).unwrap();
         c.validate().unwrap();
         c
+    }
+
+    #[test]
+    fn housekeeping_is_light_and_accepts_edits_but_not_commands() {
+        let c = cfg("");
+        let p = get(&c, "housekeeping").unwrap();
+        assert!(p.builtin);
+        let s = settings(&c, &p);
+        assert_eq!(s["permissions"]["defaultMode"], "acceptEdits");
+        assert!(
+            s["permissions"].get("allow").is_none(),
+            "no standing command permission"
+        );
+        assert!(all(&c).iter().any(|p| p.name == "housekeeping"));
+    }
+
+    #[test]
+    fn operations_are_logged_only_when_asked_and_a_preset_can_override() {
+        assert!(
+            !cfg("").logs_operations(Some("housekeeping")),
+            "off by default"
+        );
+        let seat = "[[seat]]\nname = \"w\"\nconfig_dir = \"~/.cw\"\n";
+        let on: Config = toml::from_str(&format!("log_operations = true\n{seat}")).unwrap();
+        assert!(on.logs_operations(None));
+        let c: Config = toml::from_str(
+            "log_operations = true\n[[seat]]\nname = \"w\"\nconfig_dir = \"~/.cw\"\n[preset.quiet]\nlog_operations = false\n",
+        )
+        .unwrap();
+        assert!(!c.logs_operations(Some("quiet")));
+        assert!(c.logs_operations(Some("housekeeping")));
     }
 
     #[test]

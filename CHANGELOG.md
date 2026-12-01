@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- A built-in `housekeeping` preset for chores on this computer: light profile, file edits accepted without asking
+  (Claude Code's `acceptEdits` also lets simple filesystem commands such as `mkdir` and `mv` through), other commands
+  still ask.
+- `log_operations` (config, or per `[preset.<name>]`; off by default): sessions seatwise starts write every tool call
+  to `operations.log` as a title, the operation and the commands it ran. `seat log --operations` shows the end of it.
+
 ### Changed
 - Every command that changes the config now brings the seats in line afterwards (sandbox and team wiring), not only the
   ones that did before. If a seat can't be brought in line, the command fails and says the config is written.

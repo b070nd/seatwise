@@ -33,6 +33,9 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   - `SEATWISE_REVEAL=1` only works outside an agent.
 - **Logs.** The run logs and `hooks.log` in the data folder hold folder paths and seat names, redacted like all
   output, and never identifiers, credentials or a session's arguments.
+  - `operations.log` is the exception, and only exists with `log_operations = true` (off by default). It keeps the
+    commands a session ran as written, so it can hold whatever a command held. Known account identifiers, UUIDs and
+    email addresses are replaced; other secrets typed into a command can't be recognized. Keep it private or leave it off.
 - **Tokens.** seatwise never prints, stores or refreshes a login token. `seat usage` sends a seat's token only to
   Anthropic's usage endpoint, the host Claude Code itself sends it to, and refuses any other host.
 

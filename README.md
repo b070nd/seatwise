@@ -56,7 +56,7 @@ seatwise fixes all three. If you only need to switch accounts, a shell alias is 
 - Codex seats too: ChatGPT plan or API key.
 
 **Same folder, same settings**
-- **Presets** per folder: `explore`, `build`, `review`, `quick`, or your own. A preset sets the model, effort,
+- **Presets** per folder: `explore`, `build`, `review`, `quick`, `housekeeping`, or your own. A preset sets the model, effort,
   thinking and permission mode.
 - **Usage profiles** that fit each plan, and **compaction tiers** that decide how much context a session keeps.
 - A **settings catalog** of every Claude Code setting, so presets only take values Claude Code accepts.

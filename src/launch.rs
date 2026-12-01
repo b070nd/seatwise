@@ -192,6 +192,11 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
             &crate::sandbox::claude_settings(cfg, seat, e.level),
         );
     }
+    // Opt-in: every tool call of this session is written to the operation log. Presets never carry hooks, so it's
+    // added here, to this session only.
+    if seat.agent == Agent::Claude && cfg.logs_operations(resolved.preset.as_deref()) {
+        crate::oplog::add_to_session(&mut session, &std::env::current_exe()?, &seat.name);
+    }
     // Variables Claude Code reads only from the launch environment can't travel in `--settings`: export them.
     if let Some(env) = session["env"].as_object() {
         for (k, v) in env {

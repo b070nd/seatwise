@@ -6,6 +6,8 @@
 //!   writes its error; the error output then ends with the log's path.
 //! - `hooks.log`, one file for every hook call: blocks and warnings only (allowing is the normal case and would drown
 //!   the rest), capped at [`HOOKS_LOG_BYTES`] and rotated once to `hooks.log.1`. `seat log` shows its end.
+//! - `operations.log`, only with `log_operations`: one entry per tool call of a session (see [`crate::oplog`]), capped
+//!   and rotated the same way. `seat log --operations` shows its end.
 //!
 //! Lines are passed through the redactor first and hold folder paths and seat names, never identifiers, credentials
 //! or the arguments of a session. Writing is best effort: a log that can't be written never fails a command.
@@ -18,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Run logs kept, counting the one being written.
 pub const MAX_RUN_LOGS: usize = 50;
-/// Size at which `hooks.log` is moved to `hooks.log.1`.
+/// Size at which `hooks.log` and `operations.log` are each moved to `<name>.log.1`.
 pub const HOOKS_LOG_BYTES: u64 = 256 * 1024;
 
 static RUN: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -29,6 +31,10 @@ pub fn dir() -> PathBuf {
 
 fn hooks_file() -> PathBuf {
     dir().join("hooks.log")
+}
+
+fn operations_file() -> PathBuf {
+    dir().join("operations.log")
 }
 
 /// (year, month, day, hour, minute, second) in UTC for seconds since the Unix epoch.
@@ -119,20 +125,38 @@ pub fn path() -> Option<PathBuf> {
 
 /// A block or warning from a hook, appended to `hooks.log`.
 pub fn hook_event(message: &str) {
-    let file = hooks_file();
-    let _ = std::fs::create_dir_all(dir());
-    if std::fs::metadata(&file).is_ok_and(|m| m.len() > HOOKS_LOG_BYTES) {
-        let _ = std::fs::rename(&file, file.with_extension("log.1"));
-    }
-    append(
-        &file,
+    append_capped(
+        &hooks_file(),
         &format!("{} {}\n", stamp(), crate::output::scrub(message)),
     );
 }
 
+/// Append to a log that is moved to `<name>.log.1` once it passes [`HOOKS_LOG_BYTES`].
+fn append_capped(file: &Path, text: &str) {
+    let _ = std::fs::create_dir_all(dir());
+    if std::fs::metadata(file).is_ok_and(|m| m.len() > HOOKS_LOG_BYTES) {
+        let _ = std::fs::rename(file, file.with_extension("log.1"));
+    }
+    append(file, text);
+}
+
+/// An operation log entry (already rendered, with its own time), appended to `operations.log` after redaction.
+pub fn operation(entry: &str) {
+    append_capped(&operations_file(), &crate::output::scrub(entry));
+}
+
+/// The last `n` lines of `operations.log`.
+pub fn operations_tail(n: usize) -> Vec<String> {
+    tail_of(&operations_file(), n)
+}
+
 /// The last `n` lines of `hooks.log`.
 pub fn tail(n: usize) -> Vec<String> {
-    let text = std::fs::read_to_string(hooks_file()).unwrap_or_default();
+    tail_of(&hooks_file(), n)
+}
+
+fn tail_of(file: &Path, n: usize) -> Vec<String> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(n)..]
         .iter()
