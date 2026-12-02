@@ -3,6 +3,7 @@
 use crate::config::{
     Agent, CheckKind, CheckOutput, Config, Enforcement, Owner, Seat, parse_interval,
 };
+use crate::guard::Unassigned;
 use crate::{
     catalog, claude, doctor, errln, guard, launch, machine, paths, preset, runlog, sentinel,
     skills, usage,
@@ -226,17 +227,15 @@ fn folder(c: &Context) -> (Status, String) {
     let here = paths::contract(c.dir);
     let strict = c.cfg.enforcement_of(c.seat) == Enforcement::Strict;
     let wrong = if strict { Status::Fail } else { Status::Warn };
-    match crate::folders::owner_of(c.cfg, c.dir) {
-        Some(Owner::Any) => (Status::Ok, format!("{here} is shared")),
-        Some(Owner::Seat(s)) if s == c.seat.name => (Status::Ok, format!("{here} is its own")),
-        None if c.cfg.enforcement_of(c.seat) == Enforcement::Off => {
-            (Status::Ok, format!("{here} is not assigned to a seat"))
-        }
-        _ => match guard::check_start(c.cfg, c.seat, c.dir) {
-            Ok(()) => (Status::Ok, here),
-            Err(r) => (wrong, r.to_string()),
-        },
+    if let Err(b) = guard::may_work(c.cfg, c.seat, c.dir, Unassigned::ClosedIfEnforced) {
+        return (wrong, b.at_start(c.seat, c.dir).to_string());
     }
+    let whose = match crate::folders::owner_of(c.cfg, c.dir) {
+        Some(Owner::Any) => "is shared",
+        Some(_) => "is its own",
+        None => "is not assigned to a seat",
+    };
+    (Status::Ok, format!("{here} {whose}"))
 }
 
 fn identity(c: &Context) -> (Status, String) {
@@ -337,13 +336,11 @@ fn numbers(version: &str) -> Vec<u32> {
 
 /// The session's settings that came in with a Claude Code newer than `have`.
 fn too_new(c: &Context, have: &str) -> Vec<String> {
-    let doc = preset::explain_doc(c.cfg, c.seat, c.dir, c.with);
-    doc["effective"]
-        .as_array()
+    preset::explained(c.cfg, c.seat, c.dir, c.with)
+        .claude
         .into_iter()
-        .flatten()
-        .filter_map(|e| e["key"].as_str())
-        .filter_map(|key| catalog::lookup(key.strip_prefix("env.").unwrap_or(key)))
+        .flat_map(|d| d.effective)
+        .filter_map(|e| catalog::lookup(e.key.strip_prefix("env.").unwrap_or(&e.key)))
         .filter_map(|e| {
             let since = e.since.as_deref()?;
             (numbers(since) > numbers(have)).then(|| format!("{} needs {since}", e.name))
@@ -413,9 +410,12 @@ fn settings(c: &Context) -> (Status, String) {
             format!("{} is not valid JSON", paths::contract(&file)),
         );
     }
-    let doc = preset::explain_doc(c.cfg, c.seat, c.dir, c.with);
-    let name = doc["preset"].as_str().unwrap_or("none");
-    let print = doc["fingerprint"].as_str().unwrap_or("-");
+    let doc = preset::explained(c.cfg, c.seat, c.dir, c.with).claude;
+    let name = doc
+        .as_ref()
+        .and_then(|d| d.preset.as_deref())
+        .unwrap_or("none");
+    let print = doc.as_ref().map_or("-", |d| d.fingerprint.as_str());
     (Status::Ok, format!("preset {name}, fingerprint {print}"))
 }
 

@@ -831,7 +831,7 @@ enum HandoffCmd {
         brief_file: Option<PathBuf>,
         /// Work in a git worktree of its own (default: handoff.worktree in the config, "always")
         #[arg(long)]
-        worktree: Option<WorktreeArg>,
+        worktree: Option<seatwise::config::Worktree>,
         /// The seat (default: the seat of the session this runs in, else the folder's owner)
         #[arg(long)]
         seat: Option<String>,
@@ -886,13 +886,6 @@ enum HandoffCmd {
         #[arg(long)]
         remove_worktree: bool,
     },
-}
-
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum WorktreeArg {
-    Auto,
-    Always,
-    Never,
 }
 
 #[derive(Subcommand)]
@@ -1102,7 +1095,7 @@ fn sandbox_cmd(seat: Option<String>, level: Option<String>) -> Result<i32> {
         outln!("levels   {}, or off", levels.join(", "));
         return Ok(0);
     };
-    if seatwise::privacy::agent() || std::env::var_os("SEATWISE_SEAT").is_some() {
+    if seatwise::privacy::agent() {
         bail!(
             seatwise::error::UserError::new(
                 "a seat's sandbox is set by a person, not from a session"
@@ -1527,11 +1520,7 @@ fn run_handoff(cmd: HandoffCmd, exe: &std::path::Path) -> Result<()> {
                     seat: seat.as_deref(),
                     goal: &goal,
                     brief: brief.as_deref(),
-                    worktree: worktree.map(|w| match w {
-                        WorktreeArg::Auto => seatwise::config::Worktree::Auto,
-                        WorktreeArg::Always => seatwise::config::Worktree::Always,
-                        WorktreeArg::Never => seatwise::config::Worktree::Never,
-                    }),
+                    worktree,
                     dir: &dir,
                 },
             )?;
@@ -1981,16 +1970,11 @@ fn offer_profile(cfg: &Config, seat: &Seat) -> Result<()> {
         );
         return Ok(());
     }
-    out!(
-        "Apply the '{}' usage profile to seat '{}' ({})? [y/N] ",
-        s.profile,
-        seat.name,
-        s.why
+    let question = format!(
+        "Apply the '{}' usage profile to seat '{}' ({})?",
+        s.profile, seat.name, s.why
     );
-    std::io::Write::flush(&mut std::io::stdout())?;
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer)?;
-    if answer.trim().eq_ignore_ascii_case("y") {
+    if confirmed(&question, "Run `seat profile` to apply one")? {
         plan::apply(cfg, seat, &s.profile)?;
         write_config(|file| file.set_seat(&seat.name, "profile", &s.profile))?;
         outln!("profile '{}' applied", s.profile);
@@ -3514,7 +3498,7 @@ fn run(cmd: Cmd) -> Result<i32> {
 
 /// Refuse what only a person may do from inside an agent session.
 fn by_a_person(what: &str) -> Result<()> {
-    if seatwise::privacy::agent() || std::env::var_os("SEATWISE_SEAT").is_some() {
+    if seatwise::privacy::agent() {
         bail!(
             seatwise::error::UserError::new(format!(
                 "{what} is done by a person, not from a session"
@@ -3616,11 +3600,7 @@ fn team_init(
                 seatwise::error::UserError::new("not written").resolution("Pass --yes to write it")
             );
         }
-        print!("\nWrite it to the config? [y/N] ");
-        std::io::Write::flush(&mut std::io::stdout())?;
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
-        if !matches!(line.trim(), "y" | "Y" | "yes") {
+        if !confirmed("Write it to the config?", "Pass --yes to write it")? {
             outln!("not written");
             return Ok(0);
         }
@@ -3657,7 +3637,7 @@ fn confirmed(question: &str, otherwise: &str) -> Result<bool> {
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         bail!(seatwise::error::UserError::new("nothing done").resolution(otherwise));
     }
-    print!("\n{question} [y/N] ");
+    out!("\n{question} [y/N] ");
     std::io::Write::flush(&mut std::io::stdout())?;
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
@@ -4147,7 +4127,7 @@ fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
             ))
         })
     };
-    let from_session = seatwise::privacy::agent() || std::env::var_os("SEATWISE_SEAT").is_some();
+    let from_session = seatwise::privacy::agent();
     let owner_only = || -> Result<()> {
         if from_session {
             bail!(

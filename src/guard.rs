@@ -80,43 +80,100 @@ impl From<Refusal> for crate::error::UserError {
 
 /// Starting (or prompting) in `dir` as `seat`: the folder must belong to the seat or be shared (`any`).
 pub fn check_start(cfg: &Config, seat: &Seat, dir: &Path) -> Result<(), Refusal> {
+    may_work(cfg, seat, dir, Unassigned::Closed).map_err(|b| b.at_start(seat, dir))
+}
+
+/// Which seats a folder assigned to nobody keeps out. It differs by who asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unassigned {
+    /// Nobody: a handoff, and anything that only touches the folder.
+    Open,
+    /// Strict seats: moving a session.
+    ClosedIfStrict,
+    /// Seats with enforcement on: the headroom hint and `seat check`.
+    ClosedIfEnforced,
+    /// Every seat: where a guarded session starts.
+    Closed,
+}
+
+/// Why a seat may not work in a folder.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Barred<'a> {
+    Owned(&'a str),
+    Nobody,
+    Unassigned,
+}
+
+/// Whether `seat` may work in `dir`: never in another seat's folder or one closed to every seat.
+pub fn may_work<'a>(
+    cfg: &'a Config,
+    seat: &Seat,
+    dir: &Path,
+    unassigned: Unassigned,
+) -> Result<(), Barred<'a>> {
     match owner_of(cfg, dir) {
         Some(Owner::Any) => Ok(()),
         Some(Owner::Seat(s)) if s == seat.name => Ok(()),
-        Some(Owner::Seat(s)) => Err(Refusal::new(format!(
-            "{} belongs to seat '{s}', not '{}'.",
-            dir.display(),
-            seat.name
-        ))
-        .resolve(format!("Use: seat run {s}"))),
-        Some(Owner::Nobody) => Err(Refusal::new(format!(
-            "{} is closed to every seat (owner = \"none\")",
-            dir.display()
-        ))),
-        None => Err(
-            Refusal::new(format!("{} is not assigned to a seat.", dir.display())).resolve(format!(
-                "Add a [[folder]] entry to {} (seat link <seat> <folder>)",
-                paths::config_file().display()
+        Some(Owner::Seat(s)) => Err(Barred::Owned(s)),
+        Some(Owner::Nobody) => Err(Barred::Nobody),
+        None => {
+            let closed = match unassigned {
+                Unassigned::Open => false,
+                Unassigned::ClosedIfStrict => cfg.enforcement_of(seat) == Enforcement::Strict,
+                Unassigned::ClosedIfEnforced => cfg.enforcement_of(seat) != Enforcement::Off,
+                Unassigned::Closed => true,
+            };
+            if closed {
+                Err(Barred::Unassigned)
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Barred<'_> {
+    /// Said when `seat` would start work in `dir`.
+    pub fn at_start(&self, seat: &Seat, dir: &Path) -> Refusal {
+        match self {
+            Barred::Owned(s) => Refusal::new(format!(
+                "{} belongs to seat '{s}', not '{}'.",
+                dir.display(),
+                seat.name
+            ))
+            .resolve(format!("Use: seat run {s}")),
+            Barred::Nobody => Refusal::new(format!(
+                "{} is closed to every seat (owner = \"none\")",
+                dir.display()
             )),
-        ),
+            Barred::Unassigned => {
+                Refusal::new(format!("{} is not assigned to a seat.", dir.display())).resolve(
+                    format!(
+                        "Add a [[folder]] entry to {} (seat link <seat> <folder>)",
+                        paths::config_file().display()
+                    ),
+                )
+            }
+        }
+    }
+
+    /// Said when a session of `seat` would reach into `path`.
+    pub fn on_access(&self, seat: &Seat, path: &Path) -> Refusal {
+        match self {
+            Barred::Owned(s) => Refusal::new(format!(
+                "{} belongs to seat '{s}'; the '{}' seat can't access it.",
+                path.display(),
+                seat.name
+            )),
+            Barred::Nobody => Refusal::new(format!("{} is closed to every seat.", path.display())),
+            Barred::Unassigned => self.at_start(seat, path),
+        }
     }
 }
 
 /// Touching `path` from a `seat` session: blocked only when another seat (or `none`) owns it.
 pub fn check_access(cfg: &Config, seat: &Seat, path: &Path) -> Result<(), Refusal> {
-    match owner_of(cfg, path) {
-        None | Some(Owner::Any) => Ok(()),
-        Some(Owner::Seat(s)) if s == seat.name => Ok(()),
-        Some(Owner::Seat(s)) => Err(Refusal::new(format!(
-            "{} belongs to seat '{s}'; the '{}' seat can't access it.",
-            path.display(),
-            seat.name
-        ))),
-        Some(Owner::Nobody) => Err(Refusal::new(format!(
-            "{} is closed to every seat.",
-            path.display()
-        ))),
-    }
+    may_work(cfg, seat, path, Unassigned::Open).map_err(|b| b.on_access(seat, path))
 }
 
 /// The seat must be signed into its pinned org and as its pinned email. Signed out (or unpinned) passes:

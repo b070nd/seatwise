@@ -416,13 +416,14 @@ fn is_default_headroom(o: &HeadroomOptions) -> bool {
 }
 
 /// When the terminal side of a handoff works in a git worktree of its own.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+// Also `--worktree`: the variants stay in the order the help lists them, and a doc comment on one would show there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Worktree {
+    // Only when the project has uncommitted changes.
+    Auto,
     #[default]
     Always,
-    /// Only when the project has uncommitted changes.
-    Auto,
     Never,
 }
 

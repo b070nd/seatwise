@@ -10,6 +10,7 @@
 
 use crate::config::{Agent, Config, Owner, Seat, Worktree};
 use crate::error::{Code, UserError, refused};
+use crate::guard::{self, Barred, Unassigned};
 use crate::{folders, git, link, paths, runlog};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -242,17 +243,17 @@ fn pick_seat<'a>(cfg: &'a Config, wanted: Option<&str>, dir: &Path) -> Result<&'
 }
 
 fn check_folder(cfg: &Config, seat: &Seat, dir: &Path) -> Result<()> {
-    match folders::owner_of(cfg, dir) {
-        Some(Owner::Seat(other)) if other != seat.name => Err(refused(format!(
+    match guard::may_work(cfg, seat, dir, Unassigned::Open) {
+        Err(Barred::Owned(other)) => Err(refused(format!(
             "{} belongs to seat '{other}', not '{}'",
             paths::contract(dir),
             seat.name
         ))),
-        Some(Owner::Nobody) => Err(refused(format!(
+        Err(Barred::Nobody) => Err(refused(format!(
             "{} is closed to every seat (owner \"none\")",
             paths::contract(dir)
         ))),
-        _ => Ok(()),
+        Ok(()) | Err(Barred::Unassigned) => Ok(()),
     }
 }
 

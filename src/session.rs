@@ -6,6 +6,7 @@
 
 use crate::config::{Agent, Config, Enforcement, Seat};
 use crate::error::{Code, UserError, refused};
+use crate::guard::Unassigned;
 use crate::{claude, folders, guard, paths};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
@@ -330,11 +331,11 @@ fn objections(cfg: &Config, from: &Seat, to: &Seat, worked: &Worked) -> Vec<Stri
         }
         let dir = folders::normalize(dir, &paths::home());
         // The same line `seat run` and the guard draw: a strict seat works only where it is assigned.
-        let check = match strict {
-            true => guard::check_start(cfg, to, &dir),
-            false => guard::check_access(cfg, to, &dir),
-        };
-        if let Err(r) = check {
+        if let Err(b) = guard::may_work(cfg, to, &dir, Unassigned::ClosedIfStrict) {
+            let r = match strict {
+                true => b.at_start(to, &dir),
+                false => b.on_access(to, &dir),
+            };
             found.push(r.message);
         }
     }

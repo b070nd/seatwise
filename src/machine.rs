@@ -107,7 +107,7 @@ pub fn sessions(cfg: &Config) -> anyhow::Result<Value> {
 
 /// `seat explain --json`: what a session in a folder would run with.
 pub fn explain(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Value {
-    let mut doc = preset::explain_doc(cfg, seat, dir, with);
+    let mut doc = json!(preset::explained(cfg, seat, dir, with));
     doc["schema"] = json!(SCHEMA);
     doc
 }

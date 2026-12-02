@@ -1,7 +1,8 @@
 //! The "next seat with headroom" hint: when a seat is near its 5-hour or weekly limit, which other seats may do the
 //! same work and still have room. Advice only: seatwise never switches seats.
 
-use crate::config::{Agent, Config, Enforcement, Seat};
+use crate::config::{Agent, Config, Seat};
+use crate::guard::Unassigned;
 use crate::usage::{self, Usage};
 use crate::{board, claude, folders, guard, paths};
 use serde::{Deserialize, Serialize};
@@ -75,8 +76,7 @@ fn fullest(usage: &Usage, now: i64) -> Option<&usage::Window> {
 /// Whether `seat` may work in `dir`: the folder is its own or shared, or nobody's and the seat isn't held to folders.
 fn may_work(cfg: &Config, seat: &Seat, dir: &Path) -> bool {
     let dir = folders::normalize(dir, &paths::home());
-    guard::check_start(cfg, seat, &dir).is_ok()
-        || (folders::owner_of(cfg, &dir).is_none() && cfg.enforcement_of(seat) == Enforcement::Off)
+    guard::may_work(cfg, seat, &dir, Unassigned::ClosedIfEnforced).is_ok()
 }
 
 fn signed_in_as_pinned(seat: &Seat) -> bool {

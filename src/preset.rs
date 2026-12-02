@@ -12,6 +12,7 @@ use crate::config::{Agent, Apply, Config, Group, NONE, Seat};
 use crate::folders::{key, normalize};
 use crate::paths;
 use anyhow::{Context, Result};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -386,45 +387,92 @@ pub fn effective(layers: &[Layer]) -> Vec<(String, Value, String)> {
     out.into_iter().map(|(k, (v, l))| (k, v, l)).collect()
 }
 
-/// `seat explain`: what a session in `dir` would run with, and why.
-/// [`explain`] as data: the same facts, for `seat explain --json`.
-pub fn explain_doc(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Value {
-    let (r, layers) = layers(cfg, seat, dir, with);
-    let mut doc = json!({
-        "seat": seat.name,
-        "agent": seat.agent.as_str(),
-        "project": project_root(dir).display().to_string(),
+/// What [`explain`] says, as data: `seat explain --json` and what asks about one part of it.
+#[derive(Serialize)]
+pub struct Explained {
+    pub seat: String,
+    pub agent: &'static str,
+    pub project: String,
+    /// Only Claude Code seats have presets.
+    #[serde(flatten)]
+    pub claude: Option<ExplainedClaude>,
+}
+
+#[derive(Serialize)]
+pub struct ExplainedClaude {
+    pub group: Option<String>,
+    pub preset: Option<String>,
+    pub preset_note: Option<String>,
+    pub apply: &'static str,
+    pub sources: Option<Vec<String>>,
+    pub fingerprint: String,
+    pub layers: Vec<ExplainedLayer>,
+    pub effective: Vec<Effective>,
+    pub defaults: Vec<Unset>,
+}
+
+#[derive(Serialize)]
+pub struct ExplainedLayer {
+    pub name: String,
+    pub path: Option<String>,
+    pub exists: bool,
+}
+
+/// A setting and the layer that set it.
+#[derive(Serialize)]
+pub struct Effective {
+    pub key: String,
+    pub value: Value,
+    pub layer: String,
+}
+
+/// A setting nobody set that Claude Code has a default for.
+#[derive(Serialize)]
+pub struct Unset {
+    pub key: &'static str,
+    pub value: Option<&'static str>,
+}
+
+/// What a session of `seat` in `dir` would run with.
+pub fn explained(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Explained {
+    let claude = (seat.agent == Agent::Claude).then(|| {
+        let (r, layers) = layers(cfg, seat, dir, with);
+        let session = session_settings(cfg, &r, with);
+        let eff = effective(&layers);
+        ExplainedClaude {
+            fingerprint: fingerprint(&session, r.sources.as_deref()),
+            defaults: crate::catalog::with_defaults()
+                .filter(|e| !eff.iter().any(|(k, _, _)| *k == e.name))
+                .map(|e| Unset {
+                    key: &e.name,
+                    value: e.default.as_deref(),
+                })
+                .collect(),
+            effective: eff
+                .into_iter()
+                .map(|(key, value, layer)| Effective { key, value, layer })
+                .collect(),
+            layers: layers
+                .iter()
+                .map(|l| ExplainedLayer {
+                    name: l.name.clone(),
+                    path: l.path.as_ref().map(|p| p.display().to_string()),
+                    exists: l.path.as_ref().is_some_and(|p| p.exists()),
+                })
+                .collect(),
+            group: r.group,
+            preset: r.preset,
+            preset_note: r.note,
+            apply: r.apply.as_str(),
+            sources: r.sources,
+        }
     });
-    if seat.agent != Agent::Claude {
-        return doc;
+    Explained {
+        seat: seat.name.clone(),
+        agent: seat.agent.as_str(),
+        project: project_root(dir).display().to_string(),
+        claude,
     }
-    let session = session_settings(cfg, &r, with);
-    doc["group"] = json!(r.group);
-    doc["preset"] = json!(r.preset);
-    doc["preset_note"] = json!(r.note);
-    doc["apply"] = json!(r.apply.as_str());
-    doc["sources"] = json!(r.sources);
-    doc["fingerprint"] = json!(fingerprint(&session, r.sources.as_deref()));
-    doc["layers"] = layers
-        .iter()
-        .map(|l| {
-            json!({
-                "name": l.name,
-                "path": l.path.as_ref().map(|p| p.display().to_string()),
-                "exists": l.path.as_ref().is_some_and(|p| p.exists()),
-            })
-        })
-        .collect();
-    let eff = effective(&layers);
-    doc["defaults"] = crate::catalog::with_defaults()
-        .filter(|e| !eff.iter().any(|(k, _, _)| *k == e.name))
-        .map(|e| json!({ "key": e.name, "value": e.default }))
-        .collect();
-    doc["effective"] = eff
-        .into_iter()
-        .map(|(k, v, l)| json!({ "key": k, "value": v, "layer": l }))
-        .collect();
-    doc
 }
 
 /// The settings a session gets at start (`--settings`): the preset when it applies per session, then `--with`.
@@ -442,6 +490,7 @@ fn session_settings(cfg: &Config, r: &Resolved, with: &[String]) -> Value {
     session
 }
 
+/// `seat explain`: what a session in `dir` would run with, and why.
 pub fn explain(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> String {
     let (r, layers) = layers(cfg, seat, dir, with);
     let mut s = format!("seat     {}\n", seat.name);

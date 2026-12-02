@@ -1068,7 +1068,7 @@ pub fn decide(
     exe: &std::path::Path,
     config: &std::path::Path,
 ) -> Result<String> {
-    if crate::privacy::agent() || std::env::var_os("SEATWISE_SEAT").is_some() {
+    if crate::privacy::agent() {
         bail!(
             UserError::new("requests are approved or denied by a person, not from a session")
                 .resolution("Run it in your own terminal, or press a/d in seat tui")
@@ -1185,13 +1185,12 @@ pub fn unattended_warning(
                 })
                 .or_else(|| opts.permission_mode.clone());
             let mode = asked.clone().or_else(|| {
-                let doc = crate::preset::explain_doc(cfg, seat, dir, &[]);
-                doc["effective"]
-                    .as_array()
+                crate::preset::explained(cfg, seat, dir, &[])
+                    .claude?
+                    .effective
                     .into_iter()
-                    .flatten()
-                    .find(|e| e["key"] == "permissions.defaultMode")
-                    .and_then(|e| e["value"].as_str().map(String::from))
+                    .find(|e| e.key == "permissions.defaultMode")
+                    .and_then(|e| e.value.as_str().map(String::from))
             });
             if matches!(
                 mode.as_deref(),
