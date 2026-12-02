@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
 
 ### Added
+- A hint when a seat is at 90% or more of its 5-hour or weekly limit, naming other seats that may work in the folder
+  (or that a team task is addressed to) and have room. `seat usage` shows it; `[headroom] hint = true` (off by
+  default) adds it to `seat run`, `seat team work` and the team tools' `task next`. It never switches seats.
 - `seat usage` and the TUI show each window's pace: where it ends up at the reset at the rate used so far.
 - `seat usage --history [seat]`: tokens and cost per seat, read from the seat's logs by ccusage if you have it.
 - `seat team quickstart <lead> <team>`: a first two-seat team in a shared folder with one task run through it, shown

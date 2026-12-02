@@ -391,6 +391,29 @@ pub struct SeatCheck {
     pub output: Option<CheckOutput>,
 }
 
+/// The "next seat with headroom" hint: advice when a seat is near its limits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HeadroomOptions {
+    /// Ask about usage when seatwise starts a session or a team worker claims a task. `seat usage` hints either way.
+    pub hint: bool,
+    /// Percent of the 5-hour or weekly limit from which a seat counts as near it.
+    pub near: u8,
+}
+
+impl Default for HeadroomOptions {
+    fn default() -> Self {
+        Self {
+            hint: false,
+            near: 90,
+        }
+    }
+}
+
+fn is_default_headroom(o: &HeadroomOptions) -> bool {
+    *o == HeadroomOptions::default()
+}
+
 /// The sentinel: deterministic checks for settings that cost more than they should.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -514,6 +537,8 @@ pub struct Config {
     pub sentinel: SentinelOptions,
     #[serde(default, skip_serializing_if = "is_default_check")]
     pub check: CheckOptions,
+    #[serde(default, skip_serializing_if = "is_default_headroom")]
+    pub headroom: HeadroomOptions,
     /// When Claude Code compacts the conversation, enforced on every Claude seat: a tier (`sharp`, `standard`,
     /// `lazy`) or a token count. A seat can override it. Unset: Claude Code's own setting stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -919,6 +944,12 @@ impl Config {
             {
                 bail!("seat '{}': unknown profile '{p}'", seat.name);
             }
+        }
+        if !(1..=100).contains(&self.headroom.near) {
+            bail!(
+                "headroom.near {} must be a percentage from 1 to 100",
+                self.headroom.near
+            );
         }
         if parse_interval(&self.check.interval).is_none() {
             bail!(

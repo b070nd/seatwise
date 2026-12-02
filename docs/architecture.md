@@ -48,6 +48,7 @@ One module per concern, in `src/`:
 | `share`, `sync` | Copying setup between seats, and settings snapshots |
 | `team`, `board` | Teams: roles, rules, addresses and the operations on them; the board (mail, tasks, heartbeats, pauses, requests) as one file per item in the data folder |
 | `blueprint` | Setting up a team in one go: templates (org chart, cross-functional, chain), the wizard, and a draft an agent writes from a description, parsed strictly and checked before it is staged as one intent |
+| `headroom` | For a seat near its limit, which other seats may do the same work and have room. Advice only; keeps readings briefly in the data folder |
 | `history` | `seat usage --history`: runs ccusage once per seat on that seat's logs and prints its numbers |
 | `quickstart` | `seat team quickstart`: a first two-seat team and one task through it, a record of what was added, teardown, and a demo on a temporary config |
 | `flow` | How work moves through the team, as a Markov chain learned from the board: handoff odds, the fundamental matrix (visits, steps, the chance of ending done or failed), and suggestions. Reads only |

@@ -164,7 +164,8 @@ What this gives you:
   it, so whoever handed it over hears back. Nobody is there to approve anything, so say what the sessions may do:
   `--permission-mode acceptEdits` for Claude Code, or `permissions.defaultMode` in the seat's preset; for Codex,
   `-- --sandbox workspace-write`. Without one, `work` warns that edits will be refused. seatwise adds no permission on
-  its own. Other agent flags go after `--`.
+  its own. Other agent flags go after `--`. With [`[headroom] hint = true`](presets.md#a-seat-with-headroom), a seat
+  near its limit that claims a task is told who else it is addressed to and has room. The claim stands.
 - **Early warning about folders.** `seat team assign` with `--project` warns when a seat that would get the task (or a
   later step) has strict enforcement and may not start in that folder. The task is still put on the board.
 

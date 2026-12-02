@@ -28,6 +28,31 @@ has passed.
 The costs are ccusage's estimates at API prices, not what a subscription charges. seatwise doesn't install it, count
 tokens or keep any history of its own.
 
+### A seat with headroom
+
+When a seat is at 90% or more of its 5-hour or weekly limit, `seat usage` also names the other seats that could do
+the same work here and still have room:
+
+```text
+work is at 93% of its 5h limit (resets 2026-12-02 14:10 UTC); with room and allowed here: personal (80% left). To use one: seat run personal
+```
+
+A seat is named only when it may work in the current folder (its own, a shared one, or one nobody owns if that seat's
+enforcement is off) and isn't signed into another account than its pinned one. It is advice: seatwise never switches
+seats. To get it elsewhere too, opt in:
+
+```toml
+[headroom]
+hint = true      # default false: also on seat run and for team work
+near = 90        # percent from which a seat counts as near its limit
+```
+
+With `hint = true`, `seat run` prints it before the session starts, and `seat team work` after claiming a task names
+the other seats the task is addressed to. That asks about usage with each seat's own login, only when the seat at hand
+is near, for the others. Readings (percentages and reset times, nothing else) are reused for 10 minutes from
+`<data dir>/usage/`. A task claimed by an agent through the team tools only ever uses those remembered readings, so
+an agent's call never makes seatwise read another seat's login.
+
 ### Compaction tiers
 
 How much context a session carries before Claude Code compacts it is its `autoCompactWindow` setting. Less old

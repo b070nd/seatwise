@@ -464,7 +464,21 @@ fn task_call(cfg: &Config, seat: &str, me: &Caller, args: &Value) -> Result<Stri
             Ok(format!("Task {} is on the board for {}.", t.id, t.to))
         }
         "next" => match team::claim_next(cfg, seat)? {
-            Some(t) => Ok(format!("Claimed:\n{}", task_full(&t))),
+            Some(t) => {
+                let hint = crate::headroom::for_task(
+                    cfg,
+                    seat,
+                    &t,
+                    crate::headroom::Source::Remembered,
+                )
+                .map(|h| {
+                    format!(
+                        "\n\n{h}. This one is yours now; tell your lead if you can't finish it."
+                    )
+                })
+                .unwrap_or_default();
+                Ok(format!("Claimed:\n{}{hint}", task_full(&t)))
+            }
             None => Ok("No task waits for you.".into()),
         },
         "claim" => {

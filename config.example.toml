@@ -97,6 +97,12 @@ preset_apply = "session"
 # checks = ["seat", "folder", "identity", "login", "skills", "version", "hooks", "settings", "doctor", "sentinel"]
 # A seat can override it in its [[seat]]: check = { enabled = false }
 
+# When a seat is near its 5-hour or weekly limit, name other seats that may do the same work and have room
+# (`seat usage` always does). Advice only: seatwise never switches seats.
+# [headroom]
+# hint = true                        # default false: also on `seat run` and for team work
+# near = 90                          # percent
+
 # The sentinel looks for settings that cost more than they need to (`seat sentinel rules`). It only reports.
 [sentinel]
 enabled = false                      # check when a seat starts, at most once per interval

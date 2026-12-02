@@ -2031,6 +2031,7 @@ fn run(cmd: Cmd) -> Result<i32> {
                 return seatwise::history::show(&pick_seats(&cfg, &seats)?);
             }
             let mut failed = false;
+            let mut read = std::collections::BTreeMap::new();
             for seat in pick_seats(&cfg, &seats)? {
                 match usage::fetch(seat) {
                     Ok(u) if u.windows.is_empty() => outln!("{}: no limits reported", seat.name),
@@ -2039,11 +2040,33 @@ fn run(cmd: Cmd) -> Result<i32> {
                         for line in usage::render(&u, usage::now()) {
                             outln!("  {line}");
                         }
+                        if cfg.headroom.hint {
+                            seatwise::headroom::remember(seat, &u);
+                        }
+                        read.insert(seat.name.clone(), u);
                     }
                     Err(e) => {
                         failed = true;
                         outln!("{}: {e:#}", seat.name);
                     }
+                }
+            }
+            // Who else could do work in this folder, for each seat near its limit.
+            let cwd = std::env::current_dir()?;
+            let near: Vec<_> = pick_seats(&cfg, &seats)?
+                .into_iter()
+                .filter(|s| read.contains_key(&s.name))
+                .collect();
+            for seat in near {
+                let hint = seatwise::headroom::for_folder(&cfg, seat, &cwd, &mut |s| {
+                    if !read.contains_key(&s.name) {
+                        let u = usage::fetch(s).ok()?;
+                        read.insert(s.name.clone(), u);
+                    }
+                    read.get(&s.name).cloned()
+                });
+                if let Some(hint) = hint {
+                    outln!("{hint}");
                 }
             }
             Ok(i32::from(failed))

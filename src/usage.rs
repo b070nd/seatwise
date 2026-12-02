@@ -7,13 +7,14 @@
 
 use crate::config::Seat;
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 const ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Window {
     /// As the endpoint names it, e.g. `five_hour`, `seven_day`, `seven_day_opus`.
     pub name: String,
@@ -22,7 +23,17 @@ pub struct Window {
     pub resets_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+impl Window {
+    /// Its reset is past, so the percentage belongs to a window that has ended.
+    pub fn is_over(&self, now: i64) -> bool {
+        self.resets_at
+            .as_deref()
+            .and_then(epoch)
+            .is_some_and(|at| at <= now)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub windows: Vec<Window>,
 }

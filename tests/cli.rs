@@ -1748,6 +1748,176 @@ fn usage_history_without_ccusage_says_how_to_get_it() {
     );
 }
 
+/// A usage endpoint on this computer that answers each login (`tok-<seat>`) with that seat's 5-hour use, and notes who
+/// asked.
+fn serve_usage(
+    used: &'static [(&'static str, u32)],
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/oauth/usage", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                request += &line.to_ascii_lowercase();
+            }
+            let (seat, percent) = used
+                .iter()
+                .find(|(s, _)| request.contains(&format!("bearer tok-{s}\r")))
+                .copied()
+                .unwrap();
+            seen.lock().unwrap().push(seat.to_string());
+            let body = format!(
+                r#"{{"five_hour":{{"utilization":{percent},"resets_at":"2099-01-01T00:00:00Z"}}}}"#
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    (url, asked)
+}
+
+/// Seats `a` and `b` signed into their pinned orgs, with logins the fake usage endpoint tells apart.
+fn usage_logins(e: &Env) {
+    fs::write(
+        e.home.join(".seat-b/.claude.json"),
+        r#"{"oauthAccount":{"organizationUuid":"org-b"}}"#,
+    )
+    .unwrap();
+    for seat in ["a", "b"] {
+        fs::write(
+            e.home.join(format!(".seat-{seat}/.credentials.json")),
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"tok-{seat}","expiresAt":99999999999999}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn usage_near_the_limit_names_other_seats_that_may_work_here() {
+    let e = setup();
+    usage_logins(&e);
+    let (url, _) = serve_usage(&[("a", 93), ("b", 20)]);
+    let run = |dir: &str| {
+        let out = e
+            .seat(dir, &["usage", "a"])
+            .env("SEATWISE_USAGE_URL", &url)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let t = run("start");
+    assert!(t.contains("a is at 93% of its 5h limit"), "{t}");
+    assert!(
+        t.contains("b (80% left)") && t.contains("seat run b"),
+        "{t}"
+    );
+    // a's own folder: no other seat may work there, so there is nobody to name.
+    let t = run("proj-a");
+    assert!(!t.contains("seat run") && !t.contains("left)"), "{t}");
+    // A seat signed into another org than its pinned one is not suggested.
+    fs::write(
+        e.home.join(".seat-b/.claude.json"),
+        r#"{"oauthAccount":{"organizationUuid":"org-x"}}"#,
+    )
+    .unwrap();
+    let t = run("start");
+    assert!(!t.contains("seat run"), "{t}");
+}
+
+#[test]
+fn a_start_asks_about_usage_only_when_turned_on() {
+    let off = setup();
+    usage_logins(&off);
+    let (url, asked) = serve_usage(&[("a", 95), ("b", 20)]);
+    let start = |e: &Env| {
+        let out = e
+            .seat("start", &["run", "a"])
+            .env("SEATWISE_USAGE_URL", &url)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let t = start(&off);
+    assert!(!t.contains("left)"), "{t}");
+    assert!(asked.lock().unwrap().is_empty());
+
+    let on = setup_with("enforcement = \"strict\"\n[headroom]\nhint = true");
+    usage_logins(&on);
+    let t = start(&on);
+    assert!(
+        t.contains("a is at 95%") && t.contains("b (80% left)"),
+        "{t}"
+    );
+    // Advice only: seat a is what started.
+    assert!(t.contains(".seat-a"), "{t}");
+    // A second start soon after reuses the readings.
+    let t = start(&on);
+    assert!(t.contains("b (80% left)"), "{t}");
+    assert_eq!(*asked.lock().unwrap(), ["a", "b"]);
+}
+
+#[test]
+fn team_work_near_the_limit_names_who_else_could_take_the_task() {
+    let e = setup_with("[headroom]\nhint = true");
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    fs::write(
+        &e.config,
+        format!("{cfg}\n{TEAM}\n[role.pair]\nseats = [\"a\", \"b\"]\n"),
+    )
+    .unwrap();
+    usage_logins(&e);
+    let (url, asked) = serve_usage(&[("a", 20), ("b", 91)]);
+    let assign = || {
+        let o = e
+            .seat("", &["team", "assign", "pair", "write it"])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+    };
+
+    // An agent's own claim never makes seatwise read another seat's login: with nothing remembered, no hint.
+    assign();
+    let (t, err) = e.tool("b", "task", serde_json::json!({"action": "next"}));
+    assert!(!err && !t.contains("left)"), "{t}");
+    assert!(asked.lock().unwrap().is_empty());
+
+    assign();
+    let o = e
+        .seat("", &["team", "work", "b", "--once"])
+        .env("SEATWISE_USAGE_URL", &url)
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(
+        t.contains("b is at 91%") && t.contains("a (80% left) can also take this task"),
+        "{t}"
+    );
+
+    // The readings that run just made are what an agent's claim is told from.
+    assign();
+    let (t, err) = e.tool("b", "task", serde_json::json!({"action": "next"}));
+    assert!(!err && t.contains("a (80% left)"), "{t}");
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
 #[test]
 fn term_prints_the_command_for_the_desktop_project_and_seat() {
     let e = setup_with(r#"terminal.profile = "light""#);

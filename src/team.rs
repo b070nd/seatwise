@@ -1283,6 +1283,11 @@ pub fn work(cfg_seat: &str, opts: &WorkOptions, exe: &std::path::Path) -> Result
             std::thread::sleep(std::time::Duration::from_secs(opts.every.max(5)));
             continue;
         };
+        if let Some(hint) =
+            crate::headroom::for_task(&cfg, &seat.name, &task, crate::headroom::Source::Ask)
+        {
+            crate::outln!("{hint}");
+        }
         run_task(&cfg, &seat, &task, opts, exe)?;
         if opts.once {
             return Ok(0);

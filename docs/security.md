@@ -37,7 +37,9 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
     commands a session ran as written, so it can hold whatever a command held. Known account identifiers, UUIDs and
     email addresses are replaced; other secrets typed into a command can't be recognized. Keep it private or leave it off.
 - **Tokens.** seatwise never prints, stores or refreshes a login token. `seat usage` sends a seat's token only to
-  Anthropic's usage endpoint, the host Claude Code itself sends it to, and refuses any other host.
+  Anthropic's usage endpoint, the host Claude Code itself sends it to, and refuses any other host. The headroom hint
+  keeps percentages and reset times in the data folder for 10 minutes, and a call from an agent's team tools only reads
+  those.
 
 - **Teams.** With roles in the config, seats exchange only what the team tools carry: messages, tasks and the
   shared sources their roles name. Everything else stays denied.
