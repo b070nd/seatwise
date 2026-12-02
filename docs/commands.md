@@ -20,7 +20,7 @@ How every command reads its arguments:
 
 | Area | Commands |
 |---|---|
-| [Set up seats](#set-up-seats) | `init`, `add`, `login`, `pin`, `config-path`, `enable`, `disable`, `remove` |
+| [Set up seats](#set-up-seats) | `init`, `add`, `login`, `pin`, `config-path`, `enable`, `disable`, `remove`, `clean` |
 | [Give folders to seats](#give-folders-to-seats) | `link`, `unlink`, `owner`, `import projects` |
 | [Start sessions](#start-sessions) | `run`, `shell-init`, `command`, `shim`, `completions` |
 | [Turn on isolation](#turn-on-isolation) | `install-hooks`, `sandbox`, `log`, `doctor` |
@@ -44,6 +44,8 @@ How every command reads its arguments:
 | `seat config-path` | Prints where the config file is |
 | `seat enable <target>` / `seat disable <target>` | Turns a seat (`acme`), agent (`agent:codex`), preset (`preset:review`), folder group (`group:legacy`), one of your commands (`command:cq`) or the `sentinel` on or off. The config stays |
 | `seat remove <seat> [--purge] [--yes] [--dry-run]` | Takes a seat out of the config with everything that names it: its folder entries, its places in roles, rules and vault grants, its own vault values, the commands that start it, and `default_seat`. It shows all that first and asks. Its config folder stays (so `seat add` takes it back) unless `--purge`: then the agent signs out first, so the login leaves the keychain too, and the folder and the seat's desktop app data are deleted. Refused while a session or its desktop app runs, and from inside a session |
+| `seat clean [--apply [--orphans] [--stale] [--yes]] [--json]` | What builds up around the seats; only reports without `--apply`. See [Cleaning up](#cleaning-up) |
+| `seat clean --keychain [--json]` | macOS: Claude Code's login items in the keychain, and the seat or folder each belongs to. Only names are read; nothing is removed |
 
 A first setup on a machine that already has two Claude config folders:
 
@@ -87,6 +89,29 @@ seat remove globex --purge    # also signs it out and deletes ~/.claude-globex (
 The commands of a seat follow it on their own: a new shell reads `seat shell-init` again, so `claude-globex` is there
 after `seat add` and gone after `seat disable` or `seat remove`. An open shell catches up when you run the `eval`
 line again: it also takes away what it defined before.
+
+### Cleaning up
+
+```sh
+seat clean                      # what is there, and what each flag would move
+seat clean --apply              # caches and leftovers of removed seats, to the trash
+seat clean --apply --orphans    # also folders no seat uses
+seat clean --apply --stale      # also sessions of projects that are gone
+```
+
+| Moved by | What |
+|---|---|
+| `--apply` | Claude Code's cache (`claude-cli-nodejs`), what a desktop update left behind (not while the app or its updater runs), and seatwise's own files for seats that are gone |
+| `--orphans` | `~/.claude-*` and `~/.codex-*` config folders, and the desktop app's `Claude-*` data folders, that no seat uses. They may hold a login and history: read the list first. A login in the keychain stays there |
+| `--stale` | A seat's session folders for projects (under your home folder) that no longer exist. A project you renamed or moved counts as gone |
+
+- It moves to the trash (`~/.Trash` on macOS, the XDG trash on Linux) and never deletes; empty the trash to free the
+  space. What can't be moved stays and is named. Windows only reports.
+- `~/.claude`, `~/.codex` and the default desktop app data are never moved, nor are other tools' folders, links, or
+  a `~/.claude-*` folder that doesn't look like a config folder.
+- A configured seat's data is only reported by size. Claude Code prunes old sessions itself: set
+  `cleanupPeriodDays` (in the desktop app, `desktopSessionCleanupPeriodDays`) in a seat's settings or a preset.
+- `--apply` asks first (`--yes` doesn't) and is refused from inside a session.
 
 ## Give folders to seats
 

@@ -132,7 +132,7 @@ fn looks_like_config(dir: &Path) -> bool {
 }
 
 /// Folders other account tools make for themselves, and backups.
-fn other_tools(dir: &Path) -> bool {
+pub(crate) fn other_tools(dir: &Path) -> bool {
     dir.file_name().is_some_and(|n| {
         let n = n.to_string_lossy().to_ascii_lowercase();
         n.ends_with("-backup")

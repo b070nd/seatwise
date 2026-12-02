@@ -345,6 +345,17 @@ pub fn log_report(cfg: &Config) -> Vec<String> {
     out
 }
 
+/// Whether an app updater (ShipIt) is at work. With `SEATWISE_DESKTOP_PS` set (the tests) it never is.
+pub fn updater_running() -> bool {
+    cfg!(target_os = "macos")
+        && std::env::var_os("SEATWISE_DESKTOP_PS").is_none()
+        && std::process::Command::new("/usr/bin/pgrep")
+            .args(["-x", "ShipIt"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
 /// The desktop instances running now.
 pub fn running(cfg: &Config) -> Vec<Instance> {
     let apps = apps(cfg);

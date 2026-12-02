@@ -15,6 +15,8 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 | `seat explain [path] --json` | What a session in a folder would run with: group, preset, settings layers, effective values |
 | `seat doctor --json` | The findings of `seat doctor`; the exit code is the same as without `--json` |
 | `seat check [seat] --json` | One seat's checks for the current folder; the exit code is the same as without `--json` |
+| `seat clean --json` | What builds up around the seats, by size, and which flag would move each item |
+| `seat clean --keychain --json` | Claude Code's login items in the macOS keychain, by name, and whose each is |
 | `seat team --json` | The team: each member's roles, state (`live`, `paused`, `offline`), status, note, last beat, sessions, unread mail, waiting tasks and sandbox level; the number of pending requests |
 | `seat team tasks --json` | The task board (`--all` includes finished tasks): id, from, to, title, body, project, then, parent, status, owner, result, times |
 | `seat team chart --json` | The org chart as a Markov chain: `team_on`, and `flow` with `tasks`, `nodes` (name, role, on, arrived, open, seats, done, failed, cancelled, p_done, p_failed, visits, mean_secs; in the order work reaches them), `edges` (from, to, count, p), `path` (the likeliest way: [step, p] pairs), `steps`, `p_done`, `suggestions` (text, does). Odds are null until some work has ended |
@@ -80,6 +82,11 @@ documented Claude Code default that nothing sets, such as `skillListingBudgetFra
 `seat check --json`: `seat`, `path` (the folder checked) and `checks`, each with `name` (`seat`, `folder`, `identity`,
 `login`, `skills`, `version`, `hooks`, `settings`, `doctor`, `sentinel`), `status` (`ok`, `warn`, `fail`, `skipped`)
 and `detail` (text for people; don't parse it).
+
+`seat clean --json`: `seats` (`seat`, `dir`, `sizes`: bytes for `projects`, `todos`, `shell-snapshots`, `debug`,
+`statsig`), `log_bytes`, and `items`, each with `kind` (`cache`, `update`, `state`, `config-folder`, `desktop-data`,
+`sessions`), `path`, `bytes`, `moved_by` (`apply`, `orphans`, `stale`, or null: left alone) and `note` (text for
+people). With `--keychain`: `logins`, each with `service`, `seat` and `folder` (both null when nothing matches).
 
 ## Exit codes
 

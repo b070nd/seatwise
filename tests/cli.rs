@@ -1918,6 +1918,221 @@ fn team_work_near_the_limit_names_who_else_could_take_the_task() {
     assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
+/// Claude Code's name for a project's session folder.
+fn session_folder(project: &Path) -> String {
+    project
+        .display()
+        .to_string()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn put(path: PathBuf) -> PathBuf {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "0123456789").unwrap();
+    path
+}
+
+/// Leftovers of every kind around the two seats of `setup`.
+fn messy() -> Env {
+    let e = setup();
+    let gone = e.home.join("gone");
+    let live = e.home.join("proj-a");
+    fs::write(
+        e.home.join(".seat-a/.claude.json"),
+        serde_json::json!({
+            "oauthAccount": {"organizationUuid": "org-a"},
+            "projects": {gone.display().to_string(): {}, live.display().to_string(): {}},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for p in [&gone, &live] {
+        put(e
+            .home
+            .join(".seat-a/projects")
+            .join(session_folder(p))
+            .join("s.jsonl"));
+    }
+    put(e.home.join(".claude/projects/x/s.jsonl"));
+    put(e.home.join(".claude-old/projects/x/s.jsonl"));
+    put(e.home.join(".claude-swap-backup/f"));
+    // A plugin's data, not a config folder.
+    put(e.home.join(".claude-mem/settings.json"));
+    for d in ["Claude", "Claude-a", "Claude-old"] {
+        put(e.home.join("Library/Application Support").join(d).join("f"));
+    }
+    put(e.home.join("Library/Caches/claude-cli-nodejs/f"));
+    put(e.home.join("data/usage/gone.json"));
+    put(e.home.join("data/usage/a.json"));
+    e
+}
+
+#[test]
+fn clean_only_reports_unless_applied() {
+    let e = messy();
+    let o = e.seat("start", &["clean"]).output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let t = text(&o).replace('\\', "/");
+    for shown in [
+        "~/.claude-old",
+        "Claude-old",
+        "claude-cli-nodejs",
+        "gone.json",
+        "~/.claude-swap-backup",
+        "cleanupPeriodDays",
+        "for a project that is gone",
+    ] {
+        assert!(t.contains(shown), "missing {shown}: {t}");
+    }
+    assert!(!t.contains("Claude-a") && !t.contains("a.json"), "{t}");
+    assert!(e.home.join("data/usage/gone.json").exists());
+    assert!(e.home.join(".claude-old").exists());
+
+    let o = e.seat("start", &["clean", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["schema"], 1);
+    let items = v["items"].as_array().unwrap();
+    let by = |end: &str| {
+        items
+            .iter()
+            .find(|i| i["path"].as_str().unwrap().ends_with(end))
+            .unwrap_or_else(|| panic!("{end}: {v}"))
+    };
+    assert_eq!(by(".claude-old")["moved_by"], "orphans");
+    assert_eq!(by("claude-cli-nodejs")["moved_by"], "apply");
+    assert_eq!(by("claude-cli-nodejs")["bytes"], 10);
+    assert_eq!(
+        by(".claude-swap-backup")["moved_by"],
+        serde_json::Value::Null
+    );
+    assert_eq!(v["seats"][0]["seat"], "a");
+    assert_eq!(v["seats"][0]["sizes"]["projects"], 20);
+}
+
+#[test]
+fn clean_apply_is_a_persons_to_run_and_asks_first() {
+    let e = messy();
+    // Not from a session.
+    let o = e
+        .seat("start", &["clean", "--apply", "--yes"])
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    assert!(
+        !o.status.success() && text(&o).contains("by a person"),
+        "{}",
+        text(&o)
+    );
+    // Nor without an answer.
+    let o = e.seat("start", &["clean", "--apply"]).output().unwrap();
+    assert!(
+        !o.status.success() && text(&o).contains("--yes"),
+        "{}",
+        text(&o)
+    );
+    assert!(e.home.join("Library/Caches/claude-cli-nodejs").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_apply_moves_to_the_trash_and_only_what_was_asked_for() {
+    let e = messy();
+    let trash = e.home.join(if cfg!(target_os = "macos") {
+        ".Trash"
+    } else {
+        ".local/share/Trash/files"
+    });
+    let gone = e
+        .home
+        .join(".seat-a/projects")
+        .join(session_folder(&e.home.join("gone")));
+    let o = e
+        .seat("start", &["clean", "--apply", "--yes"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!e.home.join("Library/Caches/claude-cli-nodejs").exists());
+    assert!(trash.join("claude-cli-nodejs/f").exists());
+    assert!(!e.home.join("data/usage/gone.json").exists());
+    assert!(e.home.join("data/usage/a.json").exists());
+    assert!(e.home.join(".claude-old").exists() && gone.exists());
+
+    let o = e
+        .seat(
+            "start",
+            &["clean", "--apply", "--orphans", "--stale", "--yes"],
+        )
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!gone.exists() && !e.home.join(".claude-old").exists());
+    assert!(trash.join(".claude-old/projects/x/s.jsonl").exists());
+    assert!(
+        !e.home
+            .join("Library/Application Support/Claude-old")
+            .exists()
+    );
+    for kept in [
+        ".claude",
+        ".claude-swap-backup",
+        ".claude-mem",
+        ".seat-a/.claude.json",
+        "Library/Application Support/Claude",
+        "Library/Application Support/Claude-a",
+    ] {
+        assert!(e.home.join(kept).exists(), "{kept}");
+    }
+    assert!(
+        e.home
+            .join(".seat-a/projects")
+            .join(session_folder(&e.home.join("proj-a")))
+            .exists()
+    );
+}
+
+#[test]
+fn clean_keychain_names_whose_each_login_item_is() {
+    let e = messy();
+    let service = |d: &str| seatwise::usage::keychain_service_for(&e.home.join(d), false);
+    let dump = e.home.join("keychain-dump");
+    let item = |s: &str| {
+        format!("    \"acct\"<blob>=\"someone@example.com\"\n    \"svce\"<blob>=\"{s}\"\n")
+    };
+    fs::write(
+        &dump,
+        [
+            service(".seat-a"),
+            service(".claude-old"),
+            "Claude Code-credentials-0badc0de".into(),
+            "Some Other App".into(),
+        ]
+        .map(|s| item(&s))
+        .concat(),
+    )
+    .unwrap();
+    let o = e
+        .seat("start", &["clean", "--keychain"])
+        .env("SEATWISE_KEYCHAIN_DUMP", &dump)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let t = text(&o).replace('\\', "/");
+    let line = |s: &str| {
+        t.lines()
+            .find(|l| l.contains(s))
+            .unwrap_or_else(|| panic!("{s}: {t}"))
+    };
+    assert!(line(&service(".seat-a")).contains("seat a"), "{t}");
+    assert!(
+        line(&service(".claude-old")).contains("~/.claude-old, which no seat uses"),
+        "{t}"
+    );
+    assert!(line("0badc0de").contains("no folder"), "{t}");
+    assert!(!t.contains("Other App") && !t.contains("someone"), "{t}");
+}
+
 #[test]
 fn term_prints_the_command_for_the_desktop_project_and_seat() {
     let e = setup_with(r#"terminal.profile = "light""#);

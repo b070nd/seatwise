@@ -271,6 +271,29 @@ enum Cmd {
         #[arg(long, conflicts_with = "desktop")]
         json: bool,
     },
+    /// What builds up around the seats: caches, leftovers of removed seats, config and desktop data folders no seat
+    /// uses. Reports only; --apply moves things to the trash and never deletes them
+    Clean {
+        /// Move the caches and seatwise's leftovers to the trash (asks first)
+        #[arg(long)]
+        apply: bool,
+        /// With --apply: also the config and desktop data folders no seat uses (they may hold a login and history)
+        #[arg(long, requires = "apply")]
+        orphans: bool,
+        /// With --apply: also a seat's sessions of projects that no longer exist
+        #[arg(long, requires = "apply")]
+        stale: bool,
+        /// Don't ask
+        #[arg(long, requires = "apply")]
+        yes: bool,
+        /// Instead, list Claude Code's login items in the macOS keychain and whose each is; names only, nothing is
+        /// read from them or removed
+        #[arg(long, conflicts_with = "apply")]
+        keychain: bool,
+        /// Print JSON (schema in docs/json.md)
+        #[arg(long, conflicts_with = "apply")]
+        json: bool,
+    },
     /// Look over a seat before working with it: folder, account, login, skills, hooks, settings and what doctor and
     /// the sentinel say. Changes nothing in the seat; exits 1 when a check fails. `[check]` runs the same on every start
     Check {
@@ -1936,6 +1959,71 @@ fn run(cmd: Cmd) -> Result<i32> {
                 outln!("its commands are gone from new shells ({})", reload_hint());
             }
             Ok(0)
+        }
+        Cmd::Clean {
+            apply,
+            orphans,
+            stale,
+            yes,
+            keychain,
+            json,
+        } => {
+            let cfg = Config::load()?;
+            if keychain {
+                let logins = seatwise::clean::keychain(&cfg)?;
+                if json {
+                    outln!(
+                        "{}",
+                        serde_json::to_string_pretty(
+                            &serde_json::json!({"schema": 1, "logins": logins})
+                        )?
+                    );
+                } else if logins.is_empty() {
+                    outln!("no Claude Code login items in the keychain");
+                } else {
+                    for login in logins {
+                        outln!("{}", login.line());
+                    }
+                }
+                return Ok(0);
+            }
+            let report = seatwise::clean::report(&cfg);
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(0);
+            }
+            if !apply {
+                for line in report.lines() {
+                    outln!("{line}");
+                }
+                return Ok(0);
+            }
+            by_a_person("cleaning up")?;
+            let chosen = report.chosen(orphans, stale);
+            if chosen.is_empty() {
+                outln!("nothing to move");
+                return Ok(0);
+            }
+            outln!("To the trash:");
+            for item in &chosen {
+                outln!("{}", item.line());
+            }
+            if !yes && !confirmed("Move these to the trash?", "Pass --yes to move them")? {
+                outln!("nothing done");
+                return Ok(0);
+            }
+            let mut failed = 0;
+            for item in &chosen {
+                if let Err(e) = seatwise::clean::trash(&item.path) {
+                    errln!("{}: {e:#}", seatwise::paths::contract(&item.path));
+                    failed += 1;
+                }
+            }
+            outln!(
+                "moved {} to the trash; empty it to free the space",
+                chosen.len() - failed
+            );
+            Ok(i32::from(failed > 0))
         }
         Cmd::Login { seat } => {
             let cfg = Config::load()?;

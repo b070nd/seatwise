@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
 
 ### Added
+- `seat clean`: reports caches, leftovers of removed seats, config and desktop data folders no seat uses, sessions of
+  projects that are gone, and what each seat takes up. `--apply` (with `--orphans`, `--stale`) moves them to the trash
+  and never deletes; `--keychain` lists whose each Claude Code login item in the macOS keychain is, by name only.
 - A hint when a seat is at 90% or more of its 5-hour or weekly limit, naming other seats that may work in the folder
   (or that a team task is addressed to) and have room. `seat usage` shows it; `[headroom] hint = true` (off by
   default) adds it to `seat run`, `seat team work` and the team tools' `task next`. It never switches seats.
