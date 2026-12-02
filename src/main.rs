@@ -292,6 +292,18 @@ enum Cmd {
         #[arg(long)]
         copy: bool,
     },
+    /// Claude Code's status line for a seat: reads its JSON on stdin, prints one line (no API calls)
+    #[command(args_conflicts_with_subcommands = true)]
+    Statusline {
+        /// The seat (default: the session's)
+        #[arg(long)]
+        seat: Option<String>,
+        /// A status-line command to run with the same input; its output is appended
+        #[arg(long)]
+        then: Option<String>,
+        #[command(subcommand)]
+        cmd: Option<StatuslineCmd>,
+    },
     /// Hooks run by Claude Code (installed by install-hooks)
     #[command(subcommand)]
     Hook(HookCmd),
@@ -644,6 +656,14 @@ enum SentinelCmd {
     },
     /// The rules it checks
     Rules,
+}
+
+#[derive(Subcommand)]
+enum StatuslineCmd {
+    /// Write it into a seat's settings.json; a status line that was there keeps running behind it
+    Install { seat: String },
+    /// Put the seat's previous status line back
+    Uninstall { seat: String },
 }
 
 #[derive(Subcommand)]
@@ -1016,7 +1036,9 @@ fn real_main() -> ExitCode {
     if matches!(
         argv.get(1).map(String::as_str),
         Some("run" | "login" | "tui" | "shell-init" | "completions" | "url")
-    ) {
+    ) || (argv.get(1).is_some_and(|a| a == "statusline")
+        && !argv.iter().any(|a| a == "install" || a == "uninstall"))
+    {
         seatwise::output::passthrough();
     }
     let cli = match Cli::try_parse() {
@@ -2761,6 +2783,53 @@ fn run(cmd: Cmd) -> Result<i32> {
             } else {
                 link::open(&url).map(|()| 0)
             }
+        }
+        Cmd::Statusline {
+            seat,
+            then,
+            cmd: None,
+        } => {
+            let mut raw = Vec::new();
+            // A person trying it in a terminal has nothing to pipe in.
+            if !std::io::stdin().is_terminal() {
+                let _ = std::io::stdin().read_to_end(&mut raw);
+            }
+            outln!(
+                "{}",
+                seatwise::statusline::render(seat.as_deref(), then.as_deref(), &raw)
+            );
+            Ok(0)
+        }
+        Cmd::Statusline { cmd: Some(c), .. } => {
+            let cfg = Config::load()?;
+            match c {
+                StatuslineCmd::Install { seat } => {
+                    let seat = cfg.seat_named(&seat)?;
+                    let kept = seatwise::statusline::install(&cfg, seat, &exe)?;
+                    outln!(
+                        "seat '{}': status line set in {}{}",
+                        seat.name,
+                        seat.hooks_file().display(),
+                        if kept.is_some() {
+                            "; the previous command runs behind it"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+                StatuslineCmd::Uninstall { seat } => {
+                    let seat = cfg.seat_named(&seat)?;
+                    if seatwise::statusline::uninstall(&cfg, seat)? {
+                        outln!("seat '{}': previous status line put back", seat.name);
+                    } else {
+                        outln!(
+                            "seat '{}': its status line is not seatwise's, left alone",
+                            seat.name
+                        );
+                    }
+                }
+            }
+            Ok(0)
         }
         Cmd::Hook(_) => unreachable!("handled in main"),
     }

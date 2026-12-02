@@ -269,32 +269,47 @@ pub fn merge_hooks(settings: &mut Value, exe: &Path, seat: &str, matcher: Option
 /// Returns whether hooks are now installed.
 pub fn install_hooks(cfg: &Config, seat: &Seat, exe: &Path) -> Result<bool> {
     let wanted = cfg.enforcement_of(seat) != Enforcement::Off;
+    edit_settings(cfg, seat, wanted, |settings| {
+        if wanted {
+            // Codex names its tools differently: check every call (the tool hook scans any input it gets).
+            let matcher = match seat.agent {
+                Agent::Claude => Some(cfg.tool_matcher.as_deref().unwrap_or(TOOL_MATCHER)),
+                Agent::Codex => None,
+            };
+            merge_hooks(settings, exe, &seat.name, matcher);
+        } else {
+            remove_hooks(settings);
+        }
+        Ok(())
+    })?;
+    Ok(wanted)
+}
+
+/// Change the file that holds a seat's hooks (Claude Code: settings.json) and keep everything else in it. A missing
+/// file is only made when `create` is set. The file is written only if `change` changed something.
+pub fn edit_settings(
+    cfg: &Config,
+    seat: &Seat,
+    create: bool,
+    change: impl FnOnce(&mut Value) -> Result<()>,
+) -> Result<()> {
     let path = seat.hooks_file();
     let mut settings = match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str(&text)
             .with_context(|| format!("{} is not valid JSON; fix it first", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !wanted => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => return Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
     let before = settings.clone();
-    if wanted {
-        // Codex names its tools differently: check every call (the tool hook scans any input it gets).
-        let matcher = match seat.agent {
-            Agent::Claude => Some(cfg.tool_matcher.as_deref().unwrap_or(TOOL_MATCHER)),
-            Agent::Codex => None,
-        };
-        merge_hooks(&mut settings, exe, &seat.name, matcher);
-    } else {
-        remove_hooks(&mut settings);
-    }
+    change(&mut settings)?;
     if settings != before {
         std::fs::create_dir_all(seat.config_dir())?;
         std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")
             .with_context(|| format!("writing {}", path.display()))?;
         crate::sync::accept(seat, &cfg.track)?; // our own change is not drift
     }
-    Ok(wanted)
+    Ok(())
 }
 
 #[cfg(test)]

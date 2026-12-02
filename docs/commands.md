@@ -24,7 +24,7 @@ How every command reads its arguments:
 | [Give folders to seats](#give-folders-to-seats) | `link`, `unlink`, `owner`, `import projects` |
 | [Start sessions](#start-sessions) | `run`, `shell-init`, `command`, `shim`, `completions` |
 | [Turn on isolation](#turn-on-isolation) | `install-hooks`, `sandbox`, `log`, `doctor` |
-| [See what's going on](#see-whats-going-on) | `list`, `show`, `projects`, `ps`, `explain`, `usage` |
+| [See what's going on](#see-whats-going-on) | `list`, `show`, `projects`, `ps`, `explain`, `usage`, `statusline` |
 | [Plans, usage and compaction](#plans-usage-and-compaction) | `profile`, `compact`, `run --with` |
 | [Share skills and agents](#share-skills-and-agents) | `share`, `skills`, `home` |
 | [Use-case presets](#use-case-presets) | `preset`, `group`, `settings` |
@@ -344,6 +344,8 @@ $ seat sandbox frontier write        # or read, full, off
 | `seat ps [--json]` | The agent sessions running now, by seat, with each one's settings fingerprint |
 | `seat explain [path] [--seat s] [--with p] [--json]` | What a session in a folder would run with: group, preset, each settings layer, and which layer set each value |
 | `seat usage [seats]...` | How much of each seat's 5-hour and weekly limits is used (see [Plans and usage](presets.md#plans-and-usage)) |
+| `seat statusline [--seat s] [--then cmd]` | Claude Code's status line: seat, preset or profile, 5-hour, weekly and context use, from what Claude Code passes in (no API calls). See [Status line](#status-line) |
+| `seat statusline install <seat>` / `uninstall <seat>` | Sets it in the seat's `settings.json`, or puts the previous status line back |
 
 ```console
 $ seat list
@@ -380,6 +382,26 @@ Before a long refactor, check how much of this week's limit is left:
 ```sh
 seat usage acme
 ```
+
+### Status line
+
+```sh
+seat statusline install acme
+```
+
+The line under the prompt then reads like this:
+
+```text
+acme · build@a1b2 · 5h 42% · 7d 61% · ctx 18%
+```
+
+- `build@a1b2` is the session's preset and settings fingerprint, as in `seat ps`. A session without a preset shows the
+  seat's usage profile.
+- The percentages come from the JSON Claude Code gives a status line. What an older version, or a plan without limits,
+  doesn't send is left out.
+- A status line you already had keeps running: it becomes `--then '<command>'`, gets the same input, and its output
+  follows seatwise's. `seat statusline uninstall acme` puts it back as it was.
+- Nothing is installed unless you run `install`. On Windows without Git Bash, keep `seat` in a path without spaces.
 
 ## Plans, usage and compaction
 

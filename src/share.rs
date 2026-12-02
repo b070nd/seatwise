@@ -90,7 +90,7 @@ pub const SETUP_ITEMS: [&str; 7] = [
 ];
 
 /// Copy `from`'s setup into `to`'s config folder. Paths that point into `from`'s folder (plugin install
-/// paths, a status line script) are rewritten to `to`'s, and `from`'s guard hooks are dropped.
+/// paths, a status line script) are rewritten to `to`'s, and `from`'s guard hooks and seatwise status line are dropped.
 pub fn copy_setup(from: &Seat, to: &Seat) -> Result<Vec<String>> {
     let (src, dst) = (from.config_dir(), to.config_dir());
     let mut copied = Vec::new();
@@ -127,6 +127,7 @@ pub fn copy_setup(from: &Seat, to: &Seat) -> Result<Vec<String>> {
     {
         let before = v.clone();
         crate::claude::remove_hooks(&mut v);
+        crate::statusline::remove(&mut v);
         if v != before {
             fs::write(&settings, serde_json::to_string_pretty(&v)? + "\n")?;
         }
@@ -169,6 +170,21 @@ mod tests {
         assert_eq!(copy_tree(&src.join("a"), &dst.join("a")).unwrap(), 2);
         assert_eq!(copy_tree(&src.join("a"), &dst.join("a")).unwrap(), 0);
         assert_eq!(fs::read_to_string(dst.join("a/own.md")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn setup_copy_does_not_carry_the_status_line_with_the_other_seats_name() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join(".claude-a"), t.path().join(".claude-b"));
+        fs::create_dir_all(&a).unwrap();
+        let settings = serde_json::json!({
+            "statusLine": { "type": "command", "command": "/bin/seat statusline --seat a --then 'bar'" }
+        });
+        fs::write(a.join("settings.json"), settings.to_string()).unwrap();
+        copy_setup(&seat("a", &a), &seat("b", &b)).unwrap();
+        let copied: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(b.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(copied["statusLine"]["command"], "bar");
     }
 
     #[test]

@@ -133,6 +133,174 @@ impl Env {
     }
 }
 
+/// `seat statusline` the way Claude Code runs it: JSON on stdin, one line out.
+fn statusline(mut cmd: Command, input: &str) -> String {
+    use std::io::Write;
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    String::from_utf8_lossy(&o.stdout).trim_end().to_string()
+}
+
+const STATUS_INPUT: &str = r#"{"session_id":"s","model":{"display_name":"Opus"},
+    "context_window":{"used_percentage":18.4},
+    "rate_limits":{"five_hour":{"used_percentage":42.2,"resets_at":1800000000},
+                   "seven_day":{"used_percentage":60.7,"resets_at":1800500000}}}"#;
+
+#[test]
+fn statusline_shows_seat_preset_limits_and_context() {
+    let e = setup();
+    let mut cmd = e.seat("proj-a", &["statusline", "--seat", "a"]);
+    cmd.env("SEATWISE_SEAT", "a")
+        .env("SEATWISE_PRESET", "build@a1b2")
+        // Claude Code runs it from inside a session; the line is for the person's screen.
+        .env_remove("SEATWISE_REVEAL")
+        .env("CLAUDECODE", "1");
+    assert_eq!(
+        statusline(cmd, STATUS_INPUT),
+        "a · build@a1b2 · 5h 42% · 7d 61% · ctx 18%"
+    );
+    // Without --seat, the session's seat.
+    let mut cmd = e.seat("proj-a", &["statusline"]);
+    cmd.env("SEATWISE_SEAT", "b")
+        .env("SEATWISE_PRESET", "-@a1b2");
+    assert!(statusline(cmd, STATUS_INPUT).starts_with("b · 5h 42%"));
+    // A preset left in the environment by another seat's session says nothing about this one.
+    let mut cmd = e.seat("proj-a", &["statusline", "--seat", "a"]);
+    cmd.env("SEATWISE_SEAT", "b")
+        .env("SEATWISE_PRESET", "build@a1b2");
+    assert!(statusline(cmd, STATUS_INPUT).starts_with("a · 5h 42%"));
+}
+
+#[test]
+fn statusline_leaves_out_what_an_older_claude_code_does_not_send() {
+    let e = setup();
+    let run = |input: &str| statusline(e.seat("proj-a", &["statusline", "--seat", "a"]), input);
+    assert_eq!(run(r#"{"model":{"display_name":"Opus"}}"#), "a");
+    assert_eq!(
+        run(r#"{"rate_limits":{"seven_day":{"used_percentage":5}},
+                "context_window":{"used_percentage":null,"remaining_percentage":70}}"#),
+        "a · 7d 5% · ctx 30%"
+    );
+    assert_eq!(run("not json"), "a");
+    assert_eq!(run(""), "a");
+    // The seat's applied usage profile stands in when the session has no preset.
+    let config =
+        read(&e.config).replace("name = \"a\"", "name = \"a\"\n        profile = \"light\"");
+    fs::write(&e.config, config).unwrap();
+    assert_eq!(run("{}"), "a · light");
+    // A broken config file never breaks the status line.
+    fs::write(&e.config, "not toml [").unwrap();
+    assert_eq!(run("{}"), "a");
+}
+
+#[cfg(unix)]
+#[test]
+fn statusline_then_appends_the_previous_status_line() {
+    let e = setup();
+    let run = |then: &str| {
+        statusline(
+            e.seat("proj-a", &["statusline", "--seat", "a", "--then", then]),
+            r#"{"model":{"display_name":"Opus"}}"#,
+        )
+    };
+    assert_eq!(run("cat"), r#"a · {"model":{"display_name":"Opus"}}"#);
+    assert_eq!(run("printf 'one\\ntwo\\n'"), "a · one\ntwo");
+    assert_eq!(run("echo partial; exit 3"), "a · partial");
+    assert_eq!(run("no-such-command-here"), "a");
+    assert_eq!(run("echo me@example.com"), "a · me@example.com");
+}
+
+#[test]
+fn statusline_install_keeps_the_previous_command_and_uninstall_restores_it() {
+    let e = setup();
+    let file = e.home.join(".seat-a/settings.json");
+    let previous = "printf '%s' \"it's mine\"";
+    let before = serde_json::json!({ "model": "m",
+        "statusLine": { "type": "command", "command": previous, "padding": 2 } });
+    fs::write(&file, before.to_string()).unwrap();
+    let json = || serde_json::from_str::<serde_json::Value>(&read(&file)).unwrap();
+
+    let out = ok(&e
+        .seat("", &["statusline", "install", "a"])
+        .output()
+        .unwrap());
+    assert!(out.contains("previous command"), "{out}");
+    let first = json();
+    assert_eq!(first["model"], "m");
+    assert_eq!(first["statusLine"]["padding"], 2);
+    let command = first["statusLine"]["command"].as_str().unwrap().to_string();
+    assert!(
+        command.contains(" statusline --seat a --then "),
+        "{command}"
+    );
+    // Again: nothing nests.
+    ok(&e
+        .seat("", &["statusline", "install", "a"])
+        .output()
+        .unwrap());
+    assert_eq!(json(), first);
+
+    // What Claude Code would run.
+    #[cfg(unix)]
+    {
+        let mut sh = Command::new("sh");
+        sh.args(["-c", &command])
+            .env("SEATWISE_CONFIG", &e.config)
+            .env("SEATWISE_DATA", e.home.join("data"))
+            .env("SEATWISE_HOME", &e.home)
+            .env_remove("SEATWISE_SEAT");
+        assert_eq!(statusline(sh, "{}"), "a · it's mine");
+    }
+
+    ok(&e
+        .seat("", &["statusline", "uninstall", "a"])
+        .output()
+        .unwrap());
+    assert_eq!(json(), before);
+
+    // No status line before: install adds one, uninstall takes it out again.
+    let file_b = e.home.join(".seat-b/settings.json");
+    ok(&e
+        .seat("", &["statusline", "install", "b"])
+        .output()
+        .unwrap());
+    let b: serde_json::Value = serde_json::from_str(&read(&file_b)).unwrap();
+    assert_eq!(b["statusLine"]["type"], "command");
+    assert!(
+        b["statusLine"]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with(" statusline --seat b")
+    );
+    ok(&e
+        .seat("", &["statusline", "uninstall", "b"])
+        .output()
+        .unwrap());
+    let b: serde_json::Value = serde_json::from_str(&read(&file_b)).unwrap();
+    assert!(b.get("statusLine").is_none(), "{b}");
+
+    // A file that isn't JSON is left alone.
+    fs::write(&file_b, "{ nope").unwrap();
+    let o = e
+        .seat("", &["statusline", "install", "b"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert_eq!(read(&file_b), "{ nope");
+}
+
 /// A fake Claude Code login for a config folder (`.claude.json` alone only records the account).
 fn sign_in(config_dir: &Path) {
     fs::write(
