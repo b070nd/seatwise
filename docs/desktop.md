@@ -55,23 +55,29 @@ seat handoff close h-1202-fix-the-retry-backoff --remove-worktree
 **The record** is a folder, `<data dir>/handoff/<id>/`, with `brief.md` (replies are `brief-2.md`, ...), `meta.json`,
 `status.json`, `last.md` (the terminal session's last message) and `summary.md`. Ids look like `h-1202-fix-the-retry-backoff`.
 A brief gets a goal and a report format (*What I did*, *Commits*, *Open questions*) if it has none; it is at most
-64 KiB. Everything written there passes through the redactor.
+64 KiB. Briefs, replies, the last message and the summary pass through the redactor; `meta.json` and `status.json`
+also hold folder paths and the terminal session's id as they are.
 
 **The session** is started by `seat run`, so the folder and organization checks are the ones of any start, and a
 handoff never changes seat: from inside a session, only that session's seat. A Claude seat gets
 `-n <id>`, a git worktree of its own (`-w <id>`, in a repository with a commit) and the brief appended to its
-instructions. Only that session gets three more hooks, next to the operation log's:
+instructions. Only that session gets three more hooks:
 
-- on start, the brief is put back after a compaction (the first 9500 characters; the rest it reads from the file);
+- on start, the brief and its follow-ups are put back after a compaction (about 9500 characters; the rest it reads
+  from the files);
 - after each turn, the status is updated;
 - at the end, the summary is written: the last message, commits since the start, diff stat and uncommitted files, the
-  last logged calls, and the open questions. If the end is never recorded, `status` and `show` notice that the process is
-  gone and build the summary then.
+  last logged calls (with `log_operations`), and the open questions. If the end is never recorded, `status` and
+  `show` notice that the process is gone and build the summary then.
+
+Git facts come from the handoff's own checkout only; if its worktree is gone, the summary says they are unavailable.
+The git commands behind them run no program the repository names (filters, fsmonitor, external diffs, signature
+checks). `reply` resumes the session; if none ever reported, it starts one with the brief and the follow-ups.
 
 ```toml
 [handoff]
 worktree = "always"        # auto (only when the checkout has uncommitted changes), always, never
-log_operations = true      # keep that session's calls in operations.log, tagged handoff=<id>
+log_operations = true      # off by default: keep that session's calls in operations.log, tagged handoff=<id>
 summary_timeout = 10       # seconds the end hook may take (1 to 60)
 keep_days = 30             # finished handoffs older than this are forgotten at the next start; 0 keeps them
 ```
@@ -80,6 +86,10 @@ keep_days = 30             # finished handoffs older than this are forgotten at 
 updates or last message. `seat handoff show` builds the summary from what git can tell.
 
 ### Known limits
+
+- **The session id of a running dialog** is only in an undocumented variable (`CLAUDE_CODE_SESSION_ID`), so nothing
+  here relies on it.
+- **Nothing accepts messages for you.** `seat run --handoff` doesn't set `crossSessionInbound` to `accept`.
 
 - **The dialog's own conversation isn't carried over.** Resuming a desktop session in the CLI
   (`claude --resume <id> --fork-session`) has not been verified across the two, so there is no option for it. The

@@ -12,23 +12,34 @@ use std::process::{Command, Stdio};
 /// The seat a link belongs to: `SEATWISE_SEAT` (set by the launcher), else the seat whose config folder is
 /// `CLAUDE_CONFIG_DIR`.
 pub fn current_seat(cfg: &Config) -> Option<&Seat> {
+    named_seat(cfg).or_else(|| {
+        // Claude Code's default location.
+        let home = paths::home();
+        let dir = normalize(&home.join(".claude"), &home);
+        cfg.seats
+            .iter()
+            .find(|s| normalize(&s.config_dir(), &home) == dir)
+    })
+}
+
+/// The seat the environment names: like [`current_seat`], without taking Claude Code's default location for one.
+pub fn named_seat(cfg: &Config) -> Option<&Seat> {
     if let Ok(name) = std::env::var("SEATWISE_SEAT")
         && let Some(seat) = cfg.seat(&name)
     {
         return Some(seat);
     }
     let home = paths::home();
-    for (var, default) in [("CLAUDE_CONFIG_DIR", ".claude"), ("CODEX_HOME", ".codex")] {
-        let dir = std::env::var_os(var)
-            .map(|d| normalize(std::path::Path::new(&d), &home))
-            .unwrap_or_else(|| normalize(&home.join(default), &home));
-        if std::env::var_os(var).is_some()
-            && let Some(s) = cfg
+    for var in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+        if let Some(d) = std::env::var_os(var) {
+            let dir = normalize(std::path::Path::new(&d), &home);
+            if let Some(s) = cfg
                 .seats
                 .iter()
                 .find(|s| normalize(&s.config_dir(), &home) == dir)
-        {
-            return Some(s);
+            {
+                return Some(s);
+            }
         }
     }
     // The desktop app exports the org it is signed into: the seat pinned to it, if exactly one is.
@@ -42,11 +53,7 @@ pub fn current_seat(cfg: &Config) -> Option<&Seat> {
             return Some(only);
         }
     }
-    // Claude Code's default location.
-    let dir = normalize(&home.join(".claude"), &home);
-    cfg.seats
-        .iter()
-        .find(|s| normalize(&s.config_dir(), &home) == dir)
+    None
 }
 
 /// Handle a link for the current seat. Without a readable config or a known seat, copy it: never lose a link.

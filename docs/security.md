@@ -31,11 +31,13 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   - Whenever an agent runs seatwise, or its output is piped, they are replaced by placeholders such as `<org:work>`.
   - Hook messages never contain them.
   - `SEATWISE_REVEAL=1` only works outside an agent.
-- **Handoffs.** A handoff's brief, last message and summary are kept in the data folder, passed through the same
-  redaction. Its session starts through `seat run`, on the seat of the session that wrote it.
+- **Handoffs.** A handoff's briefs, last message and summary are kept in the data folder, passed through the same
+  redaction; its state files also hold folder paths and the session's id. Its session starts through `seat run`, on
+  the seat of the session that wrote it, and its summary runs git without the programs a repository can name.
 - **Logs.** The run logs and `hooks.log` in the data folder hold folder paths and seat names, redacted like all
   output, and never identifiers, credentials or a session's arguments.
-  - `operations.log` is the exception, and only exists with `log_operations = true` (off by default). It keeps the
+  - `operations.log` is the exception, and only exists with `log_operations = true`, global, per preset or for
+    handoffs (all off by default). It keeps the
     commands a session ran as written, so it can hold whatever a command held. Known account identifiers, UUIDs and
     email addresses are replaced; other secrets typed into a command can't be recognized. Keep it private or leave it off.
 - **Tokens.** seatwise never prints, stores or refreshes a login token. `seat usage` sends a seat's token only to

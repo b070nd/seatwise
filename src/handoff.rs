@@ -4,10 +4,12 @@
 //! A handoff is a folder, `<data dir>/handoff/<id>/`: `brief.md` (what to do; `brief-2.md`, ... are replies),
 //! `meta.json`, `status.json`, `last.md` (the terminal session's last message) and `summary.md` (earlier rounds are
 //! `summary-1.md`, ...). The terminal session is started with `seat run --handoff <id>`, so every folder and identity
-//! check of `seat run` applies, and only that session gets the hooks that call [`hook`]. Everything written here
-//! passes through the redactor first; the terminal's session id is kept for the record and never printed.
+//! check of `seat run` applies, and only that session gets the hooks that call [`hook`]. What people or the agent
+//! write there passes through the redactor first. `meta.json` and `status.json` also hold folder paths and the
+//! terminal's session id as they are; the id is never printed.
 
 use crate::config::{Agent, Config, Owner, Seat, Worktree};
+use crate::error::{Code, UserError};
 use crate::{folders, link, paths, runlog};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -168,9 +170,19 @@ pub fn all() -> Vec<Handoff> {
     out
 }
 
+/// The seat of the session asking. A plain terminal is no seat's, even when one lives in Claude Code's default
+/// folder; inside a session that names none, that folder's seat is meant.
+fn here(cfg: &Config) -> Option<&Seat> {
+    if std::env::var_os("CLAUDECODE").is_some() {
+        link::current_seat(cfg)
+    } else {
+        link::named_seat(cfg)
+    }
+}
+
 /// The handoffs the caller may see: inside a seat's session, that seat's only.
 pub fn visible(cfg: &Config) -> Vec<Handoff> {
-    let here = link::current_seat(cfg).map(|s| s.name.clone());
+    let here = here(cfg).map(|s| s.name.clone());
     all()
         .into_iter()
         .filter(|h| here.as_ref().is_none_or(|s| *s == h.meta.seat))
@@ -180,14 +192,13 @@ pub fn visible(cfg: &Config) -> Vec<Handoff> {
 /// A handoff by id, refused from a session of another seat.
 pub fn open_for(cfg: &Config, id: &str) -> Result<Handoff> {
     let h = load(id)?;
-    if let Some(here) = link::current_seat(cfg)
+    if let Some(here) = here(cfg)
         && here.name != h.meta.seat
     {
-        bail!(
+        return Err(refused(format!(
             "handoff {id} belongs to seat '{}'; this session is on '{}'",
-            h.meta.seat,
-            here.name
-        );
+            h.meta.seat, here.name
+        )));
     }
     Ok(h)
 }
@@ -204,7 +215,7 @@ fn save_status(h: &Handoff) -> Result<()> {
 /// The seat a handoff from `dir` runs on: `--seat`, else the session's, else the folder's owner. From inside a
 /// session it is that session's seat or nothing.
 fn pick_seat<'a>(cfg: &'a Config, wanted: Option<&str>, dir: &Path) -> Result<&'a Seat> {
-    let here = link::current_seat(cfg);
+    let here = here(cfg);
     let seat = match wanted {
         Some(name) => cfg.seat_named(name)?,
         None => match (here, folders::owner_of(cfg, dir)) {
@@ -216,11 +227,10 @@ fn pick_seat<'a>(cfg: &'a Config, wanted: Option<&str>, dir: &Path) -> Result<&'
     if let Some(here) = here
         && here.name != seat.name
     {
-        bail!(
+        return Err(refused(format!(
             "a handoff stays on one seat: this session is on '{}', not '{}'",
-            here.name,
-            seat.name
-        );
+            here.name, seat.name
+        )));
     }
     if !cfg.is_enabled(seat) {
         bail!(
@@ -232,28 +242,79 @@ fn pick_seat<'a>(cfg: &'a Config, wanted: Option<&str>, dir: &Path) -> Result<&'
     Ok(seat)
 }
 
+fn refused(message: String) -> anyhow::Error {
+    UserError::new(message).code(Code::Refused).into()
+}
+
 fn check_folder(cfg: &Config, seat: &Seat, dir: &Path) -> Result<()> {
     match folders::owner_of(cfg, dir) {
-        Some(Owner::Seat(other)) if other != seat.name => bail!(
+        Some(Owner::Seat(other)) if other != seat.name => Err(refused(format!(
             "{} belongs to seat '{other}', not '{}'",
             paths::contract(dir),
             seat.name
-        ),
-        Some(Owner::Nobody) => bail!(
+        ))),
+        Some(Owner::Nobody) => Err(refused(format!(
             "{} is closed to every seat (owner \"none\")",
             paths::contract(dir)
-        ),
+        ))),
         _ => Ok(()),
     }
 }
 
 /// git in `dir`, with nothing of the repository's own settings that would run a program.
 fn git_command(dir: &Path) -> Command {
+    let mut cmd = bare_git(dir);
+    // Content filters are named by the repository, so each configured one is emptied. Passed in the environment:
+    // a name can hold anything, an `=` included.
+    let filters = bare_git(dir)
+        .args([
+            "config",
+            "--null",
+            "--name-only",
+            "--get-regexp",
+            "^filter\\.",
+        ])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let mut names: Vec<&str> = filters
+        .split('\0')
+        .filter_map(|key| key.strip_prefix("filter.")?.rsplit_once('.'))
+        .map(|(name, _)| name)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut n = 0;
+    for name in names {
+        for (key, value) in [
+            ("clean", ""),
+            ("smudge", ""),
+            ("process", ""),
+            ("required", "false"),
+        ] {
+            cmd.env(
+                format!("GIT_CONFIG_KEY_{n}"),
+                format!("filter.{name}.{key}"),
+            )
+            .env(format!("GIT_CONFIG_VALUE_{n}"), value);
+            n += 1;
+        }
+    }
+    cmd.env("GIT_CONFIG_COUNT", n.to_string());
+    cmd
+}
+
+fn bare_git(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
         .args(["--no-optional-locks", "--no-pager"])
-        .args(["-c", "core.fsmonitor=false"])
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "log.showSignature=false",
+        ])
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
@@ -395,7 +456,11 @@ pub fn start(cfg: &Config, s: &Start) -> Result<(Handoff, Option<String>)> {
     let wanted = match mode {
         Worktree::Never => false,
         Worktree::Always => true,
-        Worktree::Auto => git(&project, &["status", "--porcelain"]).is_some_and(|t| !t.is_empty()),
+        Worktree::Auto => git(
+            &project,
+            &["status", "--porcelain", "--ignore-submodules=dirty"],
+        )
+        .is_some_and(|t| !t.is_empty()),
     };
     let mut note = None;
     let worktree = wanted && seat.agent == Agent::Claude && base.is_some();
@@ -466,14 +531,37 @@ pub fn first_prompt(h: &Handoff) -> Result<Option<String>> {
         .with_context(|| format!("reading {}", file.display()))
 }
 
-/// The folder the work is in: where the session reported from, else its worktree, else the project.
+/// The handoff's own checkout: where the session reported from, else its worktree, else the project. None when
+/// its worktree isn't there: the project's checkout holds someone else's work.
+fn checkout(h: &Handoff) -> Option<PathBuf> {
+    h.status.dir.clone().filter(|d| d.is_dir()).or_else(|| {
+        if h.meta.worktree {
+            Some(worktree_dir(h)).filter(|d| d.is_dir())
+        } else {
+            Some(h.meta.project.clone())
+        }
+    })
+}
+
+/// The folder to continue the work in.
 pub fn work_dir(h: &Handoff) -> PathBuf {
-    h.status
-        .dir
-        .clone()
-        .filter(|d| d.is_dir())
-        .or_else(|| Some(worktree_dir(h)).filter(|d| h.meta.worktree && d.is_dir()))
-        .unwrap_or_else(|| h.meta.project.clone())
+    checkout(h).unwrap_or_else(|| h.meta.project.clone())
+}
+
+/// Whether a folder a hook reports is the handoff's: the project's checkout or its worktree, not a repository
+/// elsewhere or nested inside.
+fn own_folder(meta: &Meta, dir: &Path) -> bool {
+    let dir = folders::normalize(dir, &meta.project);
+    let root = crate::preset::project_root(&dir);
+    dir.starts_with(&meta.project)
+        && (root == meta.project
+            || root
+                == meta
+                    .project
+                    .join(".claude")
+                    .join("worktrees")
+                    .join(&meta.id)
+            || !root.join(".git").exists())
 }
 
 fn worktree_dir(h: &Handoff) -> PathBuf {
@@ -564,13 +652,48 @@ fn archive_summary(id: &str) {
     }
 }
 
+/// Held while a handoff's state is read and written back: its hooks can run at the same time.
+fn lock(id: &str) -> Result<std::fs::File> {
+    let path = folder(id).join("lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("locking {}", path.display()))?;
+    Ok(file)
+}
+
+/// The brief as it is put back after compaction, the follow-ups included.
+fn context(id: &str) -> String {
+    let replies: String = (2..1000)
+        .map(|n| folder(id).join(format!("brief-{n}.md")))
+        .map_while(|p| Some((std::fs::read_to_string(&p).ok()?, p)))
+        .map(|(text, p)| format!("\n\nFollow-up ({}):\n{text}", p.display()))
+        .collect();
+    let replies = cut(&replies, CONTEXT_CHARS / 2);
+    let brief = std::fs::read_to_string(brief_file(id)).unwrap_or_default();
+    format!(
+        "This session is handoff {id}. Its brief, again (full text: {}):\n\n{}{replies}",
+        brief_file(id).display(),
+        cut(&brief, CONTEXT_CHARS - replies.chars().count())
+    )
+}
+
 /// A hook of the terminal session. Returns what the hook prints, if anything.
 pub fn hook(id: &str, event: Event, input: &Value) -> Result<Option<String>> {
+    load(id)?;
+    let _lock = lock(id)?;
     let mut h = load(id)?;
     if h.status.state == State::Closed {
         return Ok(None);
     }
-    let cwd = input["cwd"].as_str().map(PathBuf::from);
+    let cwd = input["cwd"]
+        .as_str()
+        .map(PathBuf::from)
+        .filter(|d| own_folder(&h.meta, d));
     match event {
         Event::Start => {
             let source = input["source"].as_str().unwrap_or("startup");
@@ -592,26 +715,16 @@ pub fn hook(id: &str, event: Event, input: &Value) -> Result<Option<String>> {
             h.status.ended_at = None;
             save(&h)?;
             if source == "compact" {
-                let text = std::fs::read_to_string(brief_file(id)).unwrap_or_default();
-                let context = format!(
-                    "This session is handoff {id}. Its brief, again (full text: {}):\n\n{}",
-                    brief_file(id).display(),
-                    cut(&text, CONTEXT_CHARS)
-                );
                 return Ok(Some(
                     json!({ "hookSpecificOutput": {
                         "hookEventName": "SessionStart",
-                        "additionalContext": context,
+                        "additionalContext": context(id),
                     }})
                     .to_string(),
                 ));
             }
         }
         Event::Stop => {
-            // Runs on its own, so it can arrive after the end.
-            if h.status.state == State::Done {
-                return Ok(None);
-            }
             if let Some(message) = input["last_assistant_message"].as_str() {
                 let message = crate::output::scrub(message.trim());
                 write_atomic(
@@ -625,8 +738,14 @@ pub fn hook(id: &str, event: Event, input: &Value) -> Result<Option<String>> {
             }
             h.status.turns += 1;
             h.status.last_turn_at = Some(now());
-            h.status.state = State::Idle;
-            save_status(&h)?;
+            // It runs on its own, so it can arrive after the end: the message counts, the session stays ended.
+            if h.status.state == State::Done {
+                save_status(&h)?;
+                write_summary(&h)?;
+            } else {
+                h.status.state = State::Idle;
+                save_status(&h)?;
+            }
         }
         Event::End => {
             let reason = input["reason"].as_str().unwrap_or("other").to_string();
@@ -636,7 +755,7 @@ pub fn hook(id: &str, event: Event, input: &Value) -> Result<Option<String>> {
             }
             h.status.dir = h.status.dir.take().or(cwd);
             h.status.state = State::Done;
-            h.status.reason = Some(reason);
+            h.status.reason = Some(crate::output::scrub(&reason));
             h.status.ended_at = Some(now());
             // The state first: if building the summary is cut short, `status` still builds it.
             save_status(&h)?;
@@ -720,6 +839,7 @@ fn headline(h: &Handoff) -> String {
 /// The summary, built from facts: the last message, git, and the operation log.
 pub fn summary(h: &Handoff) -> String {
     let id = &h.meta.id;
+    let facts = checkout(h);
     let dir = work_dir(h);
     let last = std::fs::read_to_string(folder(id).join("last.md")).unwrap_or_default();
     let mut out = format!("# {}\n\nGoal: {}\n", headline(h), h.meta.goal);
@@ -741,14 +861,24 @@ pub fn summary(h: &Handoff) -> String {
     };
     let _ = write!(out, "\n## Report\n{report}\n");
     let range = h.meta.base.as_ref().map(|b| format!("{b}..HEAD"));
-    let _ = write!(out, "\n## Commits\n{}\n", or_none(commits(h, &dir), "none"));
-    let stat = range.as_deref().and_then(|r| {
+    let _ = write!(out, "\n## Commits\n{}\n", or_none(commits(h), "none"));
+    let stat = facts.as_deref().zip(range.as_deref()).and_then(|(d, r)| {
         git(
-            &dir,
-            &["diff", "--stat", "--no-ext-diff", "--no-textconv", r, "--"],
+            d,
+            &[
+                "diff",
+                "--stat",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=dirty",
+                r,
+                "--",
+            ],
         )
     });
-    let loose = git(&dir, &["status", "--porcelain"]);
+    let loose = facts
+        .as_deref()
+        .and_then(|d| git(d, &["status", "--porcelain", "--ignore-submodules=dirty"]));
     let _ = write!(
         out,
         "\n## Changes\n{}\n\nUncommitted:\n{}\n",
@@ -771,7 +901,9 @@ pub fn summary(h: &Handoff) -> String {
     let _ = write!(out, "\n## Open questions\n{open}\n");
     let _ = write!(out, "\n## Continue\n- Folder: {}\n", paths::contract(&dir));
     if h.meta.worktree
-        && let Some(branch) = git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        && let Some(branch) = facts
+            .as_deref()
+            .and_then(|d| git(d, &["rev-parse", "--abbrev-ref", "HEAD"]))
     {
         let _ = writeln!(out, "- Branch: {branch} (merging is yours)");
     }
@@ -803,7 +935,9 @@ pub fn live(h: &Handoff) -> bool {
 }
 
 /// A session that is gone without its end hook: say so, and build the summary it didn't write.
-pub fn refresh(mut h: Handoff) -> Result<Handoff> {
+pub fn refresh(h: Handoff) -> Result<Handoff> {
+    let _lock = lock(&h.meta.id)?;
+    let mut h = load(&h.meta.id)?;
     // Only a session `seat run` started has a process to look for.
     if !h.status.state.ended() && h.status.pid.is_some() && !live(&h) {
         h.status.state = State::Stopped;
@@ -842,7 +976,7 @@ pub fn status_text(h: &Handoff) -> String {
     if !h.status.head.is_empty() {
         let _ = writeln!(out, "Last message: {}", h.status.head);
     }
-    let commits = commits(h, &work_dir(h));
+    let commits = commits(h);
     let _ = writeln!(out, "Commits:\n{}", or_none(commits, "none"));
     let titles = titles(&h.meta.id);
     if !titles.is_empty() {
@@ -855,9 +989,12 @@ pub fn status_text(h: &Handoff) -> String {
     crate::output::scrub(&out)
 }
 
-fn commits(h: &Handoff, dir: &Path) -> Option<String> {
+fn commits(h: &Handoff) -> Option<String> {
     let range = format!("{}..HEAD", h.meta.base.as_deref()?);
-    git(dir, &["log", "--oneline", "--no-decorate", &range, "--"])
+    git(
+        &checkout(h)?,
+        &["log", "--oneline", "--no-decorate", &range, "--"],
+    )
 }
 
 /// One line per handoff, for `list` and `status`.
@@ -916,6 +1053,19 @@ pub fn reply(h: &Handoff, text: &str) -> Result<PathBuf> {
 /// The agent's arguments to continue a handoff with a reply.
 pub fn resume_args(h: &Handoff, reply: &Path) -> Vec<String> {
     match h.meta.agent {
+        // No session ever reported: there is none to resume, so one starts with the brief and the follow-ups.
+        Agent::Claude if h.meta.terminal_session.is_none() => {
+            let mut a = agent_args(h);
+            if let Some(prompt) = a.last_mut() {
+                let replies: Vec<String> = (2..1000)
+                    .map(|n| folder(&h.meta.id).join(format!("brief-{n}.md")))
+                    .take_while(|p| p.exists())
+                    .map(|p| p.display().to_string())
+                    .collect();
+                let _ = write!(prompt, " Then read {}.", replies.join(", "));
+            }
+            a
+        }
         Agent::Claude => vec![
             "--resume".into(),
             h.meta.id.clone(),

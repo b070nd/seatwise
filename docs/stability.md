@@ -16,7 +16,8 @@ From 1.0 on, these change only with a new major version:
   `seat hook prompt|tool <seat> --contract 1`, exit 2 to block, JSON on stdout to warn or ask. A new contract can come
   with a minor release; `seat run` then puts the hooks back, and `seat doctor` names seats still on the old one.
 - **Environment.** The variables seatwise reads (`SEATWISE_CONFIG`, `SEATWISE_DATA`, `SEATWISE_FORCE`,
-  `SEATWISE_REVEAL`, `SEATWISE_CLAUDE`, `SEATWISE_CODEX`) and sets for a session (`SEATWISE_SEAT`, `SEATWISE_PRESET`).
+  `SEATWISE_REVEAL`, `SEATWISE_CLAUDE`, `SEATWISE_CODEX`) and sets for a session (`SEATWISE_SEAT`, `SEATWISE_PRESET`,
+  `SEATWISE_HANDOFF`).
 
 Not covered: teams (roles, rules, the task board, the vault, `seat team`), which are experimental, the TUI, the sentinel's rules, the built-in presets and usage profiles, the settings catalog, and the
 desktop app support, which follows whatever the Claude desktop app does and is best effort.

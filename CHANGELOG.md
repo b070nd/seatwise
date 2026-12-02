@@ -22,7 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   a brief and opens the session (its own git worktree by default); hooks given to that session only keep its status
   and write a summary from its last message, commits, changes and logged calls; `status`, `list`, `show`, `watch`,
   `reply` and `close` read and continue it. New skill `/seatwise:handoff` (run `seat skills install`) and
-  `[handoff]` config. Codex seats get the brief as their first prompt only.
+  `[handoff]` config; logging those sessions' calls is opt-in. Codex seats get the brief as their first prompt only.
 - `seat clean`: reports caches, leftovers of removed seats, config and desktop data folders no seat uses, sessions of
   projects that are gone, and what each seat takes up. `--apply` (with `--orphans`, `--stale`) moves them to the trash
   and never deletes; `--keychain` lists whose each Claude Code login item in the macOS keychain is, by name only.

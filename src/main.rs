@@ -1328,7 +1328,7 @@ fn handoff_hook(id: &str, event: HandoffEvent, raw: &str) {
     };
     let input = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
     match seatwise::handoff::hook(id, event, &input) {
-        // For Claude Code, not for reading: the brief goes back as it was written (it is already redacted).
+        // Claude Code's input: the brief as added context (redacted when it was written, and again here).
         Ok(Some(out)) => outln!("{out}"),
         Ok(None) => {}
         Err(e) => seatwise::runlog::hook_event(&format!("handoff {id}: {e:#}")),
@@ -1362,9 +1362,12 @@ fn open_handoff(cfg: &Config, dir: &std::path::Path, words: &[String], print: bo
 fn run_handoff(cmd: HandoffCmd, exe: &std::path::Path) -> Result<()> {
     use seatwise::handoff;
     let cfg = Config::load()?;
-    let profiles = |with: Vec<String>| {
-        if with.is_empty() {
+    // `[terminal] profile` is made of Claude Code settings.
+    let profiles = |with: Vec<String>, agent: seatwise::config::Agent| {
+        if with.is_empty() && agent == seatwise::config::Agent::Claude {
             cfg.terminal.profile.iter().cloned().collect()
+        } else if with.is_empty() {
+            Vec::new()
         } else {
             with
         }
@@ -1437,7 +1440,7 @@ fn run_handoff(cmd: HandoffCmd, exe: &std::path::Path) -> Result<()> {
             let words = seatwise::term::handoff_words(
                 exe,
                 &h.meta.seat,
-                &profiles(with),
+                &profiles(with, h.meta.agent),
                 &h.meta.id,
                 &handoff::agent_args(&h),
             );
@@ -1516,7 +1519,7 @@ fn run_handoff(cmd: HandoffCmd, exe: &std::path::Path) -> Result<()> {
             let words = seatwise::term::handoff_words(
                 exe,
                 &h.meta.seat,
-                &profiles(with),
+                &profiles(with, h.meta.agent),
                 &id,
                 &handoff::resume_args(&h, &file),
             );

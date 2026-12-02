@@ -442,7 +442,7 @@ impl Default for HandoffOptions {
     fn default() -> Self {
         Self {
             worktree: Worktree::Always,
-            log_operations: true,
+            log_operations: false,
             summary_timeout: 10,
             keep_days: 30,
         }

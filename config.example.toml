@@ -106,7 +106,7 @@ preset_apply = "session"
 # `seat handoff` hands work from a dialog to a terminal session on the same seat and reads the summary back.
 # [handoff]
 # worktree = "always"                # the terminal session's own git worktree: auto (dirty checkout), always, never
-# log_operations = true              # keep that session's calls in operations.log, for the summary
+# log_operations = true              # off by default: keep that session's calls in operations.log, for the summary
 # summary_timeout = 10               # seconds its end hook may take (1 to 60)
 # keep_days = 30                     # finished handoffs are forgotten after this; 0 keeps them
 
