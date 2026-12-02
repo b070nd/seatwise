@@ -349,7 +349,8 @@ $ seat sandbox frontier write        # or read, full, off
 | `seat ps [--json]` | The agent sessions running now, by seat, with each one's settings fingerprint |
 | `seat explain [path] [--seat s] [--with p] [--json]` | What a session in a folder would run with: group, preset, each settings layer, and which layer set each value |
 | `seat check [seat] [--json]` | Looks one seat over for the folder you are in; exits 1 when a check fails. See [Checks before a session](#checks-before-a-session) |
-| `seat usage [seats]...` | How much of each seat's 5-hour and weekly limits is used (see [Plans and usage](presets.md#plans-and-usage)) |
+| `seat usage [seats]...` | How much of each seat's 5-hour and weekly limits is used, and where that is heading (see [Plans and usage](presets.md#plans-and-usage)) |
+| `seat usage --history [seats]...` | Tokens and cost per seat (one seat: per day), read by [ccusage](https://github.com/ryoppippi/ccusage) from that seat's logs. seatwise doesn't install it |
 | `seat statusline [--seat s] [--then cmd]` | Claude Code's status line: seat, preset or profile, 5-hour, weekly and context use, from what Claude Code passes in (no API calls). See [Status line](#status-line) |
 | `seat statusline install <seat>` / `uninstall <seat>` | Sets it in the seat's `settings.json`, or puts the previous status line back |
 

@@ -518,6 +518,20 @@ pub fn agent_binary(agent: Agent) -> Result<PathBuf> {
     let me = std::env::current_exe()
         .ok()
         .and_then(|p| dunce::canonicalize(p).ok());
+    let shim_dir = crate::folders::key_string(&crate::shim::dir());
+    let found = on_path(name).find(|p| {
+        p.parent()
+            .is_none_or(|d| crate::folders::key_string(d) != shim_dir)
+            && dunce::canonicalize(p).ok() != me
+    });
+    match found {
+        Some(p) => Ok(p),
+        None => bail!("{name} was not found in PATH (install it, or set {override_var})"),
+    }
+}
+
+/// The programs called `name` in PATH, first first.
+pub fn on_path(name: &str) -> impl Iterator<Item = PathBuf> {
     let exts: Vec<String> = if cfg!(windows) {
         std::env::var("PATHEXT")
             .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into())
@@ -527,19 +541,17 @@ pub fn agent_binary(agent: Agent) -> Result<PathBuf> {
     } else {
         vec![String::new()]
     };
-    let shim_dir = crate::folders::key_string(&crate::shim::dir());
-    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-        if crate::folders::key_string(&dir) == shim_dir {
-            continue;
-        }
-        for ext in &exts {
-            let p = dir.join(format!("{name}{ext}"));
-            if p.is_file() && dunce::canonicalize(&p).ok() != me {
-                return Ok(p);
-            }
-        }
-    }
-    bail!("{name} was not found in PATH (install it, or set {override_var})")
+    let name = name.to_string();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .flat_map(move |dir| {
+            exts.iter()
+                .map(|ext| dir.join(format!("{name}{ext}")))
+                .collect::<Vec<_>>()
+        })
+        .filter(|p| p.is_file())
 }
 
 #[cfg(unix)]

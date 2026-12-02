@@ -114,6 +114,9 @@ impl Pane for Seats {
                             dim(),
                         ));
                     }
+                    if let Some(p) = crate::usage::pace(w, crate::usage::now()) {
+                        spans.push(Span::styled(format!("  {}", p.text()), dim()));
+                    }
                     out.push(Line::from(spans));
                 }
             }

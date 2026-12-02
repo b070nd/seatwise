@@ -61,6 +61,12 @@ fn now() -> (u64, u32) {
     (t.as_secs(), t.subsec_micros())
 }
 
+/// `2026-11-24` (UTC) for seconds since the Unix epoch.
+pub fn date(secs: u64) -> String {
+    let (y, mo, d, ..) = civil(secs);
+    format!("{y:04}-{mo:02}-{d:02}")
+}
+
 /// `2026-11-24 15:04:05` (UTC).
 pub fn stamp() -> String {
     let (y, mo, d, h, mi, s) = civil(now().0);

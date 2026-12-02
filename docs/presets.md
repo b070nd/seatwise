@@ -14,6 +14,20 @@ A usage profile is a few settings merged into the seat's `settings.json` (never 
 effort and extended thinking. `seat profile <seat>` suggests the one that fits the plan, one step lighter when this
 week's limit is mostly used (`--usage`). Define your own as `[profile.<name>]` tables in the config.
 
+`seat usage` asks the endpoint Claude Code's `/usage` uses, with the seat's own login (its `.credentials.json`, or on
+macOS its keychain item, which may ask you to allow access). That endpoint is undocumented and may change. The token
+is sent only there, never shown or stored, and never refreshed: an expired one means starting the seat once.
+
+Each window also shows its **pace**: where it ends up at the reset if it keeps being used as it has been since it
+began ("ahead of pace" when that is past the limit). It is worked out from the one reading, once a tenth of the window
+has passed.
+
+`seat usage --history` hands the past to [ccusage](https://github.com/ryoppippi/ccusage): it runs
+`ccusage claude daily --json` once per Claude seat with that seat's `CLAUDE_CONFIG_DIR` (through
+`npx --no-install` when only npx is there), with its telemetry off (`DO_NOT_TRACK=1`), and prints what it counted.
+The costs are ccusage's estimates at API prices, not what a subscription charges. seatwise doesn't install it, count
+tokens or keep any history of its own.
+
 ### Compaction tiers
 
 How much context a session carries before Claude Code compacts it is its `autoCompactWindow` setting. Less old
@@ -37,10 +51,6 @@ An enforced tier is kept in the seat's `settings.json` (so desktop app sessions 
 is put back on the next start) and passed with every session seatwise starts, where it beats project and local
 settings. Claude Code caps the window at the model's own, so on a 200K model every tier above it compacts at 200K.
 The tiers are profiles too: a preset can list one in its `profiles`.
-
-`seat usage` asks the endpoint Claude Code's `/usage` uses, with the seat's own login (its `.credentials.json`, or on
-macOS its keychain item, which may ask you to allow access). That endpoint is undocumented and may change. The token
-is sent only there, never shown or stored, and never refreshed: an expired one means starting the seat once.
 
 ## Presets and folder groups
 

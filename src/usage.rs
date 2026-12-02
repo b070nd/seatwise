@@ -242,8 +242,79 @@ pub fn short_time(t: &str) -> String {
     }
 }
 
-/// One line per window: `5h  23%  ████░░░░░░░░  resets 2026-11-22 14:05 UTC`.
-pub fn render(usage: &Usage) -> Vec<String> {
+/// Seconds since the Unix epoch for `2026-11-22T14:05:00Z` (fractions and `+hh:mm` offsets allowed).
+fn epoch(t: &str) -> Option<i64> {
+    let num = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, s) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    // Howard Hinnant's civil-to-days.
+    let y = y - i64::from(m <= 2);
+    let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let zone = t
+        .get(19..)?
+        .trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let offset = match zone.get(..1) {
+        Some(sign @ ("+" | "-")) => {
+            let secs = zone.get(1..3)?.parse::<i64>().ok()? * 3600
+                + zone.get(4..6)?.parse::<i64>().ok()? * 60;
+            if sign == "+" { secs } else { -secs }
+        }
+        _ => 0,
+    };
+    Some(days * 86_400 + h * 3600 + mi * 60 + s - offset)
+}
+
+/// Where a window is heading if it keeps being used as it has been since it began.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pace {
+    /// Percent used by the reset.
+    pub projected: f64,
+    /// More is used than the share of the window that has passed.
+    pub ahead: bool,
+}
+
+impl Pace {
+    pub fn text(&self) -> String {
+        if self.ahead && self.projected > 100.0 {
+            format!("ahead of pace: ~{:.0}% by reset", self.projected)
+        } else {
+            format!("on pace for ~{:.0}% by reset", self.projected)
+        }
+    }
+}
+
+/// The pace of a window, from this one reading. None for a window of unknown length, before a tenth of it has passed
+/// (too little to go on), and once its reset is past.
+pub fn pace(w: &Window, now: i64) -> Option<Pace> {
+    let length = if w.name.starts_with("five_hour") {
+        5.0 * 3600.0
+    } else if w.name.starts_with("seven_day") {
+        7.0 * 86_400.0
+    } else {
+        return None;
+    };
+    let left = (epoch(w.resets_at.as_deref()?)? - now) as f64;
+    let passed = 1.0 - left / length;
+    if left <= 0.0 || !(0.1..=1.0).contains(&passed) {
+        return None;
+    }
+    Some(Pace {
+        projected: w.utilization / passed,
+        ahead: w.utilization > passed * 100.0,
+    })
+}
+
+/// Seconds since the Unix epoch, now.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// One line per window: `5h  23%  ████░░░░░░░░  resets 2026-11-22 14:05 UTC  on pace for ~46% by reset`.
+pub fn render(usage: &Usage, now: i64) -> Vec<String> {
     usage
         .windows
         .iter()
@@ -255,8 +326,11 @@ pub fn render(usage: &Usage) -> Vec<String> {
                 .as_deref()
                 .map(|r| format!("  resets {}", short_time(r)))
                 .unwrap_or_default();
+            let pace = pace(w, now)
+                .map(|p| format!("  {}", p.text()))
+                .unwrap_or_default();
             format!(
-                "{:<8} {:>4.0}%  {bar}{reset}",
+                "{:<8} {:>4.0}%  {bar}{reset}{pace}",
                 window_label(&w.name),
                 w.utilization
             )
@@ -282,9 +356,36 @@ mod tests {
         assert_eq!(names, ["five_hour", "seven_day", "seven_day_opus"]);
         assert_eq!(u.weekly(), Some(61.0));
         assert_eq!(window_label("seven_day_opus"), "7d opus");
-        let lines = render(&u);
+        let lines = render(&u, 0);
         assert!(
             lines[1].contains("40%") && lines[1].contains("resets 2026-11-25 08:00 UTC"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn pace_projects_each_window_to_its_reset() {
+        let now = epoch("2026-11-22T12:00:00Z").unwrap();
+        assert_eq!(epoch("1970-01-02T00:00:00Z"), Some(86_400));
+        assert_eq!(epoch("2026-11-22T14:00:00.123456+02:00"), Some(now));
+        let u = Usage::parse(&json!({
+            // Half the 5 hours gone, 60% used: on the way to 120%.
+            "five_hour": { "utilization": 60.0, "resets_at": "2026-11-22T14:30:00Z" },
+            // 3.5 of 7 days gone, 20% used: 40% by the reset.
+            "seven_day": { "utilization": 20.0, "resets_at": "2026-11-26T00:00:00Z" },
+            // Too early in the window to say anything.
+            "seven_day_opus": { "utilization": 5.0, "resets_at": "2026-11-29T11:00:00Z" },
+            // The reset is past: the reading is stale.
+            "seven_day_sonnet": { "utilization": 5.0, "resets_at": "2026-11-22T11:00:00Z" }
+        }));
+        let lines = render(&u, now);
+        assert!(
+            lines[0].ends_with("ahead of pace: ~120% by reset"),
+            "{lines:?}"
+        );
+        assert!(lines[1].ends_with("on pace for ~40% by reset"), "{lines:?}");
+        assert!(
+            !lines[2].contains("pace") && !lines[3].contains("pace"),
             "{lines:?}"
         );
     }

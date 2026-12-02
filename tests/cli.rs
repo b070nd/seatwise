@@ -1654,6 +1654,100 @@ fn usage_reads_the_seats_own_login_and_never_prints_it() {
     assert!(t.contains("expired"), "{t}");
 }
 
+/// A folder with a fake `name` that notes the config folder and arguments it got, then answers like ccusage.
+#[cfg(unix)]
+fn fake_history_tool(e: &Env, dir: &str, name: &str, log: &std::path::Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = e.home.join(dir);
+    fs::create_dir_all(&bin).unwrap();
+    let file = bin.join(name);
+    fs::write(
+        &file,
+        format!(
+            "#!/bin/sh\necho \"$CLAUDE_CONFIG_DIR $DO_NOT_TRACK $*\" >> '{}'\n\
+             echo '{{\"daily\":[{{\"date\":\"2020-01-02\",\"totalTokens\":1500000,\"totalCost\":2.5}},\
+             {{\"date\":\"2020-01-03\",\"inputTokens\":300,\"outputTokens\":200,\"totalCost\":0.25}}]}}'\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+#[cfg(unix)]
+#[test]
+fn usage_history_asks_ccusage_once_per_seat() {
+    let e = setup();
+    let log = e.home.join("ccusage.log");
+    let bin = fake_history_tool(&e, "bin", "ccusage", &log);
+    let out = e
+        .seat("", &["usage", "--history"])
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    let t = text(&out);
+    assert!(out.status.success(), "{t}");
+    for seat in ["a", "b"] {
+        assert!(
+            t.lines()
+                .any(|l| l.starts_with(seat) && l.contains("1.5M") && l.contains("$2.75")),
+            "{t}"
+        );
+    }
+    let asked = fs::read_to_string(&log).unwrap();
+    assert_eq!(asked.lines().count(), 2, "{asked}");
+    for (line, dir) in asked.lines().zip([".seat-a", ".seat-b"]) {
+        assert!(line.contains(dir), "{asked}");
+        assert!(line.ends_with(" 1 claude daily --json"), "{asked}");
+    }
+
+    // One seat: its days.
+    let t = text(
+        &e.seat("", &["usage", "--history", "a"])
+            .env("PATH", &bin)
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        t.contains("2020-01-02") && t.contains("2020-01-03") && t.contains("$0.25"),
+        "{t}"
+    );
+
+    // Without ccusage, npx runs it only if it is already there.
+    fs::remove_file(&log).unwrap();
+    let npx = fake_history_tool(&e, "npx-bin", "npx", &log);
+    let out = e
+        .seat("", &["usage", "--history", "a"])
+        .env("PATH", &npx)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let asked = fs::read_to_string(&log).unwrap();
+    assert!(
+        asked.contains(" --no-install ccusage claude daily --json"),
+        "{asked}"
+    );
+}
+
+#[test]
+fn usage_history_without_ccusage_says_how_to_get_it() {
+    let e = setup();
+    let empty = e.home.join("empty-bin");
+    fs::create_dir_all(&empty).unwrap();
+    let out = e
+        .seat("", &["usage", "--history", "a"])
+        .env("PATH", &empty)
+        .output()
+        .unwrap();
+    let t = text(&out);
+    assert!(!out.status.success(), "{t}");
+    assert!(
+        t.contains("npm install -g ccusage") && t.contains("doesn't install"),
+        "{t}"
+    );
+}
+
 #[test]
 fn term_prints_the_command_for_the_desktop_project_and_seat() {
     let e = setup_with(r#"terminal.profile = "light""#);

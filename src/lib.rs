@@ -16,6 +16,7 @@ pub mod error;
 pub mod flow;
 pub mod folders;
 pub mod guard;
+pub mod history;
 pub mod home;
 pub mod hybrid;
 pub mod init;

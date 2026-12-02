@@ -196,8 +196,14 @@ enum Cmd {
         /// read, write, full or off
         level: Option<String>,
     },
-    /// How much of each seat's 5-hour and weekly limits is used (asks Anthropic with each seat's own login)
-    Usage { seats: Vec<String> },
+    /// How much of each seat's 5-hour and weekly limits is used, and where that is heading (asks Anthropic with each
+    /// seat's own login)
+    Usage {
+        seats: Vec<String>,
+        /// Tokens and cost per day instead, read from each seat's local logs by ccusage, if you have it
+        #[arg(long)]
+        history: bool,
+    },
     /// Bring setup over from another tool
     Import {
         #[command(subcommand)]
@@ -2001,7 +2007,7 @@ fn run(cmd: Cmd) -> Result<i32> {
                         outln!("  extra usage is on: use beyond the plan is billed");
                     }
                     if let Some(u) = &live {
-                        for line in usage::render(u) {
+                        for line in usage::render(u, usage::now()) {
                             outln!("  {line}");
                         }
                     }
@@ -2019,15 +2025,18 @@ fn run(cmd: Cmd) -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Usage { seats } => {
+        Cmd::Usage { seats, history } => {
             let cfg = Config::load()?;
+            if history {
+                return seatwise::history::show(&pick_seats(&cfg, &seats)?);
+            }
             let mut failed = false;
             for seat in pick_seats(&cfg, &seats)? {
                 match usage::fetch(seat) {
                     Ok(u) if u.windows.is_empty() => outln!("{}: no limits reported", seat.name),
                     Ok(u) => {
                         outln!("{}", seat.name);
-                        for line in usage::render(&u) {
+                        for line in usage::render(&u, usage::now()) {
                             outln!("  {line}");
                         }
                     }

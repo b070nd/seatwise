@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
 
 ### Added
+- `seat usage` and the TUI show each window's pace: where it ends up at the reset at the rate used so far.
+- `seat usage --history [seat]`: tokens and cost per seat, read from the seat's logs by ccusage if you have it.
 - `seat team quickstart <lead> <team>`: a first two-seat team in a shared folder with one task run through it, shown
   before anything is written; `--teardown` takes back what it added, and `--demo` walks the board with two throwaway
   seats, without logins or changes.
