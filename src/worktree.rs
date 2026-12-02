@@ -54,27 +54,24 @@ fn refused(message: String) -> anyhow::Error {
     UserError::new(message).code(Code::Refused).into()
 }
 
-/// What stops a worktree of the repository at `root` for `seat`: it holds the whole repository, and inside it the
-/// folder guard sees the repository's owner, not the owners of folders configured below it.
-fn check_owners(cfg: &Config, seat: &Seat, dir: &Path, root: &Path) -> Result<()> {
+/// What stops a worktree of the repository at `root`, whose git directory belongs to the checkout `store`, for `seat`:
+/// it holds the whole repository, and inside it the folder guard sees the repository's owner, not the owners of folders
+/// configured below it.
+fn check_owners(cfg: &Config, seat: &Seat, dir: &Path, root: &Path, store: &Path) -> Result<()> {
     let level = cfg.enforcement_of(seat);
     if level == Enforcement::Off {
         return Ok(());
     }
     let strict = level == Enforcement::Strict;
     if strict {
-        for place in [dir, root] {
+        for place in [dir, root, store] {
             if let Err(r) = guard::check_start(cfg, seat, place) {
                 return Err(refused(r.message));
             }
         }
     }
     // A linked worktree holds what its main checkout does, so folders below either count.
-    let main = folders::worktree_main(root);
-    let tops: Vec<_> = std::iter::once(root)
-        .chain(main.as_deref())
-        .map(|p| folders::key(&folders::normalize(p, root)))
-        .collect();
+    let tops = [root, store].map(|p| folders::key(&folders::normalize(p, root)));
     for f in &cfg.folders {
         let path = folders::normalize(&paths::expand(&f.path), &paths::home());
         let key = folders::key(&path);
@@ -111,6 +108,8 @@ pub fn for_task(cfg: &Config, seat: &Seat, dir: &Path, id: &str) -> Result<Tree>
         bail!(UserError::new(format!("'{id}' is not a task id")));
     }
     let dir = folders::normalize(dir, &paths::home());
+    // Says why git can't be run here, where reading from it would only come back empty.
+    git::command(&dir)?;
     let repo = git::read(&dir, &["rev-parse", "--show-toplevel"])
         .with_context(|| format!("{} is not a git repository", paths::contract(&dir)))?;
     let repo = folders::normalize(Path::new(&repo), &dir);
@@ -122,7 +121,7 @@ pub fn for_task(cfg: &Config, seat: &Seat, dir: &Path, id: &str) -> Result<Tree>
             paths::contract(&repo)
         )));
     }
-    if git::conditional_includes(&repo) {
+    if git::conditional_includes(&repo)? {
         bail!(refused(format!(
             "the git config of {} has includeIf entries, which can't be checked before the worktree exists",
             paths::contract(&repo)
@@ -130,7 +129,15 @@ pub fn for_task(cfg: &Config, seat: &Seat, dir: &Path, id: &str) -> Result<Tree>
     }
     let head = git::read(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"])
         .with_context(|| format!("{} has no commit yet", paths::contract(&repo)))?;
-    check_owners(cfg, seat, &dir, &repo)?;
+    // A `.git` file can say the repository is anywhere: whoever owns it there has a say too.
+    let common = git::read(&repo, &["rev-parse", "--git-common-dir"])
+        .with_context(|| format!("{} has no git directory", paths::contract(&repo)))?;
+    let common = folders::normalize(Path::new(&common), &repo);
+    let store = match common.file_name() {
+        Some(n) if n == ".git" => common.parent().unwrap_or(&common),
+        _ => &common,
+    };
+    check_owners(cfg, seat, &dir, &repo, store)?;
     let holder = repo.join(HOLDER);
     let root = holder.join(id);
     let branch = format!("seat/{id}");
@@ -157,7 +164,7 @@ pub fn for_task(cfg: &Config, seat: &Seat, dir: &Path, id: &str) -> Result<Tree>
             )));
         }
     } else {
-        ignore_holder(&repo)?;
+        ignore_holder(&common)?;
         add(&repo, &root, &branch, resumed.then_some(&full), &head)?;
     }
     let base = git::read(&repo, &["merge-base", &head, &full]).unwrap_or(head);
@@ -175,11 +182,8 @@ pub fn for_task(cfg: &Config, seat: &Seat, dir: &Path, id: &str) -> Result<Tree>
 }
 
 /// Keep the worktrees out of the repository's status, without touching a tracked file.
-fn ignore_holder(root: &Path) -> Result<()> {
-    let Some(common) = git::read(root, &["rev-parse", "--git-common-dir"]) else {
-        return Ok(());
-    };
-    let file = root.join(common).join("info/exclude");
+fn ignore_holder(common: &Path) -> Result<()> {
+    let file = common.join("info/exclude");
     let line = format!("/{HOLDER}/");
     // Writing through a link a session left there would change a file somewhere else.
     for p in [file.parent(), Some(file.as_path())].into_iter().flatten() {
@@ -211,12 +215,12 @@ fn ignore_holder(root: &Path) -> Result<()> {
 fn add(repo: &Path, path: &Path, branch: &str, kept: Option<&String>, head: &str) -> Result<()> {
     if kept.is_some() {
         // Forget the registration a deleted worktree left; fails, harmlessly, when there is none.
-        let _ = git::command(repo)
+        let _ = git::command(repo)?
             .args(["worktree", "remove"])
             .arg(path)
             .output();
     }
-    let mut cmd = git::command(repo);
+    let mut cmd = git::command(repo)?;
     cmd.args(["worktree", "add"]);
     if kept.is_some() {
         cmd.arg(path).arg(branch);

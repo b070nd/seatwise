@@ -1,13 +1,22 @@
 //! git as seatwise runs it itself, outside any session's sandbox: no hook, content filter, fsmonitor or transport
 //! runs. A session can write to its repository and its config, so nothing they name is to be trusted.
 
+use crate::error::{Code, UserError};
+use crate::paths;
+use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::Command;
 
 /// git in `dir`, with the programs a config can name switched off. Filters of the person's own, such as Git LFS, are
-/// off too: they read the repository's settings, which can name programs of their own.
-pub fn command(dir: &Path) -> Command {
-    let mut cmd = bare(dir);
+/// off too: they read the repository's settings, which can name programs of their own. Fails when it can't be told for
+/// certain what to switch off.
+pub fn command(dir: &Path) -> Result<Command> {
+    command_reaching(dir, &[])
+}
+
+/// [`command`] for one that also runs git inside the checkouts `also`, which can have config of their own.
+pub fn command_reaching(dir: &Path, also: &[&Path]) -> Result<Command> {
+    let mut cmd = bare(dir)?;
     // Passed in the environment: a name can hold anything, an `=` included.
     let mut n = 0;
     let mut set = |cmd: &mut Command, key: String, value: &str| {
@@ -17,7 +26,11 @@ pub fn command(dir: &Path) -> Command {
         cmd.env("GIT_CONFIG_COUNT", n.to_string());
     };
     cmd.env("GIT_CONFIG_COUNT", "0");
-    for (_, key) in keys(dir, "^(filter|hook)\\.") {
+    let mut found = Vec::new();
+    for place in std::iter::once(&dir).chain(also) {
+        found.extend(keys(place, &["filter", "hook"])?);
+    }
+    for (_, key) in found {
         let Some((section, (name, _))) = key
             .split_once('.')
             .and_then(|(s, rest)| Some((s, rest.rsplit_once('.')?)))
@@ -37,12 +50,12 @@ pub fn command(dir: &Path) -> Command {
             set(&mut cmd, format!("hook.{name}.enabled"), "false");
         }
     }
-    cmd
+    Ok(cmd)
 }
 
 /// What a command printed, or None when it failed.
 pub fn read(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = command(dir).args(args).output().ok()?;
+    let out = command(dir).ok()?.args(args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
@@ -56,45 +69,63 @@ pub fn changes(dir: &Path) -> Option<String> {
 
 /// Whether the repository's own config applies other files on a condition, such as the branch or the worktree. What
 /// those hold can't be seen from outside the place they apply in.
-pub fn conditional_includes(dir: &Path) -> bool {
-    keys(dir, "^includeif\\.")
+pub fn conditional_includes(dir: &Path) -> Result<bool> {
+    Ok(keys(dir, &["includeif"])?
         .iter()
-        .any(|(scope, _)| matches!(scope.as_str(), "local" | "worktree"))
+        .any(|(scope, _)| matches!(scope.as_str(), "local" | "worktree")))
 }
 
-/// The configured keys matching `pattern`, each with its scope.
-fn keys(dir: &Path, pattern: &str) -> Vec<(String, String)> {
-    let out = bare(dir)
-        .args([
-            "config",
-            "--null",
-            "--show-scope",
-            "--name-only",
-            "--get-regexp",
-            pattern,
-        ])
+/// The configured keys of the `sections`, each with its scope.
+fn keys(dir: &Path, sections: &[&str]) -> Result<Vec<(String, String)>> {
+    // Everything is listed and picked out here: git's own pattern matching passes over a name that isn't text.
+    let out = bare(dir)?
+        .args(["config", "--null", "--show-scope", "--name-only", "--list"])
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    let mut fields = out.split('\0');
+        .context("running git")?;
+    if !out.status.success() {
+        bail!(UserError::new(format!(
+            "git couldn't list the config that applies in {}",
+            paths::contract(dir)
+        )));
+    }
+    let mut fields = out.stdout.split(|b| *b == 0);
     let mut found = Vec::new();
     while let (Some(scope), Some(key)) = (fields.next(), fields.next()) {
-        found.push((scope.to_string(), key.to_string()));
+        let section = key.split(|b| *b == b'.').next().unwrap_or_default();
+        if !sections.iter().any(|s| s.as_bytes() == section) {
+            continue;
+        }
+        // A name read loosely would be switched off under another name than its own.
+        let Ok(key) = std::str::from_utf8(key) else {
+            bail!(
+                UserError::new(format!(
+                    "the git config that applies in {} has a name that is not UTF-8",
+                    paths::contract(dir)
+                ))
+                .code(Code::Refused)
+            );
+        };
+        found.push((String::from_utf8_lossy(scope).into_owned(), key.to_string()));
     }
-    found
+    Ok(found)
 }
 
-fn bare(dir: &Path) -> Command {
-    let hooks = if cfg!(windows) {
-        "core.hooksPath=NUL"
+fn bare(dir: &Path) -> Result<Command> {
+    // A place no hook can be found in. Windows has no `/dev/null`, and a relative name would be looked for in the
+    // repository; below a file, such as this program, there is nothing.
+    let none = if cfg!(windows) {
+        std::env::current_exe().context("finding seatwise's own path")?
     } else {
-        "core.hooksPath=/dev/null"
+        "/dev/null".into()
     };
+    let mut hooks = std::ffi::OsString::from("core.hooksPath=");
+    hooks.push(none);
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
         .args(["--no-optional-locks", "--no-pager"])
-        .args(["-c", "core.fsmonitor=false", "-c", hooks])
+        .args(["-c", "core.fsmonitor=false", "-c"])
+        .arg(hooks)
         .args([
             "-c",
             "log.showSignature=false",
@@ -108,5 +139,5 @@ fn bare(dir: &Path) -> Command {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .stdin(std::process::Stdio::null());
-    cmd
+    Ok(cmd)
 }

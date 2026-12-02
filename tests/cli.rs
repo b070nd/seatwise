@@ -5471,6 +5471,26 @@ fn handoff_sessions_report_back_through_their_hooks() {
             .join(format!("data/handoff/{id}/summary-1.md"))
             .is_file()
     );
+    // Config only the worktree reads is looked at too: removing it runs git status there.
+    let ran = e.home.join("ran");
+    git(&project, &["config", "extensions.worktreeConfig", "true"]);
+    fs::write(project.join(".git/info/attributes"), "a.txt filter=mark\n").unwrap();
+    git(
+        &tree,
+        &[
+            "config",
+            "--worktree",
+            "filter.mark.clean",
+            &format!("touch '{}'; cat", ran.display()),
+        ],
+    );
+    fs::write(tree.join("a.txt"), "one\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(tree.join("a.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
     // Closing keeps a worktree with loose files, and removes a clean one only when asked.
     let out = e
         .seat("proj-a", &["handoff", "close", &id, "--remove-worktree"])
@@ -5492,6 +5512,7 @@ fn handoff_sessions_report_back_through_their_hooks() {
         .output()
         .unwrap());
     assert!(!tree.exists());
+    assert!(!ran.exists(), "the worktree's filter ran");
     assert!(ok(&e.seat("proj-a", &["handoff", "list"]).output().unwrap()).contains("closed"));
 }
 
@@ -6062,6 +6083,52 @@ fn a_task_worktree_is_refused_where_git_could_be_led_to_run_or_write_elsewhere()
     }
     refused("git couldn't add the worktree");
     assert!(!fetched.exists(), "the repository's remote command ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_filter_whose_name_cannot_be_switched_off_for_certain_stops_the_worktree() {
+    let e = team_env();
+    let project = e.home.join("proj-b");
+    repo_at(&project);
+    fs::write(project.join(".gitattributes"), b"*.txt filter=\xff\n").unwrap();
+    git(&project, &["add", ".gitattributes"]);
+    git(&project, &["commit", "-qm", "attributes"]);
+    let ran = e.home.join("ran");
+    let mut config = fs::read(project.join(".git/config")).unwrap();
+    config.extend_from_slice(b"[filter \"\xff\"]\n\tsmudge = \"touch '");
+    config.extend_from_slice(ran.to_str().unwrap().as_bytes());
+    config.extend_from_slice(b"'; cat\"\n");
+    fs::write(project.join(".git/config"), config).unwrap();
+    let (_, task, said) = work_in(&e, "b", &project, &["--worktree"]);
+    assert!(!ran.exists(), "the repository's filter ran: {said}");
+    assert_eq!(task["status"], "failed", "{task}");
+    assert!(said.contains("not UTF-8"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_file_pointing_at_another_seats_repository_gets_no_worktree() {
+    let e = setup();
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    fs::write(&e.config, format!("{cfg}\n{TEAM}")).unwrap();
+    // proj-b is seat b's; seat a's folder only says its repository is there.
+    let theirs = e.home.join("proj-b");
+    repo_at(&theirs);
+    let mine = e.home.join("proj-a/x");
+    fs::create_dir_all(&mine).unwrap();
+    fs::write(
+        mine.join(".git"),
+        format!("gitdir: {}\n", theirs.join(".git").display()),
+    )
+    .unwrap();
+    let exclude = fs::read(theirs.join(".git/info/exclude")).unwrap();
+    let (_, task, said) = work_in(&e, "a", &mine, &["--worktree"]);
+    assert_eq!(task["status"], "failed", "{task}");
+    assert!(said.contains("belongs to seat 'b'"), "{said}");
+    assert!(!mine.join(".worktrees").exists(), "{said}");
+    assert_eq!(fs::read(theirs.join(".git/info/exclude")).unwrap(), exclude);
+    assert_eq!(git(&theirs, &["branch", "--list", "seat/*"]), "");
 }
 
 #[cfg(unix)]

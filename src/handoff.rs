@@ -1016,7 +1016,17 @@ pub fn close(mut h: Handoff, remove_worktree: bool) -> Result<Vec<String>> {
         if !tree.exists() {
             out.push("no worktree to remove".to_string());
         } else {
-            let done = git::command(&h.meta.project)
+            // git looks over the worktree before removing it, with the config that applies there.
+            if git::conditional_includes(&tree)? {
+                bail!(
+                    UserError::new(format!(
+                        "the git config of {} has includeIf entries; remove the worktree yourself",
+                        paths::contract(&tree)
+                    ))
+                    .code(Code::Refused)
+                );
+            }
+            let done = git::command_reaching(&h.meta.project, &[&tree])?
                 .args(["worktree", "remove"])
                 .arg(&tree)
                 .output()
