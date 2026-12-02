@@ -1143,6 +1143,8 @@ pub struct WorkOptions {
     pub agent_args: Vec<String>,
     /// Each task in a git worktree of its own.
     pub worktree: bool,
+    /// seatwise commits what a finished task left in its worktree.
+    pub commit: bool,
 }
 
 /// Why a task nobody watches would not get to change anything, and what to do about it. None: nothing to say.
@@ -1410,10 +1412,20 @@ fn run_task(
         crate::errln!("warning: seat '{}': {w}", seat.name);
     }
     let mut prompt = work_prompt(task, crate::sandbox::of(cfg, seat).map(|e| e.level));
+    // Read now: the session can change the repository's settings.
+    let before = tree
+        .as_ref()
+        .filter(|_| opts.commit)
+        .map(crate::commit::before);
     if let Some(t) = &tree {
+        let commit = if opts.commit {
+            "Don't commit: seatwise commits what you leave there once the task is done. Name the branch"
+        } else {
+            "Commit your work there, name the branch"
+        };
         prompt.push_str(&format!(
-            "\n\nThis folder is a git worktree made for this task, on branch {}. Commit your work there, name the \
-             branch in your task result, and don't merge it: that is left to a person.",
+            "\n\nThis folder is a git worktree made for this task, on branch {}. {commit} in your task result, and \
+             don't merge it: that is left to a person.",
             t.branch
         ));
     }
@@ -1462,10 +1474,41 @@ fn run_task(
     } else {
         crate::outln!("seat '{}': {} finished", seat.name, task.id);
     }
+    let done = after.as_ref().is_some_and(|t| t.status == Status::Done);
     if let Some(t) = &tree {
-        report_branch(cfg, seat, &task.id, t)?;
+        let committed = before.map(|before| {
+            let ended = if !done {
+                Err("the task did not end done".to_string())
+            } else if code != Some(0) {
+                Err(match code {
+                    Some(c) => format!("the session ended with exit {c}"),
+                    None => "the session was stopped".to_string(),
+                })
+            } else {
+                Ok(())
+            };
+            ended
+                .and(before)
+                .and_then(|b| {
+                    let title: String = task
+                        .title
+                        .chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect();
+                    let message =
+                        format!("{title}\n\nTeam task {}, committed by seatwise.", task.id);
+                    b.commit(
+                        &Config::load().map_err(|e| format!("{e:#}"))?,
+                        seat,
+                        t,
+                        &message,
+                    )
+                })
+                .unwrap_or_else(|why| format!("not committed: {why}"))
+        });
+        report_branch(cfg, seat, &task.id, t, committed.as_deref())?;
     }
-    Ok(after.is_some_and(|t| t.status == Status::Done))
+    Ok(done)
 }
 
 /// Say where a task's work is: here, in the task's result, and to the seat that handed it over.
@@ -1474,8 +1517,12 @@ fn report_branch(
     seat: &crate::config::Seat,
     id: &str,
     tree: &crate::worktree::Tree,
+    committed: Option<&str>,
 ) -> Result<()> {
-    let report = tree.report();
+    let mut report = tree.report();
+    if let Some(c) = committed {
+        report = format!("{report}. {c}");
+    }
     crate::outln!("seat '{}': {id}: {report}", seat.name);
     let Some(mut task) = board::task(id) else {
         return Ok(());

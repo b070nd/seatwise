@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- `seat team work --worktree --commit`: once a task is done, seatwise commits what its session left on the task's
+  branch, without running hooks or filters, and lists the files in the task's result. When in doubt it leaves the work
+  uncommitted and says why. Off unless asked for.
+
 ### Changed
 - What only a person may do (removing a seat, cleaning up, sandboxes, the vault, approving requests, setting the team
   up or off, moving sessions, restarting desktop apps) now exits 3 (refused) instead of 1 when a session asks, and so

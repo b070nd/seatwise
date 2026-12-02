@@ -557,6 +557,10 @@ enum TeamCmd {
         /// is up to you
         #[arg(long)]
         worktree: bool,
+        /// Once a task is done, seatwise commits what its session left in the worktree, without running hooks or
+        /// filters; in doubt it leaves the work uncommitted and says why
+        #[arg(long, requires = "worktree")]
+        commit: bool,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -4019,11 +4023,13 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
             once,
             every,
             worktree,
+            commit,
             args,
         }) => team::work(
             &seat,
             &team::WorkOptions {
                 worktree,
+                commit,
                 once,
                 every,
                 permission_mode,

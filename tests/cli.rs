@@ -6594,3 +6594,324 @@ fn a_file_linked_from_elsewhere_is_not_copied() {
         .unwrap_or(0);
     assert_eq!(left, 0, "nothing half-copied stays");
 }
+
+/// A claude that runs `body` in the task's folder, then finishes the task (`done` unless the body ends first).
+#[cfg(unix)]
+fn task_claude(e: &Env, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = e.home.join("task-claude");
+    fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    "Team task "*)
+      id=$(printf '%s\n' "$a" | sed -n '1s/^Team task \([^ ]*\) from.*/\1/p')
+      printf '%s\n' "$a"
+      finish() {{ '{seat}' team "$1" "$id" "$2"; }}
+      g() {{ git -c user.name=s -c user.email=s -c commit.gpgsign=false "$@"; }}
+      {body}
+      finish done "worked"
+      exit 0 ;;
+  esac
+done
+exec '{fake}' "$@"
+"#,
+            seat = env!("CARGO_BIN_EXE_seat"),
+            fake = e.fake_claude.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// `team work b --worktree --commit` on a repository `prepare` has set up, with a session doing `body`.
+#[cfg(unix)]
+fn commit_run(
+    prepare: impl FnOnce(&Path),
+    body: &str,
+) -> (Env, PathBuf, String, serde_json::Value, String) {
+    let e = team_env();
+    let project = e.home.join("proj-b");
+    repo_at(&project);
+    git(&project, &["config", "user.name", "Person"]);
+    git(&project, &["config", "user.email", "person"]);
+    prepare(&project);
+    let claude = task_claude(&e, body);
+    let o = e
+        .seat("", &["team", "assign", "b", "write it", "--project"])
+        .arg(&project)
+        .output()
+        .unwrap();
+    let id = task_id(&ok(&o));
+    let o = e
+        .seat(
+            "",
+            &["team", "work", "b", "--once", "--worktree", "--commit"],
+        )
+        .env("SEATWISE_CLAUDE", &claude)
+        .env("GIT_CONFIG_GLOBAL", e.home.join("no-gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    let task = task_json(&e, &id);
+    (e, project, id, task, text(&o))
+}
+
+#[cfg(unix)]
+fn commits_on(project: &Path, id: &str) -> String {
+    git(
+        project,
+        &["rev-list", "--count", &format!("HEAD..seat/{id}")],
+    )
+    .trim()
+    .to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn team_work_commit_commits_what_a_finished_task_left() {
+    use std::os::unix::fs::PermissionsExt;
+    let hooks = |project: &Path| {
+        for name in [
+            "pre-commit",
+            "commit-msg",
+            "reference-transaction",
+            "post-index-change",
+        ] {
+            let hook = project.join(".git/hooks").join(name);
+            fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            fs::write(
+                &hook,
+                format!(
+                    "#!/bin/sh\ntouch '{}'\n",
+                    project.join("../hook-ran").display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(project.join("gone.txt"), "x\n").unwrap();
+        git(
+            project,
+            &["-c", "core.hooksPath=/dev/null", "add", "gone.txt"],
+        );
+        git(
+            project,
+            &["-c", "core.hooksPath=/dev/null", "commit", "-qm", "second"],
+        );
+    };
+    // A setting that says the files are elsewhere changes nothing about what is committed.
+    let (e, project, id, task, said) = commit_run(
+        hooks,
+        "echo two > sub/a.txt; echo new > 'new file.txt'; rm gone.txt; mkdir ../elsewhere; echo no > ../elsewhere/other.txt; git config core.worktree \"$PWD/../elsewhere\"",
+    );
+    git(&project, &["config", "--unset", "core.worktree"]);
+    assert_eq!(task["status"], "done", "{task} {said}");
+    assert!(said.contains("Don't commit"), "{said}");
+    let result = task["result"].as_str().unwrap();
+    assert!(
+        result.contains("seatwise committed 3 files"),
+        "{result} {said}"
+    );
+    assert!(result.contains("new file.txt (new)"), "{result}");
+    assert!(result.contains("gone.txt (deleted)"), "{result}");
+    assert!(result.contains("sub/a.txt"), "{result}");
+    assert!(result.contains("1 new commit"), "{result}");
+    assert!(!result.contains("uncommitted"), "{result}");
+    assert!(!e.home.join("hook-ran").exists(), "a hook ran");
+    let branch = format!("seat/{id}");
+    assert_eq!(commits_on(&project, &id), "1");
+    let log = git(
+        &project,
+        &["log", "-1", "--format=%an|%ae|%cn|%s|%G?", &branch],
+    );
+    assert_eq!(log.trim(), "Person|person|Person|write it|N");
+    let files = git(&project, &["show", "--name-only", "--format=", &branch]);
+    assert!(!files.contains("other.txt"), "{files}");
+    let tree = project.join(".worktrees").join(&id);
+    assert_eq!(git(&tree, &["status", "--porcelain"]).trim(), "");
+    // Nothing merged.
+    assert_eq!(git(&project, &["status", "--porcelain"]).trim(), "");
+    assert_eq!(git(&project, &["rev-list", "--count", "HEAD"]).trim(), "2");
+}
+
+#[test]
+fn team_work_commit_needs_a_worktree() {
+    let e = team_env();
+    let o = e
+        .seat("", &["team", "work", "b", "--once", "--commit"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("--worktree"), "{}", text(&o));
+}
+
+#[cfg(unix)]
+#[test]
+fn team_work_commit_leaves_the_work_alone_when_in_doubt() {
+    let nothing = |_: &Path| {};
+    let lfs = |project: &Path| {
+        fs::write(project.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+        git(project, &["add", ".gitattributes"]);
+        git(project, &["commit", "-qm", "attributes"]);
+    };
+    let anonymous = |project: &Path| {
+        git(project, &["config", "--unset", "user.email"]);
+    };
+    let work = "echo two > sub/a.txt;";
+    type Prepare<'a> = &'a dyn Fn(&Path);
+    let cases: [(Prepare, String, &str); 13] = [
+        (
+            &nothing,
+            format!("{work} finish fail no; exit 0"),
+            "did not end done",
+        ),
+        (&nothing, format!("{work} exit 0"), "did not end done"),
+        (&nothing, format!("{work} finish done ok; exit 7"), "exit 7"),
+        (
+            &nothing,
+            format!("{work} echo 'gitdir: /nowhere' > .git"),
+            "no longer the task's worktree",
+        ),
+        (
+            &nothing,
+            format!("{work} g checkout -q -b other"),
+            "another branch",
+        ),
+        (
+            &nothing,
+            format!("{work} git rev-parse HEAD > \"$(git rev-parse --git-dir)/MERGE_HEAD\""),
+            "under way",
+        ),
+        (
+            &nothing,
+            format!("{work} mkdir \"$(git rev-parse --git-dir)/rebase-merge\""),
+            "under way",
+        ),
+        (&lfs, format!("{work} echo big > x.bin"), "filter"),
+        (
+            &nothing,
+            format!("{work} git init -q inner; g -C inner commit -q --allow-empty -m i"),
+            "nested repository",
+        ),
+        (&anonymous, work.to_string(), "identity"),
+        (
+            &nothing,
+            format!("{work} touch \"$(git rev-parse --git-dir)/index.lock\""),
+            "locked",
+        ),
+        (
+            &nothing,
+            format!("{work} git symbolic-ref \"$(git symbolic-ref HEAD)\" refs/heads/held"),
+            "pointer",
+        ),
+        (
+            &nothing,
+            format!("{work} git update-ref HEAD \"$(g commit-tree 'HEAD^{{tree}}' -m other)\""),
+            "rewritten",
+        ),
+    ];
+    for (prepare, body, says) in cases {
+        let prepare = |p: &Path| {
+            prepare(p);
+            git(p, &["branch", "held"]);
+        };
+        let (_e, project, id, task, said) = commit_run(prepare, &body);
+        let result = task["result"].as_str().unwrap_or_default();
+        assert!(result.contains("not committed: "), "{body}: {task} {said}");
+        assert!(result.contains(says), "{body}: {result}");
+        let main = git(&project, &["rev-list", "--count", "held"]);
+        let head = git(&project, &["rev-list", "--count", "HEAD"]);
+        assert_eq!(main, head, "{body}: another branch moved");
+        if !matches!(says, "pointer" | "rewritten") {
+            assert_eq!(commits_on(&project, &id), "0", "{body}: {said}");
+        }
+        let a = fs::read_to_string(project.join(".worktrees").join(&id).join("sub/a.txt"));
+        assert_eq!(a.unwrap(), "two\n", "the work stays");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn team_work_commit_says_when_there_is_nothing_to_commit() {
+    let (_e, project, id, task, said) = commit_run(|_| {}, "true");
+    let result = task["result"].as_str().unwrap();
+    assert!(result.contains("nothing to commit"), "{result} {said}");
+    assert_eq!(commits_on(&project, &id), "0");
+}
+
+#[cfg(unix)]
+#[test]
+fn team_work_commit_writes_through_no_link_in_the_git_directory() {
+    for log in [
+        "$(git rev-parse --git-common-dir)/logs/refs/heads/$(git symbolic-ref --short HEAD)",
+        "$(git rev-parse --git-dir)/logs/HEAD",
+    ] {
+        for ln in ["ln -sf", "ln -f"] {
+            let body = format!(
+                "echo two > sub/a.txt; echo keep > ../victim; {ln} \"$PWD/../victim\" \"{log}\""
+            );
+            let (_e, project, id, task, said) = commit_run(|_| {}, &body);
+            let result = task["result"].as_str().unwrap();
+            assert!(
+                result.contains("not committed: ") && result.contains("link"),
+                "{body}: {result} {said}"
+            );
+            assert_eq!(
+                fs::read_to_string(project.join(".worktrees/victim")).unwrap(),
+                "keep\n",
+                "{body}"
+            );
+            assert_eq!(commits_on(&project, &id), "0");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn team_work_commit_misses_no_edit_hidden_from_git() {
+    for hide in [
+        "git update-index --assume-unchanged sub/a.txt; echo two > sub/a.txt",
+        "git update-index --skip-worktree sub/a.txt; echo two > sub/a.txt",
+        "git update-index --skip-worktree sub/a.txt; rm sub/a.txt",
+        "echo x > module/file",
+    ] {
+        let module = |project: &Path| {
+            let head = git(project, &["rev-parse", "HEAD"]);
+            let entry = format!("160000,{},module", head.trim());
+            git(project, &["update-index", "--add", "--cacheinfo", &entry]);
+            git(project, &["commit", "-qm", "module"]);
+        };
+        let (_e, project, id, task, said) =
+            commit_run(module, &format!("echo new > new.txt; {hide}"));
+        let result = task["result"].as_str().unwrap();
+        assert!(
+            result.contains("not committed: "),
+            "{hide}: {result} {said}"
+        );
+        assert_eq!(commits_on(&project, &id), "0", "{hide}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn team_work_commit_allows_deleting_a_filtered_file_and_an_empty_submodule() {
+    let prepare = |project: &Path| {
+        fs::write(project.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+        fs::write(project.join("x.bin"), "pointer\n").unwrap();
+        git(project, &["add", ".gitattributes", "x.bin"]);
+        let head = git(project, &["rev-parse", "HEAD"]);
+        let entry = format!("160000,{},module", head.trim());
+        git(project, &["update-index", "--add", "--cacheinfo", &entry]);
+        git(project, &["commit", "-qm", "filtered"]);
+    };
+    let (_e, _project, _id, task, said) = commit_run(prepare, "rm x.bin");
+    let result = task["result"].as_str().unwrap();
+    assert!(
+        result.contains("committed 1 file ") && result.contains("x.bin (deleted)"),
+        "{result} {said}"
+    );
+}

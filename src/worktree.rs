@@ -21,9 +21,37 @@ pub struct Tree {
     pub resumed: bool,
     /// Where the branch left the repository's history.
     base: String,
+    /// The repository it was made from, and that one's git directory.
+    repo: PathBuf,
+    common: PathBuf,
 }
 
 impl Tree {
+    pub(crate) fn full_branch(&self) -> String {
+        format!("refs/heads/{}", self.branch)
+    }
+
+    /// git held to this worktree as it is now, which must be one of the repository's own.
+    pub(crate) fn pinned(&self) -> Result<git::Pinned, String> {
+        let git_dir = git::read(&self.root, &["rev-parse", "--absolute-git-dir"])
+            .map(|d| folders::normalize(Path::new(&d), &self.root))
+            .ok_or("the worktree has no git directory")?;
+        let held = self.common.join("worktrees");
+        if git_dir.parent().map(folders::key) != Some(folders::key(&held)) {
+            return Err("the folder is not a worktree of the repository".into());
+        }
+        Ok(git::Pinned {
+            work_tree: self.root.clone(),
+            git_dir,
+            common: self.common.clone(),
+        })
+    }
+
+    /// What stopped the worktree from being made would still stop it now.
+    pub(crate) fn check_owners(&self, cfg: &Config, seat: &Seat) -> Result<()> {
+        check_owners(cfg, seat, &self.repo, &self.repo, &self.common)
+    }
+
     /// Where the task's work is, for whoever merges it.
     pub fn report(&self) -> String {
         let range = format!("{}..HEAD", self.base);
@@ -250,6 +278,8 @@ pub fn for_task(cfg: &Config, seat: &Seat, dir: &Path, id: &str) -> Result<Tree>
         branch,
         resumed,
         base,
+        repo,
+        common,
     })
 }
 

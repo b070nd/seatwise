@@ -262,7 +262,8 @@ seat team assign dev "Fix the login bug" --then review
 ```
 
 Each seat stays its own account in its own folders. The seats talk only through the team tools, and only as the rules
-allow. A worker can give each task a git worktree of its own (`seat team work dev --worktree`); merging stays yours.
+allow. A worker can give each task a git worktree of its own (`seat team work dev --worktree`, with `--commit` to have
+seatwise commit the work); merging stays yours.
 More in [Teams](docs/teams.md).
 
 Teams are the newest part of seatwise and the least tried. Their commands, config and behavior may change in any 0.x

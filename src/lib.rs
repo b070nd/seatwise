@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod check;
 pub mod claude;
 pub mod clean;
+pub mod commit;
 pub mod compact;
 pub mod config;
 pub mod desktop;

@@ -169,14 +169,30 @@ What this gives you:
   else it is addressed to and has room. The claim stands.
 - **A worktree per task.** `seat team work <seat> --worktree` runs each task in a git worktree of its own,
   `<repository>/.worktrees/<task>` on the branch `seat/<task>`, made from the commit the task's repository is on. The
-  session starts in the same subfolder as the task's folder and is asked to commit there. `acceptEdits` alone doesn't
-  let it run `git commit`: allow that in the seat's preset (`permissions.allow`), or the work stays uncommitted in the
-  worktree. When it ends, the branch is named
+  session starts in the same subfolder as the task's folder and is asked to commit there (unless seatwise is to, below). `acceptEdits` alone doesn't
+  let it run `git commit`: use `--commit`, or allow it in the seat's preset (`permissions.allow`); otherwise the work
+  stays uncommitted in the worktree. When it ends, the branch is named
   in the worker's output, in the task's result and to the seat that handed the task over. A task whose folder is
   no git repository, or one whose git config has `includeIf` entries, fails instead of running in the folder itself. So does one
   whose git directory lies in a folder a strict seat may not start in.
   Content filters don't run for the checkout, so Git LFS files stay pointers until the session fetches them. A branch
   that is already there is picked up, and the worker says so.
+  - **seatwise commits (opt-in).** With `--worktree --commit`, a session is told not to commit. Once its task is done
+    and it ended without error, seatwise commits what it left on the task's branch, so the session needs no leave to
+    run git. Works for Claude Code and Codex seats. The commit has your git identity (read before the session starts),
+    is unsigned, and **no hook has run on it**: nothing the repository would check or rewrite at commit time happened,
+    so run those checks before you merge. The task's result lists the committed files, new and deleted ones marked.
+    Ignored files stay out; everything else that changed goes in, so read the list. Nothing is pushed or merged.
+  - **When in doubt, nothing is committed.** The work stays in the worktree and the result says `not committed:` and
+    why: the task failed or the session ended with an error; the folder is no longer the task's worktree, or another
+    branch is checked out; the branch's history was rewritten or the branch points at another one; a log or object
+    folder in the git directory is a link; a file is marked assume-unchanged or skip-worktree (other than what a sparse
+    checkout leaves out); a merge, rebase,
+    cherry-pick, revert or bisect is under way, or git's index is locked; a changed file has a content `filter`
+    attribute (Git LFS: with filters off the wrong content would be committed); a nested repository or checked out
+    submodule is there, or files were written into a submodule that isn't; git has no `user.name` and `user.email`; or a git step failed.
+    seatwise looks once the session has ended. A process it left running in the background could still change the
+    repository while the commit is made.
   - **Merging stays manual.** seatwise never merges or removes a worktree: `git merge seat/<task>`, then
     `git worktree remove .worktrees/<task>`. A later step of a chain starts from the repository's own commit, so merge
     first if it needs the earlier step's work.
