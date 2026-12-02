@@ -387,11 +387,7 @@ pub fn start(cfg: &Config, s: &Start) -> Result<(Handoff, Option<String>)> {
     let wanted = match mode {
         Worktree::Never => false,
         Worktree::Always => true,
-        Worktree::Auto => git::read(
-            &project,
-            &["status", "--porcelain", "--ignore-submodules=dirty"],
-        )
-        .is_some_and(|t| !t.is_empty()),
+        Worktree::Auto => git::changes(&project).is_some_and(|t| !t.is_empty()),
     };
     let mut note = None;
     let worktree = wanted && seat.agent == Agent::Claude && base.is_some();
@@ -807,9 +803,7 @@ pub fn summary(h: &Handoff) -> String {
             ],
         )
     });
-    let loose = facts
-        .as_deref()
-        .and_then(|d| git::read(d, &["status", "--porcelain", "--ignore-submodules=dirty"]));
+    let loose = facts.as_deref().and_then(git::changes);
     let _ = write!(
         out,
         "\n## Changes\n{}\n\nUncommitted:\n{}\n",
@@ -1022,7 +1016,7 @@ pub fn close(mut h: Handoff, remove_worktree: bool) -> Result<Vec<String>> {
         if !tree.exists() {
             out.push("no worktree to remove".to_string());
         } else {
-            let done = git::command(&h.meta.project, git::Filters::All)
+            let done = git::command(&h.meta.project)
                 .args(["worktree", "remove"])
                 .arg(&tree)
                 .output()

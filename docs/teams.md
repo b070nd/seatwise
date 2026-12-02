@@ -170,7 +170,9 @@ What this gives you:
   `<repository>/.worktrees/<task>` on the branch `seat/<task>`, made from the commit the task's repository is on. The
   session starts in the same subfolder as the task's folder and is asked to commit there. When it ends, the branch is
   named in the worker's output, in the task's result and to the seat that handed the task over. A task whose folder is
-  no git repository fails instead of running in the folder itself.
+  no git repository, or one whose git config has `includeIf` entries, fails instead of running in the folder itself.
+  Content filters don't run for the checkout, so Git LFS files stay pointers until the session fetches them. A branch
+  that is already there is picked up, and the worker says so.
   - **Merging stays manual.** seatwise never merges or removes a worktree: `git merge seat/<task>`, then
     `git worktree remove .worktrees/<task>`. A later step of a chain starts from the repository's own commit, so merge
     first if it needs the earlier step's work.

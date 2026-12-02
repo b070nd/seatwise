@@ -1372,7 +1372,15 @@ fn run_task(
             return Ok(false);
         }
     };
-    let dir = tree.as_ref().map_or(dir, |t| t.dir.clone());
+    if let Some(t) = tree.as_ref().filter(|t| t.resumed) {
+        crate::outln!(
+            "seat '{}': {}: branch {} was already there; going on from it",
+            seat.name,
+            task.id,
+            t.branch
+        );
+    }
+    let dir = tree.as_ref().map_or(dir, |t| t.workdir.clone());
     let warning = unattended_warning(cfg, seat, &dir, opts);
     if let Some(w) = &warning {
         crate::errln!("warning: seat '{}': {w}", seat.name);
@@ -1380,8 +1388,8 @@ fn run_task(
     let mut prompt = work_prompt(task, crate::sandbox::of(cfg, seat).map(|e| e.level));
     if let Some(t) = &tree {
         prompt.push_str(&format!(
-            "\n\nThis folder is a git worktree made for this task, on branch {}. Commit your work there and don't merge \
-             it: that is left to a person.",
+            "\n\nThis folder is a git worktree made for this task, on branch {}. Commit your work there, name the \
+             branch in your task result, and don't merge it: that is left to a person.",
             t.branch
         ));
     }
@@ -1427,12 +1435,9 @@ fn run_task(
             false,
         )?;
         crate::outln!("seat '{}': {} failed: {why}", seat.name, task.id);
-        if let Some(t) = &tree {
-            report_branch(cfg, seat, &task.id, t)?;
-        }
-        return Ok(false);
+    } else {
+        crate::outln!("seat '{}': {} finished", seat.name, task.id);
     }
-    crate::outln!("seat '{}': {} finished", seat.name, task.id);
     if let Some(t) = &tree {
         report_branch(cfg, seat, &task.id, t)?;
     }
@@ -1447,7 +1452,7 @@ fn report_branch(
     tree: &crate::worktree::Tree,
 ) -> Result<()> {
     let report = tree.report();
-    crate::outln!("seat '{}': {id}: its work is on {report}", seat.name);
+    crate::outln!("seat '{}': {id}: {report}", seat.name);
     let Some(mut task) = board::task(id) else {
         return Ok(());
     };
@@ -1461,7 +1466,7 @@ fn report_branch(
         notify(
             std::slice::from_ref(&task.from),
             &seat.name,
-            format!("Task {id}'s work is on {report}"),
+            format!("Task {id}: {report}"),
             Some(id),
         );
     }

@@ -5820,20 +5820,34 @@ fn work_in(
     let id = task_id(&ok(&o));
     let mut args = vec!["team", "work", seat, "--once"];
     args.extend_from_slice(extra);
-    let said = text(&e.seat("", &args).output().unwrap());
+    let said = run_worker(e, &args);
+    (id.clone(), task_json(e, &id), said)
+}
+
+#[cfg(unix)]
+fn run_worker(e: &Env, args: &[&str]) -> String {
+    let o = e
+        .seat("", args)
+        .env("GIT_CONFIG_GLOBAL", e.home.join("no-gitconfig"))
+        .output()
+        .unwrap();
+    text(&o)
+}
+
+#[cfg(unix)]
+fn task_json(e: &Env, id: &str) -> serde_json::Value {
     let o = e
         .seat("", &["team", "tasks", "--all", "--json"])
         .output()
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    let task = v["tasks"]
+    v["tasks"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["id"] == id.as_str())
+        .find(|t| t["id"] == id)
         .unwrap()
-        .clone();
-    (id, task, said)
+        .clone()
 }
 
 #[cfg(unix)]
@@ -5871,6 +5885,7 @@ fn team_work_gives_each_task_its_own_worktree_only_when_asked() {
         "{said}"
     );
     assert!(said.contains(&format!("branch seat/{id}")), "{said}");
+    assert!(said.contains("no new commits"), "{said}");
     let result = task["result"].as_str().unwrap();
     assert!(result.contains(&format!("branch seat/{id}")), "{result}");
     // The project's own checkout stays as it was, and nothing is merged.
@@ -5917,6 +5932,33 @@ fn a_task_worktree_never_copies_another_seats_folder_past_the_guard() {
     assert_eq!(task["status"], "failed", "{task}");
     assert!(said.contains("nested"), "{said}");
     assert!(!project.join(".worktrees").exists(), "{said}");
+
+    // Nor through a linked worktree of it that lies outside every folder.
+    let loose = e.home.join("loose");
+    git(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "loose",
+            loose.to_str().unwrap(),
+        ],
+    );
+    let (_, task, said) = work_in(&e, "a", &loose, &["--worktree"]);
+    assert_eq!(task["status"], "failed", "{task}");
+    assert!(said.contains("nested"), "{said}");
+    assert!(!loose.join(".worktrees").exists(), "{said}");
+
+    // A warned seat is told, and works.
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    let warn = cfg.replace("enforcement = \"strict\"", "enforcement = \"warn\"");
+    assert_ne!(warn, cfg);
+    fs::write(&e.config, warn).unwrap();
+    let (id, _, said) = work_in(&e, "a", &project, &["--worktree"]);
+    assert!(said.contains("warning: a worktree of"), "{said}");
+    assert!(project.join(".worktrees").join(id).is_dir(), "{said}");
 }
 
 #[cfg(unix)]
@@ -5941,6 +5983,19 @@ fn making_a_task_worktree_runs_nothing_the_repository_configures() {
     let hook = project.join(".git/hooks/post-checkout");
     fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    // Hooks named in the config, which newer git runs wherever core.hooksPath points.
+    for event in ["post-checkout", "reference-transaction"] {
+        let name = format!("hook.mark-{event}.command");
+        git(
+            &project,
+            &["config", &name, &format!("touch '{}'", ran.display())],
+        );
+        git(
+            &project,
+            &["config", &format!("hook.mark-{event}.event"), event],
+        );
+    }
+    let _ = fs::remove_file(&ran);
     let (id, _, said) = work_in(&e, "b", &project, &["--worktree"]);
     assert!(
         project
@@ -5951,4 +6006,107 @@ fn making_a_task_worktree_runs_nothing_the_repository_configures() {
         "{said}"
     );
     assert!(!ran.exists(), "the repository's hook or filter ran: {said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_task_worktree_is_refused_where_git_could_be_led_to_run_or_write_elsewhere() {
+    let e = team_env();
+    let project = e.home.join("proj-b");
+    repo_at(&project);
+    let refused = |why: &str| {
+        let (_, task, said) = work_in(&e, "b", &project, &["--worktree"]);
+        assert_eq!(task["status"], "failed", "{task}");
+        assert!(said.contains(why), "{said}");
+        assert!(!said.contains("PWD="), "{said}");
+    };
+    // Config that only applies inside the new worktree can't be looked at beforehand.
+    let key = "includeIf.onbranch:seat/**.path";
+    git(&project, &["config", key, "extra"]);
+    refused("includeIf");
+    git(&project, &["config", "--unset", key]);
+    // The repository says its files are somewhere else.
+    let away = e.home.join("elsewhere");
+    git(
+        &project,
+        &["config", "core.worktree", away.to_str().unwrap()],
+    );
+    refused("outside");
+    assert!(!away.join(".worktrees").exists());
+    git(
+        &project,
+        &[
+            "config",
+            "--file",
+            ".git/config",
+            "--unset",
+            "core.worktree",
+        ],
+    );
+    // A missing object is not fetched through whatever the repository names as its remote.
+    let blob = git(&project, &["rev-parse", "HEAD:sub/a.txt"]);
+    let (two, rest) = blob.trim().split_at(2);
+    fs::remove_file(project.join(".git/objects").join(two).join(rest)).unwrap();
+    let fetched = e.home.join("fetched");
+    for (k, v) in [
+        ("core.repositoryformatversion", "1".to_string()),
+        ("extensions.partialClone", "origin".to_string()),
+        ("remote.origin.promisor", "true".to_string()),
+        (
+            "remote.origin.url",
+            format!("ext::touch {}", fetched.display()),
+        ),
+        ("protocol.ext.allow", "always".to_string()),
+    ] {
+        git(&project, &["config", k, &v]);
+    }
+    refused("git couldn't add the worktree");
+    assert!(!fetched.exists(), "the repository's remote command ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_task_worktree_keeps_what_was_there() {
+    let e = team_env();
+    let project = e.home.join("proj-b");
+    repo_at(&project);
+    // An exclude file that isn't UTF-8 keeps its lines.
+    let exclude = project.join(".git/info/exclude");
+    fs::write(&exclude, b"caf\xe9\nsecret.env\n").unwrap();
+    // A committed link must not take the session out of the worktree.
+    std::os::unix::fs::symlink(e.home.join("elsewhere"), project.join("way")).unwrap();
+    git(&project, &["add", "way"]);
+    git(&project, &["commit", "-qm", "link"]);
+    fs::remove_file(project.join("way")).unwrap();
+    fs::create_dir(project.join("way")).unwrap();
+    let (id, _, said) = work_in(&e, "b", &project.join("way"), &["--worktree"]);
+    let tree = project.join(".worktrees").join(id);
+    assert!(
+        said.contains(&format!("PWD={}\n", tree.display())),
+        "{said}"
+    );
+    assert_eq!(
+        fs::read(&exclude).unwrap(),
+        b"caf\xe9\nsecret.env\n/.worktrees/\n"
+    );
+
+    // A task whose branch is there already, with its deleted worktree still registered, goes on from the branch.
+    let o = e
+        .seat("", &["team", "assign", "b", "again", "--project"])
+        .arg(&project)
+        .output()
+        .unwrap();
+    let id = task_id(&ok(&o));
+    let branch = format!("seat/{id}");
+    let tree = project.join(".worktrees").join(&id);
+    let path = tree.to_str().unwrap();
+    git(&project, &["worktree", "add", "-q", "-b", &branch, path]);
+    fs::write(tree.join("b.txt"), "two\n").unwrap();
+    git(&tree, &["add", "b.txt"]);
+    git(&tree, &["commit", "-qm", "earlier"]);
+    fs::remove_dir_all(&tree).unwrap();
+    let said = run_worker(&e, &["team", "work", "b", "--once", "--worktree"]);
+    assert!(said.contains("already there"), "{said}");
+    assert!(said.contains("1 new commit"), "{said}");
+    assert!(tree.join("b.txt").is_file(), "{said}");
 }
