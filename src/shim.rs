@@ -3,6 +3,7 @@
 //! skips when it looks for the real `claude`.
 
 use crate::paths;
+use crate::quote;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -20,15 +21,16 @@ pub fn file() -> PathBuf {
 }
 
 pub fn script(exe: &Path) -> String {
+    let exe = exe.display().to_string();
     if cfg!(windows) {
         format!(
-            "@echo off\r\nrem seatwise shim: picks the seat that owns the current folder\r\n\"{}\" run auto %*\r\n",
-            exe.display()
+            "@echo off\r\nrem seatwise shim: picks the seat that owns the current folder\r\n{} run auto %*\r\n",
+            quote::cmd_script(&exe)
         )
     } else {
         format!(
-            "#!/bin/sh\n# seatwise shim: picks the seat that owns the current folder\nexec '{}' run auto \"$@\"\n",
-            exe.display().to_string().replace('\'', r"'\''")
+            "#!/bin/sh\n# seatwise shim: picks the seat that owns the current folder\nexec {} run auto \"$@\"\n",
+            quote::sh(&exe)
         )
     }
 }

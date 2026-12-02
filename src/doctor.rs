@@ -2,6 +2,7 @@
 
 use crate::claude::HookState;
 use crate::config::{Agent, Config, Enforcement, Link, Owner};
+use crate::quote;
 use crate::status::{Identity, SeatStatus};
 use crate::{claude, folders, home, launch, paths, shim};
 use serde::{Deserialize, Serialize};
@@ -802,7 +803,8 @@ fn unused_login(dir: &Path, default_location: bool) -> String {
     } else if dir.exists() {
         format!(
             "the keychain holds a Claude Code login for {shown}, which no seat in this config uses: \
-             `seat add <name> --config-dir {shown}` to make it a seat"
+             `seat add <name> --config-dir {}` to make it a seat",
+            quote::typed(&shown)
         )
     } else {
         format!(

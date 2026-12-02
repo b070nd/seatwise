@@ -518,7 +518,8 @@ pub fn started(mut h: Handoff, pid: u32) -> Result<()> {
 
 /// The hooks of a handoff session, added to its `--settings` next to any that are there.
 pub fn add_to_session(session: &mut Value, exe: &Path, id: &str, timeout: u64) {
-    let command = |event: &str| format!("\"{}\" hook handoff {id} {event}", exe.display());
+    let exe = crate::quote::program(&exe.display().to_string());
+    let command = |event: &str| format!("{exe} hook handoff {id} {event}");
     for (name, hook) in [
         (
             "SessionStart",

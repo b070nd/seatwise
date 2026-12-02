@@ -9,6 +9,7 @@ use crate::config::{Agent, Apply, Config, Seat, parse_interval};
 use crate::errln;
 use crate::folders::key_string;
 use crate::plan::Plan;
+use crate::quote;
 use crate::{paths, preset};
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -734,14 +735,15 @@ pub fn schedule(cfg: &Config, exe: &Path) -> Result<Schedule> {
     let dir = home.join(".config/systemd/user");
     let env: String = passed_env()
         .iter()
-        .map(|(k, v)| format!("Environment=\"{k}={v}\"\n"))
+        .map(|(k, v)| format!("Environment={}\n", quote::systemd(&format!("{k}={v}"))))
         .collect();
     Ok(Schedule {
         files: vec![
             (
                 dir.join("seatwise-sentinel.service"),
                 format!(
-                    "[Unit]\nDescription=seatwise sentinel\n\n[Service]\nType=oneshot\n{env}ExecStart=\"{exe_s}\" sentinel --notify --quiet\n"
+                    "[Unit]\nDescription=seatwise sentinel\n\n[Service]\nType=oneshot\n{env}ExecStart={} sentinel --notify --quiet\n",
+                    quote::systemd_exec(&exe_s)
                 ),
             ),
             (

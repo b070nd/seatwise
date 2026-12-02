@@ -89,7 +89,11 @@ fn setup_with(top: &str) -> Env {
 
 impl Env {
     fn seat(&self, dir: &str, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_seat"));
+        self.seat_at(Path::new(env!("CARGO_BIN_EXE_seat")), dir, args)
+    }
+
+    fn seat_at(&self, exe: &Path, dir: &str, args: &[&str]) -> Command {
+        let mut cmd = Command::new(exe);
         cmd.args(args)
             .current_dir(self.home.join(dir))
             .env("SEATWISE_HOME", &self.home)
@@ -7416,4 +7420,376 @@ fn the_comments_callback_calls_back_once_and_only_after_edits() {
     fs::write(e.home.join("data/comments"), "in the way").unwrap();
     edit();
     assert_eq!(stop(false), "");
+}
+
+/// A folder name that every shell trips over unless the path is quoted for it. Windows allows no `"` in names.
+const AWKWARD: &str = if cfg!(windows) {
+    "it's a $HOME `b` & (c)"
+} else {
+    "it's a \"q\" $HOME `b` & (c)"
+};
+
+impl Env {
+    /// A copy of seat installed under such a folder: what it writes names that path.
+    fn awkward_seat(&self) -> PathBuf {
+        let dir = self.home.join(AWKWARD);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(format!("seat{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(env!("CARGO_BIN_EXE_seat"), &exe).unwrap();
+        exe
+    }
+
+    /// `program` with the same temp environment seat gets, to run what seatwise wrote.
+    fn shell(&self, program: &str, dir: &str) -> Command {
+        let seat = self.seat(dir, &[]);
+        let mut cmd = Command::new(program);
+        // `~` in what seatwise printed means the temp home, and no shell may read the real one's startup files.
+        cmd.current_dir(self.home.join(dir)).env("HOME", &self.home);
+        for (k, v) in seat.get_envs() {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            };
+        }
+        cmd
+    }
+}
+
+/// Whether a shell is there to try; CI machines differ.
+fn has(program: &str) -> bool {
+    Command::new(program)
+        .arg(if program == "pwsh" {
+            "-Version"
+        } else {
+            "--version"
+        })
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[cfg(unix)]
+#[test]
+fn guard_hooks_from_an_awkward_path_run_and_are_known_again() {
+    let e = setup();
+    let exe = e.awkward_seat();
+    ok(&e
+        .seat_at(&exe, "", &["install-hooks", "a"])
+        .output()
+        .unwrap());
+    let settings = || -> serde_json::Value {
+        serde_json::from_str(&read(&e.home.join(".seat-a/settings.json"))).unwrap()
+    };
+    let command = settings()["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut sh = e.shell("sh", "proj-a");
+    sh.args(["-c", &command]);
+    let read_other = serde_json::json!({
+        "cwd": e.home.join("proj-a"),
+        "tool_name": "Read",
+        "tool_input": { "file_path": e.home.join("proj-b/secret") },
+    });
+    let out = fed(sh, &read_other.to_string());
+    assert_eq!(out.status.code(), Some(2), "{command}\n{}", text(&out));
+    // Its own hooks are current to it, and installing again doesn't double them.
+    let t = ok(&e.seat_at(&exe, "proj-a", &["run", "a"]).output().unwrap());
+    assert!(!t.contains("put back"), "{t}");
+    ok(&e
+        .seat_at(&exe, "", &["install-hooks", "a"])
+        .output()
+        .unwrap());
+    assert_eq!(
+        settings()["hooks"]["PreToolUse"].as_array().unwrap().len(),
+        1
+    );
+    // The plain binary takes them over: still one pair.
+    ok(&e.seat("", &["install-hooks", "a"]).output().unwrap());
+    assert_eq!(
+        settings()["hooks"]["PreToolUse"].as_array().unwrap().len(),
+        1
+    );
+}
+
+/// Run every hook of the `--settings` a launch printed through `sh`; how many there were.
+#[cfg(unix)]
+fn run_session_hooks(e: &Env, dir: &str, launch: &str) -> usize {
+    let args = launch
+        .lines()
+        .find_map(|l| l.strip_prefix("ARGS="))
+        .unwrap();
+    let json = &args[args.find("--settings ").unwrap() + "--settings ".len()..];
+    let settings: serde_json::Value = serde_json::Deserializer::from_str(json)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    let mut ran = 0;
+    for (event, groups) in settings["hooks"].as_object().unwrap() {
+        for group in groups.as_array().unwrap() {
+            for hook in group["hooks"].as_array().unwrap() {
+                let command = hook["command"].as_str().unwrap();
+                let mut sh = e.shell("sh", dir);
+                sh.args(["-c", command]);
+                let out = fed(sh, r#"{"session_id":"s-1"}"#);
+                assert!(out.status.success(), "{event}: {command}\n{}", text(&out));
+                ran += 1;
+            }
+        }
+    }
+    ran
+}
+
+#[cfg(unix)]
+#[test]
+fn session_hooks_from_an_awkward_path_run() {
+    let e = setup_with(COMMENTS_TOP);
+    let exe = e.awkward_seat();
+    let t = ok(&e.seat_at(&exe, "proj-b", &["run", "b"]).output().unwrap());
+    assert!(run_session_hooks(&e, "proj-b", &t) >= 3, "{t}");
+
+    // A handoff session reports back through hooks of its own.
+    let e = setup();
+    let exe = e.awkward_seat();
+    ok(&e
+        .seat_at(
+            &exe,
+            "proj-a",
+            &[
+                "handoff", "start", "--seat", "a", "--goal", "hooks", "--print",
+            ],
+        )
+        .output()
+        .unwrap());
+    let id = fs::read_dir(e.home.join("data/handoff"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .into_owned();
+    let t = ok(&e
+        .seat_at(&exe, "proj-a", &["run", "--handoff", &id, "a"])
+        .output()
+        .unwrap());
+    assert_eq!(run_session_hooks(&e, "proj-a", &t), 3, "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_printed_command_quotes_an_awkward_folder() {
+    let e = setup();
+    let cfg = read(&e.config) + "\n[[seat]]\nname = \"odd\"\nconfig_dir = \"~/.seat it's $x\"\n";
+    fs::write(&e.config, cfg).unwrap();
+    let t = ok(&e
+        .seat("", &["remove", "odd", "--dry-run"])
+        .output()
+        .unwrap());
+    let (_, hint) = t.split_once("(its login, history and settings; `").unwrap();
+    let hint = &hint[..hint.find("` takes it back").unwrap()];
+    // The shell gives the folder back as one word.
+    let words = hint.replace("seat add odd --config-dir", "printf %s");
+    let mut sh = e.shell("sh", "");
+    sh.args(["-c", &words]);
+    assert_eq!(
+        ok(&sh.output().unwrap()),
+        p(&e.home.join(".seat it's $x")),
+        "{hint}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_scheduler_unit_quotes_an_awkward_path() {
+    let e = setup();
+    let exe = e.awkward_seat();
+    let t = ok(&e
+        .seat_at(&exe, "", &["sentinel", "install", "--dry-run"])
+        .output()
+        .unwrap());
+    // `"` is escaped, `$` doubled, so systemd reads the path as it is.
+    assert!(
+        t.contains(r#"it's a \"q\" $$HOME `b` & (c)/seat" sentinel"#),
+        "{t}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_status_line_from_an_awkward_path_runs_and_comes_out_again() {
+    let e = setup();
+    let exe = e.awkward_seat();
+    let settings_file = e.home.join(".seat-a/settings.json");
+    fs::write(
+        &settings_file,
+        r#"{"statusLine":{"command":"echo 'mine'"}}"#,
+    )
+    .unwrap();
+    ok(&e
+        .seat_at(&exe, "", &["statusline", "install", "a"])
+        .output()
+        .unwrap());
+    ok(&e
+        .seat_at(&exe, "", &["statusline", "install", "a"])
+        .output()
+        .unwrap());
+    let command = serde_json::from_str::<serde_json::Value>(&read(&settings_file)).unwrap()
+        ["statusLine"]["command"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for shell in ["sh", "bash"] {
+        let mut sh = e.shell(shell, "proj-a");
+        sh.args(["-c", &command]);
+        let t = ok(&fed(sh, STATUS_INPUT));
+        assert!(t.contains("mine") && t.contains("5h 42%"), "{command}\n{t}");
+    }
+    ok(&e
+        .seat_at(&exe, "", &["statusline", "uninstall", "a"])
+        .output()
+        .unwrap());
+    assert!(read(&settings_file).contains("echo 'mine'"));
+    assert!(!read(&settings_file).contains("statusline"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_connectors_headers_helper_from_an_awkward_path_runs() {
+    let e = team_env();
+    let exe = e.awkward_seat();
+    let cfg = read(&e.config);
+    fs::write(
+        &e.config,
+        format!(
+            "{cfg}\n[vault.web]\nkind = \"connector\"\nurl = \"https://example.invalid/mcp\"\nheaders = {{ X = \"${{REGION}}\" }}\ngrant = [\"dev\"]\n"
+        ),
+    )
+    .unwrap();
+    ok(&e
+        .seat_at(&exe, "", &["team", "sync", "b"])
+        .output()
+        .unwrap());
+    let state: serde_json::Value =
+        serde_json::from_str(&read(&e.home.join(".seat-b/.claude.json"))).unwrap();
+    let command = state["mcpServers"]["web"]["headersHelper"]
+        .as_str()
+        .unwrap();
+    let mut sh = e.shell("sh", "proj-b");
+    sh.args(["-c", command]);
+    let t = ok(&sh.output().unwrap());
+    assert!(t.contains(r#""X":"us""#), "{command}\n{t}");
+}
+
+#[test]
+fn shell_functions_from_an_awkward_path_run_in_each_shell() {
+    let e = setup();
+    let exe = e.awkward_seat();
+    let mut tried = Vec::new();
+    for (shell, program, file) in [
+        ("bash", "bash", "init.sh"),
+        ("zsh", "zsh", "init.zsh"),
+        ("fish", "fish", "init.fish"),
+        ("powershell", "pwsh", "init.ps1"),
+    ] {
+        // On Windows `bash` may be WSL, which can't run this binary; PowerShell is the shell there.
+        if !has(program) || (cfg!(windows) && program != "pwsh") {
+            continue;
+        }
+        let init = ok(&e
+            .seat_at(&exe, "", &["shell-init", shell])
+            .output()
+            .unwrap());
+        fs::write(e.home.join(file), init).unwrap();
+        let mut cmd = e.shell(program, "proj-a");
+        match program {
+            "pwsh" => cmd.args([
+                "-NoProfile",
+                "-Command",
+                "Get-Content -Raw ../init.ps1 | Invoke-Expression; claude-a 'two words'",
+            ]),
+            "fish" => cmd.args([
+                "--no-config",
+                "-c",
+                "source ../init.fish; claude-a 'two words'",
+            ]),
+            "zsh" => cmd.args(["-f", "-c", "source ../init.zsh; claude-a 'two words'"]),
+            _ => cmd.args(["--norc", "-c", ". ../init.sh; claude-a 'two words'"]),
+        };
+        let t = text(&cmd.output().unwrap());
+        assert!(
+            t.contains("SEAT=a") && t.contains("two words"),
+            "{shell}: {t}"
+        );
+        tried.push(shell);
+    }
+    assert!(!tried.is_empty(), "no shell to try");
+}
+
+#[test]
+fn the_terminal_line_and_the_shim_run_from_awkward_paths() {
+    let e = setup();
+    let exe = e.awkward_seat();
+    let project = e.home.join("proj-a").join(AWKWARD);
+    fs::create_dir_all(&project).unwrap();
+    let t = ok(&e
+        .seat_at(&exe, "", &["term", "--print"])
+        .env("CLAUDE_CONFIG_DIR", e.home.join(".seat-a"))
+        .env("CLAUDE_PROJECT_DIR", &project)
+        .output()
+        .unwrap());
+    let line = t.lines().find(|l| l.starts_with("cd ")).unwrap();
+    #[cfg(unix)]
+    let mut shell = {
+        let mut c = e.shell("sh", "elsewhere");
+        c.args(["-c", line]);
+        c
+    };
+    #[cfg(windows)]
+    let mut shell = {
+        use std::os::windows::process::CommandExt;
+        let mut c = e.shell("cmd", "elsewhere");
+        c.raw_arg("/s /c").raw_arg(format!("\"{line}\""));
+        c
+    };
+    let t = text(&shell.output().unwrap());
+    assert!(
+        t.contains("SEAT=a") && t.contains(&p(&project)),
+        "{line}\n{t}"
+    );
+
+    ok(&e.seat_at(&exe, "", &["shim", "install"]).output().unwrap());
+    let shim = e.home.join("data/bin").join(if cfg!(windows) {
+        "claude.cmd"
+    } else {
+        "claude"
+    });
+    let t = text(&e.shell(shim.to_str().unwrap(), "proj-a").output().unwrap());
+    assert!(t.contains("SEAT=a"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_installed_skill_names_the_awkward_path_so_bash_runs_it() {
+    let e = setup();
+    let exe = e.awkward_seat();
+    ok(&e
+        .seat_at(&exe, "", &["skills", "install", "a"])
+        .output()
+        .unwrap());
+    let skill = read(
+        &e.home
+            .join(".seat-a/seatwise-plugins/plugins/seatwise/skills/status/SKILL.md"),
+    );
+    let line = skill
+        .lines()
+        .find(|l| l.contains("Which seat owns"))
+        .unwrap();
+    let command = line.split_once(": `").unwrap().1;
+    // The path may hold a backtick itself: the command ends where the line's last one is.
+    let command = &command[..command.rfind('`').unwrap()];
+    let mut sh = e.shell("bash", "proj-a");
+    sh.args(["-c", command]);
+    let t = ok(&sh.output().unwrap());
+    assert!(t.contains("a"), "{command}\n{t}");
 }

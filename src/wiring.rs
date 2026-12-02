@@ -9,6 +9,7 @@
 //! starts (`seat vault run`), so a changed value needs no new wiring, and none lands in the seat's files.
 
 use crate::config::{Agent, Config, Seat};
+use crate::quote;
 use crate::vault::Kind;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -38,7 +39,7 @@ pub fn desired(cfg: &Config, seat: &Seat, exe: &Path) -> BTreeMap<String, Value>
                 if !e.headers.is_empty() {
                     d["headersHelper"] = json!(format!(
                         "{} vault headers {name} --seat {}",
-                        quote(&exe),
+                        helper_program(&exe),
                         seat.name
                     ));
                 }
@@ -55,13 +56,18 @@ pub fn desired(cfg: &Config, seat: &Seat, exe: &Path) -> BTreeMap<String, Value>
     out
 }
 
-fn quote(s: &str) -> String {
-    if s.chars()
+/// The binary in a `headersHelper`, which Claude Code runs in a shell it doesn't name. On Windows that may be `cmd`,
+/// which knows no single quotes.
+fn helper_program(exe: &str) -> String {
+    if exe
+        .chars()
         .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
     {
-        s.into()
+        exe.into()
+    } else if cfg!(windows) {
+        quote::program(exe)
     } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
+        quote::sh(exe)
     }
 }
 

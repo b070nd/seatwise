@@ -9,6 +9,7 @@ use crate::edit::ConfigFile;
 use crate::error::UserError;
 use crate::folders;
 use crate::intent::{self, Ctx, Intent};
+use crate::quote;
 use crate::team::{self, Caller, NewTask, WorkOptions};
 use crate::{board, outln, paths, usage};
 use anyhow::{Context, Result, bail};
@@ -293,7 +294,7 @@ pub fn run(plan: &Plan, exe: &Path) -> Result<i32> {
          \x20    cd {folder} && seat run {lead}   then say: check your seatwise inbox\n\
          Sessions that were already running see the team tools after a restart (or /mcp, reconnect).\n\
          Take it back: seat team quickstart --teardown",
-        folder = paths::contract(&plan.folder),
+        folder = quote::typed(&paths::contract(&plan.folder)),
         lead = plan.lead,
     );
     Ok(i32::from(failed))

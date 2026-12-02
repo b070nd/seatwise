@@ -119,16 +119,13 @@ pub const TOOL_MATCHER: &str =
 pub const HOOK_CONTRACT: u32 = 1;
 
 fn hook_command(exe: &Path, kind: &str, seat: &str) -> String {
-    format!(
-        "\"{}\" hook {kind} {seat} --contract {HOOK_CONTRACT}",
-        exe.display()
-    )
+    let exe = crate::quote::program(&exe.display().to_string());
+    format!("{exe} hook {kind} {seat} --contract {HOOK_CONTRACT}")
 }
 
 /// A seatwise hook command taken apart: binary, kind (`prompt`/`tool`), seat, contract (none before 0.8.0).
 fn parse_hook(command: &str) -> Option<(PathBuf, &str, &str, Option<u32>)> {
-    let rest = command.strip_prefix('"')?;
-    let (exe, rest) = rest.split_once("\" hook ")?;
+    let (exe, rest) = crate::quote::split_program(command, " hook ")?;
     let mut words = rest.split_whitespace();
     let kind = words.next()?;
     let seat = words.next()?;
@@ -154,7 +151,10 @@ pub fn hook_contract(seat: &Seat) -> Option<u32> {
 }
 
 fn is_ours(command: &str) -> bool {
-    command.contains("\" hook prompt ") || command.contains("\" hook tool ")
+    parse_hook(command).is_some_and(|h| matches!(h.1, "prompt" | "tool"))
+        // Also one edited by hand, say with something put in front.
+        || command.contains("\" hook prompt ")
+        || command.contains("\" hook tool ")
 }
 
 /// Whether a seat's settings.json has seatwise's hooks, and whether they point at this binary and seat.

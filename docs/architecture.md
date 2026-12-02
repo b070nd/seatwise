@@ -45,6 +45,7 @@ one file per command area.
 | `statusline` | Claude Code's status line for a seat, and the opt-in `statusLine` entry in its settings |
 | `link` | Where a seat's links go |
 | `shell`, `shim` | The shell commands (generated per seat and alias, and your own `[command.*]`) that `seat shell-init` defines and `seat command` lists, and the optional `claude` command that runs `seat run auto` |
+| `quote` | One quoting helper per target syntax (POSIX shell, fish, PowerShell, `cmd`, systemd) for every place that writes a path into command text |
 | `listing` | The Skill listing budget (`skillListingBudgetFraction`): the value that applies, the Skills a session lists, and whether they likely fit (read only; used by the sentinel, doctor and the TUI) |
 | `clean` | `seat clean`: the report, moving to the trash, and the keychain audit (item names only) |
 | `remove` | `seat remove`: what removing a seat touches, the config edit, and `--purge` (sign-out, then deleting its folders) |

@@ -4,17 +4,10 @@
 
 use crate::config::Config;
 use crate::paths;
+use crate::quote;
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::Command;
-
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-fn cmd_quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('"', "\"\""))
-}
 
 /// The `seat run ...` invocation, as words.
 pub fn run_words(
@@ -53,17 +46,17 @@ pub fn handoff_words(
 /// A shell command line that enters `dir` and runs `words`.
 pub fn shell_line(dir: &Path, words: &[String]) -> String {
     if cfg!(windows) {
-        let cmd: Vec<String> = words.iter().map(|w| cmd_quote(w)).collect();
+        let cmd: Vec<String> = words.iter().map(|w| quote::cmd(w)).collect();
         format!(
             "cd /d {} && {}",
-            cmd_quote(&dir.display().to_string()),
+            quote::cmd(&dir.display().to_string()),
             cmd.join(" ")
         )
     } else {
-        let cmd: Vec<String> = words.iter().map(|w| sh_quote(w)).collect();
+        let cmd: Vec<String> = words.iter().map(|w| quote::sh(w)).collect();
         format!(
             "cd {} && exec {}",
-            sh_quote(&dir.display().to_string()),
+            quote::sh(&dir.display().to_string()),
             cmd.join(" ")
         )
     }
@@ -95,7 +88,7 @@ pub fn open(cfg: &Config, dir: &Path, line: &str) -> Result<()> {
             &file,
             format!(
                 "#!/bin/sh\nrm -f {}\n{line}\n",
-                sh_quote(&file.display().to_string())
+                quote::sh(&file.display().to_string())
             ),
         )?;
         #[cfg(unix)]

@@ -41,6 +41,7 @@ pub mod privacy;
 pub mod prompt;
 pub mod ps;
 pub mod quickstart;
+pub mod quote;
 pub mod remove;
 pub mod runlog;
 pub mod sandbox;

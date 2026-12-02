@@ -133,7 +133,7 @@ pub fn add_to_session(session: &mut Value, exe: &std::path::Path, seat: &str) {
 fn session_hook(exe: &std::path::Path, seat: &str) -> Value {
     serde_json::json!({ "PostToolUse": [{ "hooks": [{
         "type": "command",
-        "command": format!("\"{}\" hook log {seat}", exe.display()),
+        "command": format!("{} hook log {seat}", crate::quote::program(&exe.display().to_string())),
     }]}]})
 }
 

@@ -23,7 +23,8 @@ const EDIT_TOOLS: &str = "Edit|Write|NotebookEdit";
 
 /// The two hooks, in a session's `--settings`.
 pub fn add_to_session(session: &mut Value, exe: &Path) {
-    let hook = |event: &str| json!({ "type": "command", "command": format!("\"{}\" hook comments {event}", exe.display()) });
+    let exe = crate::quote::program(&exe.display().to_string());
+    let hook = |event: &str| json!({ "type": "command", "command": format!("{exe} hook comments {event}") });
     crate::preset::add_hook(
         session,
         "PostToolUse",

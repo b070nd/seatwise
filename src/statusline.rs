@@ -2,6 +2,7 @@
 //! passes on stdin. No API calls. The previous status-line command keeps running behind it (`--then`).
 
 use crate::config::{Agent, Config, Seat};
+use crate::quote;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -91,10 +92,6 @@ fn previous(command: &str, input: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
 fn unquote(s: &str) -> Option<String> {
     let inner = s.strip_prefix('\'')?.strip_suffix('\'')?;
     Some(inner.replace(r"'\''", "'"))
@@ -112,19 +109,22 @@ fn command(exe: &str, seat: &str, then: Option<&str>) -> String {
     let exe = if exe.chars().all(plain) {
         exe
     } else {
-        format!("\"{exe}\"")
+        quote::program(&exe)
     };
-    let then = then.map_or_else(String::new, |t| format!(" --then {}", quote(t)));
+    let then = then.map_or_else(String::new, |t| format!(" --then {}", quote::sh(t)));
     format!("{exe} statusline --seat {seat}{then}")
 }
 
 /// A command of ours taken apart: the previous command it runs, if any. `None`: not ours.
 fn parse(command: &str) -> Option<Option<String>> {
-    let (exe, rest) = match command.strip_prefix('"') {
-        Some(r) => r.split_once("\" statusline --seat ")?,
-        None => command.split_once(" statusline --seat ")?,
+    const SEP: &str = " statusline --seat ";
+    let (exe, rest) = if command.starts_with(['"', '\'']) {
+        quote::split_program(command, SEP)?
+    } else {
+        let (exe, rest) = command.split_once(SEP)?;
+        (exe.to_string(), rest)
     };
-    if Path::new(exe).file_stem()? != "seat" {
+    if Path::new(&exe).file_stem()? != "seat" {
         return None;
     }
     match rest.split_once(' ') {

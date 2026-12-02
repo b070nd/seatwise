@@ -3,6 +3,7 @@
 //! prints them as functions, and `seat command` lists and changes them.
 
 use crate::config::{Agent, Config};
+use crate::quote;
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use serde::Serialize;
@@ -241,36 +242,38 @@ pub fn init(shell: Shell, cfg: &Config, exe: &Path) -> String {
                 let rest = if c.desktop { "" } else { " \"$@\"" };
                 format!(
                     "unalias {func} 2>/dev/null; function {func} {{ {} {}{rest}; }}\n",
-                    sh_quote(&exe),
-                    words(&argv, sh_quote)
+                    quote::sh(&exe),
+                    words(&argv, quote::sh)
                 )
             }
             Shell::Fish => {
                 let rest = if c.desktop { "" } else { " $argv" };
                 format!(
                     "function {func}; {} {}{rest}; end\n",
-                    fish_quote(&exe),
-                    words(&argv, fish_quote)
+                    quote::fish(&exe),
+                    words(&argv, quote::fish)
                 )
             }
             Shell::Powershell => {
                 let rest = if c.desktop { "" } else { " @args" };
                 format!(
                     "function {func} {{ & {} {}{rest} }}\n",
-                    ps_quote(&exe),
-                    words(&argv, ps_quote)
+                    quote::powershell(&exe),
+                    words(&argv, quote::powershell)
                 )
             }
         };
     }
     out += &match shell {
-        Shell::Zsh | Shell::Bash => format!("__seatwise_commands={}\n", sh_quote(&names.join(" "))),
+        Shell::Zsh | Shell::Bash => {
+            format!("__seatwise_commands={}\n", quote::sh(&names.join(" ")))
+        }
         Shell::Fish => format!("set -g __seatwise_commands {}\n", names.join(" ")),
         Shell::Powershell => format!(
             "$global:SeatwiseCommands = @({})\n",
             names
                 .iter()
-                .map(|n| ps_quote(n))
+                .map(|n| quote::powershell(n))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -295,18 +298,6 @@ fn words(argv: &[String], quote: fn(&str) -> String) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn fish_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
-}
-
-fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]

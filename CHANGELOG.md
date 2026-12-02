@@ -20,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 - `seat session move` is recorded in the operations log even without `log_operations`.
 - The offer to apply a usage profile after setup takes `yes` as well as `y`.
+- Where `seat` or a folder sits under a path with quotes, `$`, backticks or `%`, guard and session hooks, the status
+  line, `headersHelper`, installed skills, the `claude` shim, PowerShell integration, the scheduler's unit and printed
+  commands now quote it so it is read as it is. Plain paths are written as before, and commands written by earlier
+  versions are still recognised.
 - What only a person may do (removing a seat, cleaning up, sandboxes, the vault, approving requests, setting the team
   up or off, moving sessions, restarting desktop apps) now exits 3 (refused) instead of 1 when a session asks, and so
   do team commands from a session that is no configured seat's. Scripts that checked for 1 need updating.

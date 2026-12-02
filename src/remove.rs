@@ -5,6 +5,7 @@
 use crate::config::{Config, Seat};
 use crate::edit::ConfigFile;
 use crate::paths;
+use crate::quote;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -108,8 +109,9 @@ impl Plan {
         let dir = paths::contract(&self.config_dir);
         if !purge {
             out.push(format!(
-                "  kept: {dir} (its login, history and settings; `seat add {} --config-dir {dir}` takes it back)",
-                self.seat
+                "  kept: {dir} (its login, history and settings; `seat add {} --config-dir {}` takes it back)",
+                self.seat,
+                quote::typed(&dir)
             ));
         } else if self.default_location {
             out.push(format!(

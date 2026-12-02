@@ -12,6 +12,7 @@
 
 use crate::config::{Agent, Config, Seat};
 use crate::paths;
+use crate::quote;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -54,8 +55,11 @@ fn skill_name(agent: Agent, name: &str) -> String {
 
 /// A skill as installed: its name and the path of this `seat` binary filled in.
 pub fn render(agent: Agent, name: &str, text: &str, exe: &Path) -> String {
+    let exe = exe.display().to_string();
     text.replace("{{name}}", &skill_name(agent, name))
-        .replace("{{seat}}", &exe.display().to_string())
+        // The skills write it in double quotes; a path those don't protect gets other ones.
+        .replace("\"{{seat}}\"", &quote::program(&exe))
+        .replace("{{seat}}", &exe)
 }
 
 /// The folder that holds the skill folders.
