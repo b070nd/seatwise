@@ -6341,6 +6341,107 @@ fn moved(e: &Env, seat: &str, id: &str) -> std::path::PathBuf {
         .join(format!(".seat-{seat}/projects/-the-project/{id}.jsonl"))
 }
 
+#[test]
+fn a_moved_session_is_recorded_without_the_operation_log_being_on() {
+    let e = session_env();
+    ok(&e
+        .seat("", &["session", "move", SID, "--to", "c"])
+        .output()
+        .unwrap());
+    let t = ok(&e.seat("", &["log", "--operations"]).output().unwrap());
+    // The log keeps no ids, as for everything else in it.
+    assert!(
+        t.contains("seat=c") && t.contains("copied session <uuid> from seat 'a' to 'c'"),
+        "{t}"
+    );
+    assert!(!t.contains(SID), "{t}");
+}
+
+#[test]
+fn the_sessions_of_the_seats_are_listed_without_what_was_said_in_them() {
+    let e = session_env();
+    transcript(&e, "b", TWO, &["proj-b", "start"]);
+    let said = moved(&e, "b", TWO);
+    let mut text_of_b = read(&said);
+    text_of_b
+        .push_str("{\"type\":\"user\",\"message\":{\"content\":\"the plan is lighthouse\"}}\n");
+    fs::write(&said, text_of_b).unwrap();
+    // Not a session: what else Claude Code keeps there.
+    fs::write(said.with_file_name("notes.jsonl"), "{}\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(moved(&e, "a", SID))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+        .unwrap();
+
+    let t = ok(&e.seat("", &["sessions"]).output().unwrap());
+    let rows: Vec<&str> = t.lines().filter(|l| l.contains("-0000-4000-")).collect();
+    assert_eq!(rows.len(), 2, "{t}");
+    // The latest first, each with its seat and the folder it started in.
+    assert!(
+        rows[0].starts_with(TWO) && rows[0].contains("proj-b"),
+        "{t}"
+    );
+    assert!(rows[1].starts_with(SID) && rows[1].contains("start"), "{t}");
+    assert!(!t.contains("lighthouse") && !t.contains("notes"), "{t}");
+
+    let o = e.seat("", &["sessions", "a", "--json"]).output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["schema"], 1, "{v}");
+    let all = v["sessions"].as_array().unwrap();
+    assert_eq!(all.len(), 1, "{v}");
+    assert_eq!(all[0]["id"], SID, "{v}");
+    assert_eq!(all[0]["seat"], "a", "{v}");
+    assert_eq!(all[0]["changed_at"], 1_000_000, "{v}");
+    assert!(all[0]["folder"].as_str().unwrap().ends_with("start"), "{v}");
+
+    let t = ok(&e.seat("", &["sessions", "c"]).output().unwrap());
+    assert!(t.contains("no sessions"), "{t}");
+}
+
+#[test]
+fn sessions_are_listed_only_to_a_person_and_only_for_claude_seats() {
+    let e = session_env();
+    let o = e
+        .seat("", &["sessions"])
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    assert!(!refusal(&o).contains(SID), "{}", text(&o));
+    let o = e.seat("", &["sessions", "nobody"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(4), "{}", text(&o));
+    let mut config = read(&e.config);
+    config.push_str("\n[[seat]]\nname = \"x\"\nagent = \"codex\"\nconfig_dir = \"~/.seat-x\"\n");
+    fs::write(&e.config, config).unwrap();
+    let o = e.seat("", &["sessions", "x"]).output().unwrap();
+    assert!(
+        !o.status.success() && text(&o).contains("not a Claude Code seat"),
+        "{}",
+        text(&o)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_reached_through_a_link_is_not_listed() {
+    let e = session_env();
+    let b = e.home.join(".seat-b");
+    fs::create_dir_all(&b).unwrap();
+    std::os::unix::fs::symlink(e.home.join(".seat-a/projects"), b.join("projects")).unwrap();
+    std::os::unix::fs::symlink(
+        moved(&e, "a", SID),
+        moved(&e, "a", SID).with_file_name(format!("{TWO}.jsonl")),
+    )
+    .unwrap();
+    let t = ok(&e.seat("", &["sessions"]).output().unwrap());
+    assert!(t.lines().any(|l| l.starts_with(SID)), "{t}");
+    assert!(!t.lines().any(|l| l.starts_with(TWO)), "{t}");
+    // Said, not just left out.
+    assert!(t.contains("is a link") && t.contains(".seat-b"), "{t}");
+}
+
 fn refusal(o: &Output) -> String {
     let t = text(o);
     assert_eq!(o.status.code(), Some(3), "{t}");

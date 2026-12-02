@@ -50,8 +50,8 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   it read elsewhere, or an account it used before, don't show.
 - **Logs.** The run logs and `hooks.log` in the data folder hold folder paths and seat names, redacted like all
   output, and never identifiers, credentials or a session's arguments.
-  - `operations.log` is the exception, and only exists with `log_operations = true`, global, per preset or for
-    handoffs (all off by default). With the global one, `seat session move` is recorded there too. It keeps the
+  - `operations.log` is the exception. Tool calls go there only with `log_operations = true`, global, per preset or for
+    handoffs (all off by default); `seat session move` is recorded there always. With tool calls on, it keeps the
     commands a session ran as written, so it can hold whatever a command held. Known account identifiers, UUIDs and
     email addresses are replaced; other secrets typed into a command can't be recognized. Keep it private or leave it off.
 - **Tokens.** seatwise never prints, stores or refreshes a login token. `seat usage` sends a seat's token only to

@@ -1,6 +1,7 @@
 //! The operation log: what a session did on this computer, one entry per tool call, in `<data dir>/logs/operations.log`.
 //!
-//! Off by default (`log_operations`: global, per preset, or `[handoff]` for handoff sessions). When on, seatwise adds a `PostToolUse` hook to the
+//! Tool calls are off by default (`log_operations`: global, per preset, or `[handoff]` for handoff sessions);
+//! `seat session move` is always noted. When on, seatwise adds a `PostToolUse` hook to the
 //! sessions it starts; Claude Code runs `seat hook log <seat>` after every tool call and this module turns the call
 //! into an entry: a **title** (the call's own description, else a short one made from it), the **operation** (the
 //! tool and what it touched) and the **commands** that were executed. Entries pass through the redactor first.

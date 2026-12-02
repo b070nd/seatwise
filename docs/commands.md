@@ -22,7 +22,7 @@ How every command reads its arguments:
 |---|---|
 | [Set up seats](#set-up-seats) | `init`, `add`, `login`, `pin`, `config-path`, `enable`, `disable`, `remove`, `clean` |
 | [Give folders to seats](#give-folders-to-seats) | `link`, `unlink`, `owner`, `import projects` |
-| [Start sessions](#start-sessions) | `run`, `session`, `shell-init`, `command`, `shim`, `completions` |
+| [Start sessions](#start-sessions) | `run`, `session`, `sessions`, `shell-init`, `command`, `shim`, `completions` |
 | [Turn on isolation](#turn-on-isolation) | `install-hooks`, `sandbox`, `log`, `doctor` |
 | [See what's going on](#see-whats-going-on) | `list`, `show`, `projects`, `ps`, `explain`, `check`, `usage`, `statusline` |
 | [Plans, usage and compaction](#plans-usage-and-compaction) | `profile`, `compact`, `run --with` |
@@ -254,14 +254,22 @@ seat shim install         # then put the folder it prints first on PATH
 seat doctor               # confirms the shim is the `claude` found first
 ```
 
+### List the seats' sessions
+
+`seat sessions [seat] [--json]` lists the Claude Code sessions of every Claude Code seat, or of one, the latest first:
+the id, the seat, when the transcript last changed and the folder the session started in. Of what was said, nothing is
+shown. A transcript that `session move` wouldn't copy (a link, a hard-linked file, a `projects` folder that is a link)
+isn't listed, and a warning says so. Like `session move`, run it in your own terminal: from inside a session it is
+refused.
+
 ### Move a session to another seat
 
 `seat session move <session> --to <seat> [--from <seat>] [--force]` copies one Claude Code session's transcript, and the
 folder of its subagents and tool results, into the other seat's config folder, so `claude --resume` finds it there. It
 is a copy: the original stays, nothing at the destination is written over, and no login or setting is touched. The id
 (a UUID, the name of the `.jsonl` file under `<config folder>/projects/*/`) may be shortened as long as it names one
-session. The command to resume it, and the folder to run it in, are printed. With `log_operations = true` (the global
-one) the copy is recorded in `operations.log`.
+session. The command to resume it, and the folder to run it in, are printed. The copy is recorded in `operations.log`
+(`seat log --operations`) whether or not `log_operations` is on, with ids redacted like everything there.
 
 It is refused (exit 3) when:
 

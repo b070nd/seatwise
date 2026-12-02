@@ -85,6 +85,10 @@ documented Claude Code default that nothing sets, such as `skillListingBudgetFra
 `login`, `skills`, `version`, `hooks`, `settings`, `doctor`, `sentinel`), `status` (`ok`, `warn`, `fail`, `skipped`)
 and `detail` (text for people; don't parse it).
 
+`seat sessions --json`: `{"schema": 1, "sessions": [...]}`, the latest first, each with `id` (the Claude Code session
+id), `seat`, `folder` (where it started, or null) and `changed_at` (seconds since 1970). Only a person gets it; a session
+that asks is refused (exit 3).
+
 `seat clean --json`: `seats` (`seat`, `dir`, `sizes`: bytes for `projects`, `todos`, `shell-snapshots`, `debug`,
 `statsig`), `log_bytes`, and `items`, each with `kind` (`cache`, `update`, `state`, `config-folder`, `desktop-data`,
 `sessions`), `path`, `bytes`, `moved_by` (`apply`, `orphans`, `stale`, or null: left alone) and `note` (text for

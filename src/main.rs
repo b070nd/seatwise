@@ -48,6 +48,15 @@ enum Cmd {
     /// Work with a seat's Claude Code sessions
     #[command(subcommand)]
     Session(SessionCmd),
+    /// The Claude Code sessions the seats have: id, seat, when it last changed and the folder it started in. Nothing
+    /// of what was said. Run by a person, not from a session
+    Sessions {
+        /// Only this seat's
+        seat: Option<String>,
+        /// Print JSON (schema in docs/json.md)
+        #[arg(long)]
+        json: bool,
+    },
     /// Propose a config from the Claude Code folders on this machine (and write it, if there is none yet)
     Init {
         /// Only print the proposal
@@ -1392,8 +1401,50 @@ fn open_handoff(cfg: &Config, dir: &std::path::Path, words: &[String], print: bo
     Ok(())
 }
 
+fn list_sessions(cfg: &Config, seat: Option<&str>, json: bool) -> Result<()> {
+    let (sessions, skipped) = seatwise::session::list(cfg, seat)?;
+    for why in skipped {
+        errln!("warning: not listed: {why}");
+    }
+    if json {
+        let all: Vec<_> = sessions
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.id,
+                    "seat": s.seat,
+                    "folder": s.folder.as_ref().map(|f| f.display().to_string()),
+                    "changed_at": s.changed,
+                })
+            })
+            .collect();
+        outln!(
+            "{}",
+            serde_json::json!({ "schema": seatwise::machine::SCHEMA, "sessions": all })
+        );
+        return Ok(());
+    }
+    if sessions.is_empty() {
+        outln!("no sessions");
+    }
+    for s in sessions {
+        let folder = match &s.folder {
+            // One line each, whatever a transcript names.
+            Some(f) => paths::contract(f).replace(char::is_control, "?"),
+            None => "(folder unknown)".to_string(),
+        };
+        outln!(
+            "{}  {:<12} {:>8}  {folder}",
+            s.id,
+            s.seat,
+            seatwise::board::ago(s.changed)
+        );
+    }
+    Ok(())
+}
+
 /// Say what `seat session move` did, and how to go on.
-fn session_moved(cfg: &Config, m: &seatwise::session::Moved) {
+fn session_moved(m: &seatwise::session::Moved) {
     for why in &m.overridden {
         errln!("warning: moved anyway: {why}");
     }
@@ -1402,10 +1453,9 @@ fn session_moved(cfg: &Config, m: &seatwise::session::Moved) {
         m.id, m.from, m.to, m.files
     );
     outln!("{line}");
-    if cfg.logs_operations(None) {
-        use seatwise::{oplog, runlog};
-        runlog::operation(&oplog::note(&runlog::stamp(), &m.to, &line));
-    }
+    // Whatever `log_operations` says: a conversation that changed seats should be found again later.
+    use seatwise::{oplog, runlog};
+    runlog::operation(&oplog::note(&runlog::stamp(), &m.to, &line));
     let resume = format!("seat run {} -- --resume {}", m.to, m.id);
     match &m.cwd {
         Some(dir) => outln!("resume it in {}: {resume}", paths::contract(dir)),
@@ -2008,7 +2058,12 @@ fn run(cmd: Cmd) -> Result<i32> {
             by_a_person("moving a session to another seat")?;
             let cfg = Config::load()?;
             let moved = seatwise::session::move_to(&cfg, &session, from.as_deref(), &to, force)?;
-            session_moved(&cfg, &moved);
+            session_moved(&moved);
+            Ok(0)
+        }
+        Cmd::Sessions { seat, json } => {
+            by_a_person("listing the sessions of the seats")?;
+            list_sessions(&Config::load()?, seat.as_deref(), json)?;
             Ok(0)
         }
         Cmd::Desktop {
@@ -2792,7 +2847,9 @@ fn run(cmd: Cmd) -> Result<i32> {
         } => {
             let entries = seatwise::runlog::operations_tail(lines);
             if entries.is_empty() {
-                outln!("no operations recorded yet (turn on `log_operations`)");
+                outln!(
+                    "no operations recorded yet (tool calls are recorded with `log_operations`)"
+                );
             }
             for l in entries {
                 outln!("{l}");

@@ -50,7 +50,7 @@ One module per concern, in `src/`:
 | `team`, `board` | Teams: roles, rules, addresses and the operations on them; the board (mail, tasks, heartbeats, pauses, requests) as one file per item in the data folder |
 | `blueprint` | Setting up a team in one go: templates (org chart, cross-functional, chain), the wizard, and a draft an agent writes from a description, parsed strictly and checked before it is staged as one intent |
 | `git`, `worktree`, `commit` | git as seatwise runs it itself (hooks, content filters, fsmonitor and transports off), the worktree per task of `seat team work --worktree`, and seatwise's own commit of it with `--commit` |
-| `session` | `seat session move`: one transcript copied from a seat to another, and what keeps it where it is |
+| `session` | `seat sessions` and `seat session move`: which sessions the seats have, one transcript copied from a seat to another, and what keeps it where it is |
 | `handoff` | `seat handoff`: the record of work handed to a terminal session on the same seat, how that session is started and resumed, the hooks only it gets, and the summary built from its last message, git and the operation log |
 | `headroom` | For a seat near its limit, which other seats may do the same work and have room. Advice only; keeps readings briefly in the data folder |
 | `history` | `seat usage --history`: runs ccusage once per seat on that seat's logs and prints its numbers |

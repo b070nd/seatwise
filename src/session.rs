@@ -1,4 +1,5 @@
-//! `seat session move`: a copy of one Claude Code session's transcript in another seat, so it can be resumed there.
+//! Claude Code sessions: which ones the seats have (`seat sessions`), and `seat session move`, a copy of one session's
+//! transcript in another seat, so it can be resumed there.
 //! Only the transcript and the folder of its subagents and tool results are copied; a seat's login stays where it is.
 //! A transcript carries what the session saw, so it crosses to another organization, or to a seat that may not work in
 //! the session's folders, only when a person says so.
@@ -126,6 +127,86 @@ fn matching<'a>(seat: &'a Seat, id: &str) -> Vec<Found<'a>> {
         }
     }
     found
+}
+
+/// A session a seat has, as `seat sessions` lists it.
+#[derive(Debug)]
+pub struct Listed {
+    pub id: String,
+    pub seat: String,
+    /// The folder it started in, when its transcript says.
+    pub folder: Option<PathBuf>,
+    /// When its transcript last changed, in seconds since 1970.
+    pub changed: u64,
+}
+
+fn only_claude(seat: &Seat, what: &str) -> Result<()> {
+    if seat.agent != Agent::Claude {
+        bail!(UserError::new(format!(
+            "seat '{}' is not a Claude Code seat; only Claude Code sessions are {what}",
+            seat.name
+        )));
+    }
+    Ok(())
+}
+
+/// The first folder a transcript names, from a plain file. Nothing else in it is kept.
+fn started_in(transcript: &Path) -> Option<PathBuf> {
+    let reader = std::io::BufReader::new(open_plain(transcript).ok()?);
+    reader
+        .split(b'\n')
+        .map_while(std::result::Result::ok)
+        .find_map(|line| serde_json::from_slice::<Line>(&line).ok()?.cwd)
+        .map(PathBuf::from)
+}
+
+/// The sessions of `seat`, or of every Claude Code seat, the latest first, with a note for each place not looked into.
+/// A transcript that `move_to` wouldn't take (a link, not a plain file) isn't listed.
+pub fn list(cfg: &Config, seat: Option<&str>) -> Result<(Vec<Listed>, Vec<String>)> {
+    let seat = seat.map(|s| cfg.seat_named(s)).transpose()?;
+    if let Some(seat) = seat {
+        only_claude(seat, "listed")?;
+    }
+    let mut sessions = Vec::new();
+    let mut skipped = Vec::new();
+    for seat in cfg
+        .seats
+        .iter()
+        .filter(|s| s.agent == Agent::Claude)
+        .filter(|s| seat.is_none_or(|one| one.name == s.name))
+    {
+        let projects = seat.config_dir().join("projects");
+        if let Err(e) = no_link(&projects) {
+            skipped.push(format!("seat '{}': {e}", seat.name));
+            continue;
+        }
+        for found in matching(seat, "") {
+            let Ok(project) = std::fs::canonicalize(projects.join(&found.project)) else {
+                continue;
+            };
+            let transcript = project.join(format!("{}.jsonl", found.id));
+            let Ok(meta) = std::fs::symlink_metadata(&transcript) else {
+                continue;
+            };
+            if !is_plain(&meta) {
+                skipped.push(not_plain(&transcript).to_string());
+                continue;
+            }
+            let changed = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            sessions.push(Listed {
+                folder: started_in(&transcript),
+                id: found.id,
+                seat: seat.name.clone(),
+                changed,
+            });
+        }
+    }
+    sessions.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.id.cmp(&b.id)));
+    Ok((sessions, skipped))
 }
 
 /// The one session `id` names, in `from` or in any seat but `to`.
@@ -337,12 +418,7 @@ pub fn move_to(cfg: &Config, id: &str, from: Option<&str>, to: &str, force: bool
     let to = cfg.seat_named(to)?;
     let from = from.map(|f| cfg.seat_named(f)).transpose()?;
     for seat in [Some(to), from].into_iter().flatten() {
-        if seat.agent != Agent::Claude {
-            bail!(UserError::new(format!(
-                "seat '{}' is not a Claude Code seat; only Claude Code sessions are moved",
-                seat.name
-            )));
-        }
+        only_claude(seat, "moved")?;
     }
     let found = find(cfg, id, from, to)?;
     let source = found.seat.config_dir().join("projects");

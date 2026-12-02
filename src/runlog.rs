@@ -6,8 +6,8 @@
 //!   writes its error; the error output then ends with the log's path.
 //! - `hooks.log`, one file for every hook call: blocks and warnings only (allowing is the normal case and would drown
 //!   the rest), capped at [`HOOKS_LOG_BYTES`] and rotated once to `hooks.log.1`. `seat log` shows its end.
-//! - `operations.log`, only with `log_operations`: one entry per tool call of a session (see [`crate::oplog`]) and per
-//!   `seat session move`, capped and rotated the same way. `seat log --operations` shows its end.
+//! - `operations.log`: one entry per tool call of a session with `log_operations` (see [`crate::oplog`]), and one per
+//!   `seat session move` whatever the setting, capped and rotated the same way. `seat log --operations` shows its end.
 //!
 //! Lines are passed through the redactor first and hold folder paths and seat names, never identifiers, credentials
 //! or the arguments of a session. Writing is best effort: a log that can't be written never fails a command.
