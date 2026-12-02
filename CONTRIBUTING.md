@@ -32,7 +32,9 @@ run the `seat` binary against temporary folders with fake `claude` and `codex` b
 - `config.example.toml` documents every option. Update it with the code.
 - `catalog/claude-code.toml` is the settings catalog, taken from Claude Code's settings and env-var docs. When Claude
   Code adds or changes a setting, update the entry (type, values, `scopes`, `stability`) and `CHECKED` in
-  `src/catalog.rs`. Add a `[[rule]]` for a documented combination.
+  `src/catalog.rs`. Add a `[[rule]]` for a documented combination. `scripts/refresh-catalog-keys.sh` rewrites
+  `catalog/claude-code-keys.txt`, the vendored list of documented keys; `cargo test` fails for each one the catalog
+  lacks.
 - `docs/` has the user guide (one page per topic, indexed in `docs/README.md`), the architecture and the security
   model. The README is the front page: keep it short, and put details in `docs/`.
 

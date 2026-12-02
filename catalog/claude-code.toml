@@ -1,7 +1,7 @@
 # Claude Code settings and environment variables seatwise knows about.
 #
 # Sources: https://code.claude.com/docs/en/settings-reference and https://code.claude.com/docs/en/env-vars,
-# read 2026-11-23 (newest version gate seen: v2.1.330). `scopes` lists where Claude Code honors a value:
+# read 2026-12-02 (newest version gate seen: v2.1.334). `scopes` lists where Claude Code honors a value:
 # user (~/.claude/settings.json), project (.claude/settings.json), local (.claude/settings.local.json), managed,
 # session (--settings, which seatwise uses for session presets), shell (the launch environment), global
 # (~/.claude.json). Update this file when Claude Code adds or changes settings; `seat settings` reads it.
@@ -134,6 +134,20 @@ type = "string"
 meaning = "PR description attribution text"
 shape = "string (\"\" hides)"
 scopes = ["user", "project", "local", "managed", "session"]
+
+[[setting]]
+name = "attributionProject"
+type = "string"
+meaning = "claude.ai Project usage reports are grouped under; claude.ai sign-in only; v2.1.305+"
+shape = "a Project UUID or ID, or a billing group on a Claude apps gateway"
+scopes = ["user", "project", "local", "managed", "session"]
+
+[[setting]]
+name = "attributionProjectPolicy"
+type = "object"
+meaning = "organization's default Project for usage reports; v2.1.305+"
+shape = "object {default: Project UUID or ID}"
+scopes = ["managed"]
 
 [[setting]]
 name = "attribution.sessionUrl"
@@ -393,6 +407,12 @@ name = "disableClaudeAiConnectors"
 type = "bool"
 meaning = "turn off claude.ai connectors; true from any file wins"
 scopes = ["user", "project", "local", "managed", "session"]
+
+[[setting]]
+name = "disableDirectMcpSkills"
+type = "bool"
+meaning = "true turns off skills from MCP servers (not claude.ai connectors); false allows them on Team/Enterprise; v2.1.331+"
+scopes = ["managed"]
 
 [[setting]]
 name = "disableCommandPluginSources"
@@ -904,6 +924,28 @@ shape = "object {path (required), timeoutMs (int ≥1000, default 10000), refres
 scopes = ["managed"]
 
 [[setting]]
+name = "policyHelper.path"
+type = "string"
+meaning = "the policy helper executable; required when policyHelper is set"
+shape = "absolute path, without . or .. segments"
+scopes = ["managed"]
+
+[[setting]]
+name = "policyHelper.refreshIntervalMs"
+type = "number"
+meaning = "re-run the policy helper on this interval; unset runs it once at startup"
+shape = "int ms: 0 to disable, else ≥60000"
+scopes = ["managed"]
+
+[[setting]]
+name = "policyHelper.timeoutMs"
+type = "number"
+meaning = "how long to wait for the policy helper before the run fails"
+shape = "int ms ≥1000"
+scopes = ["managed"]
+default = "10000"
+
+[[setting]]
 name = "preferredNotifChannel"
 type = "enum"
 values = ["auto", "terminal_bell", "iterm2", "iterm2_with_bell", "kitty", "ghostty", "notifications_disabled"]
@@ -1397,8 +1439,37 @@ since = "2.1.232"
 
 [[setting]]
 name = "strictPluginOnlyCustomization"
-type = "flag"
+type = "any"
 meaning = "block user/project customization surfaces"
+shape = "true (lock all), or a list from \"skills\", \"agents\", \"hooks\", \"mcp\""
+scopes = ["managed"]
+
+[[setting]]
+name = "strictPluginOnlyCustomization.agents"
+type = "any"
+meaning = "lock user and project agents"
+shape = "not a key of its own: the string \"agents\" in the strictPluginOnlyCustomization list"
+scopes = ["managed"]
+
+[[setting]]
+name = "strictPluginOnlyCustomization.hooks"
+type = "any"
+meaning = "stop hooks from user, project and local settings and from locked skills and agents"
+shape = "not a key of its own: the string \"hooks\" in the strictPluginOnlyCustomization list"
+scopes = ["managed"]
+
+[[setting]]
+name = "strictPluginOnlyCustomization.mcp"
+type = "any"
+meaning = "stop loading MCP servers from ~/.claude.json and .mcp.json"
+shape = "not a key of its own: the string \"mcp\" in the strictPluginOnlyCustomization list"
+scopes = ["managed"]
+
+[[setting]]
+name = "strictPluginOnlyCustomization.skills"
+type = "any"
+meaning = "stop loading user and project skills and custom commands"
+shape = "not a key of its own: the string \"skills\" in the strictPluginOnlyCustomization list"
 scopes = ["managed"]
 
 [[setting]]
@@ -2232,6 +2303,20 @@ meaning = "omit attribution block from system prompt"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
 
 [[env]]
+name = "CLAUDE_CODE_ATTRIBUTION_PROJECT"
+type = "string"
+meaning = "claude.ai Project usage is reported under; overrides attributionProject; v2.1.305+"
+shape = "a Project UUID or ID"
+scopes = ["shell"]
+
+[[env]]
+name = "CLAUDE_CODE_AUTO_BACKGROUND_WORKER_CHECKIN_SECONDS"
+type = "removed"
+meaning = "REMOVED v2.1.283; use CLAUDE_CODE_WORKER_CHECKIN_SCHEDULE"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+stability = "deprecated"
+
+[[env]]
 name = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 type = "number"
 meaning = "auto-compact window"
@@ -2639,9 +2724,27 @@ meaning = "turn off automatic model switch on safety flag"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
 
 [[env]]
+name = "CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE"
+type = "flag"
+meaning = "no retries after an unrecognized 400/422 off the direct Claude API; v2.1.334+"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "CLAUDE_CODE_DISABLE_RESPONSE_COMPRESSION"
+type = "flag"
+meaning = "request uncompressed model responses, for proxies; v2.1.331+"
+scopes = ["shell", "user", "managed", "session"]
+
+[[env]]
 name = "CLAUDE_CODE_DISABLE_SHELL_HEAD_START"
 type = "flag"
 meaning = "no shell startup pre-run during first Bash command"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "CLAUDE_CODE_DISABLE_SHIP"
+type = "flag"
+meaning = "turn off /ship and /steward; v2.1.331+"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
 
 [[env]]
@@ -4320,6 +4423,132 @@ type = "flag"
 meaning = "use system rg instead of bundled"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
 checked = false
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_3_5_HAIKU"
+type = "string"
+meaning = "region for Claude 3.5 Haiku on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_3_5_SONNET"
+type = "string"
+meaning = "region for Claude 3.5 Sonnet on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_3_7_SONNET"
+type = "string"
+meaning = "region for Claude 3.7 Sonnet on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_4_0_OPUS"
+type = "string"
+meaning = "region for Claude Opus 4 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_4_0_SONNET"
+type = "string"
+meaning = "region for Claude Sonnet 4 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_4_1_OPUS"
+type = "string"
+meaning = "region for Claude Opus 4.1 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_4_5_OPUS"
+type = "string"
+meaning = "region for Claude Opus 4.5 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_4_5_SONNET"
+type = "string"
+meaning = "region for Claude Sonnet 4.5 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_4_6_OPUS"
+type = "string"
+meaning = "region for Claude Opus 4.6 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_4_6_SONNET"
+type = "string"
+meaning = "region for Claude Sonnet 4.6 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_4_7_OPUS"
+type = "string"
+meaning = "region for Claude Opus 4.7 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_4_8_OPUS"
+type = "string"
+meaning = "region for Claude Opus 4.8 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_5_5_OPUS"
+type = "string"
+meaning = "region for Claude Opus 5.5 on Google Cloud's Agent Platform; v2.1.280+"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_5_5_SONNET"
+type = "string"
+meaning = "region for Claude Sonnet 5.5 on Google Cloud's Agent Platform; v2.1.284+"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_5_OPUS"
+type = "string"
+meaning = "region for Claude Opus 5 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_5_SONNET"
+type = "string"
+meaning = "region for Claude Sonnet 5 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_FABLE_5"
+type = "string"
+meaning = "region for Claude Fable 5 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_FABLE_5_1"
+type = "string"
+meaning = "region for Claude Fable 5.1 on Google Cloud's Agent Platform; v2.1.257+"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_FABLE_5_2"
+type = "string"
+meaning = "region for Claude Fable 5.2 on Google Cloud's Agent Platform; v2.1.321+"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_HAIKU_4_5"
+type = "string"
+meaning = "region for Claude Haiku 4.5 on Google Cloud's Agent Platform"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "VERTEX_REGION_CLAUDE_HAIKU_5_5"
+type = "string"
+meaning = "region for Claude Haiku 5.5 on Google Cloud's Agent Platform; v2.1.293+"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
 
 
 # Combinations Claude Code documents. A rule fires when every key in `when` is set (to `is`, when given).

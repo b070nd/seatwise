@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 const DATA: &str = include_str!("../catalog/claude-code.toml");
 
 /// When the catalog was last checked against Claude Code's docs.
-pub const CHECKED: &str = "2026-11-23 (Claude Code docs up to v2.1.330)";
+pub const CHECKED: &str = "2026-12-02 (Claude Code docs up to v2.1.334)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -655,6 +655,41 @@ mod tests {
             .iter()
             .all(|e| e.experimental())
         );
+    }
+
+    /// The vendored list of documented keys; `scripts/refresh-catalog-keys.sh` rewrites it from the docs.
+    #[test]
+    fn every_documented_key_is_in_the_catalog() {
+        let list = include_str!("../catalog/claude-code-keys.txt");
+        let missing: Vec<&str> = list
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter(|l| {
+                let (kind, name) = l.split_once(' ').expect("`<setting|env> NAME`");
+                let kind = match kind {
+                    "setting" => Kind::Setting,
+                    "env" => Kind::Env,
+                    other => panic!("unknown kind {other}"),
+                };
+                lookup(name).is_none_or(|e| e.kind() != kind)
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "documented but not in catalog/claude-code.toml: {missing:#?}"
+        );
+    }
+
+    #[test]
+    fn plugin_only_customization_takes_true_or_a_list_of_surfaces() {
+        for v in [json!(true), json!(["skills", "hooks"])] {
+            let s = json!({ "strictPluginOnlyCustomization": v });
+            assert!(
+                errors(&s, Target::User)
+                    .iter()
+                    .all(|p| !p.message.contains("not valid"))
+            );
+        }
     }
 
     #[test]

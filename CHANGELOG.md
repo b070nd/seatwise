@@ -8,10 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Fixed
+- `strictPluginOnlyCustomization` accepts `true` or a list of surfaces, as Claude Code documents; both were reported
+  as invalid.
 - `seat init` no longer proposes a seat for a folder that only holds a `settings.json`, or for other tools' folders
   (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
 
 ### Added
+- The settings catalog knows the keys Claude Code added up to v2.1.334 (`attributionProject`,
+  `attributionProjectPolicy`, `disableDirectMcpSkills`, the `policyHelper.*` and `strictPluginOnlyCustomization.*`
+  entries, five new environment variables and the `VERTEX_REGION_*` ones). A test fails when a documented key is
+  missing; `scripts/refresh-catalog-keys.sh` refreshes the list it checks.
 - A built-in `housekeeping` preset for chores on this computer: light profile, file edits accepted without asking
   (Claude Code's `acceptEdits` also lets simple filesystem commands such as `mkdir` and `mv` through), other commands
   still ask.
