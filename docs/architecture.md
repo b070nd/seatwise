@@ -36,6 +36,7 @@ one file per command area.
 | `plan`, `usage` | The seat's plan, usage profiles sized to it, and the rate limits used |
 | `sentinel` | Fixed checks for costly settings, the report, notifications and the OS scheduler entries |
 | `oplog` | The opt-in operation log: one entry per tool call (title, operation, commands), written by the `hook log` PostToolUse hook that `launch` adds to a session |
+| `comments`, `prompt` | The opt-in `comments = "callback"` preset key: its hooks, and appending to a session's system prompt without losing what is already appended |
 | `privacy` | Redaction of account identifiers whenever an agent may read seatwise's output |
 | `init` | Finding existing config folders and proposing a config |
 | `status`, `doctor`, `ps` | `seat list`, `seat doctor`, `seat ps` |

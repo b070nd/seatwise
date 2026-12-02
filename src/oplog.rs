@@ -126,11 +126,7 @@ pub fn record(hook: &Value, seat: &str) {
 /// Add the logging hook to a session's settings, keeping any `PostToolUse` hooks already there.
 pub fn add_to_session(session: &mut Value, exe: &std::path::Path, seat: &str) {
     let ours = session_hook(exe, seat)["PostToolUse"][0].clone();
-    if let Some(list) = session["hooks"]["PostToolUse"].as_array_mut() {
-        list.push(ours);
-    } else {
-        session["hooks"] = session_hook(exe, seat);
-    }
+    crate::preset::add_hook(session, "PostToolUse", ours);
 }
 
 /// The `PostToolUse` hook that makes Claude Code call `seat hook log`, for a session's `--settings`.

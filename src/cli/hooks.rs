@@ -17,6 +17,20 @@ pub(crate) fn hook(h: HookCmd) -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
+        HookCmd::Comments { event } => {
+            // Whatever goes wrong, the session may end: nothing here blocks except the one callback.
+            let event = match event {
+                CommentsEvent::Edit => seatwise::comments::Event::Edit,
+                CommentsEvent::Stop => seatwise::comments::Event::Stop,
+            };
+            let answer = serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|input| seatwise::comments::hook(event, &input));
+            if let Some(answer) = answer {
+                outln!("{answer}");
+            }
+            return ExitCode::SUCCESS;
+        }
         HookCmd::Handoff { id, event } => {
             handoff_hook(&id, event, &raw);
             return ExitCode::SUCCESS;

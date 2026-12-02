@@ -157,6 +157,32 @@ rules and seatwise's hooks.
 
 `housekeeping` and every other preset can come with an operation log. Set `log_operations = true` in the config (or in one `[preset.<name>]`, which wins over the top-level value) and each tool call of a Claude Code session seatwise starts is written to `operations.log` in the data folder: a title, the operation (tool and target) and the commands it ran. `seat log --operations` shows the latest. It is off by default; see [security](security.md#what-it-protects) for what the log can hold.
 
+### Comments only at the end
+
+A preset can ask its sessions to keep code comments for last:
+
+```toml
+[preset.feature]
+profiles = ["balanced"]
+comments = "callback"
+```
+
+A Claude Code session that seatwise starts under such a preset gets an instruction appended to its system prompt (write
+no code comments while working) and two hooks of its own, passed in `--settings`. When the session has edited files and
+is about to end its turn, the `Stop` hook calls it back once to add the comments that are needed. It stays out of the way
+otherwise: no callback without an edit since the last one, never two in a row, and if the hook can't read its input or
+keep its notes, the session just ends. Unset (the default), nothing changes.
+
+- Only edits made with the `Edit`, `Write` and `NotebookEdit` tools are seen. Files changed through the shell aren't.
+- Following the instruction is up to the model. This is advice and one reminder, not a guarantee; subagents have their
+  own system prompts and may not see the instruction.
+- It applies to `claude -p` too, where the answer to the callback is then the last message printed.
+- A prompt you append yourself (`--append-system-prompt`, or the brief of a [handoff](desktop.md)) is kept: both go
+  in one flag, for a file as a combined copy under `prompts/` in seatwise's data folder.
+- Claude Code seats only. Codex has no counterpart that seatwise can give to one session, so there it does nothing.
+
+A `[preset.<name>]` with a built-in preset's name replaces it, so give it the profiles it should keep.
+
 ### Skill listing budget
 
 Claude Code shows the model a listing of the Skills it may use by itself: each Skill's name and description. The

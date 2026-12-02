@@ -728,7 +728,9 @@ seat doctor --json > doctor.json || echo "seatwise found problems"
 ```
 
 `seat hook prompt` and `seat hook tool` are the guard hooks themselves. `install-hooks` writes them into each seat's
-`settings.json` and Claude Code runs them, so you never call them by hand.
+`settings.json` and Claude Code runs them, so you never call them by hand. The other `seat hook` commands are given to
+one session at a time, in its `--settings`: the [operation log](presets.md#logging-what-a-session-does), a
+[handoff](desktop.md) and [comments only at the end](presets.md#comments-only-at-the-end).
 
 ## Codex (ChatGPT) seats
 

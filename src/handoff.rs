@@ -533,11 +533,7 @@ pub fn add_to_session(session: &mut Value, exe: &Path, id: &str, timeout: u64) {
             json!({ "type": "command", "command": command("end"), "timeout": timeout }),
         ),
     ] {
-        let entry = json!({ "hooks": [hook] });
-        match session["hooks"][name].as_array_mut() {
-            Some(list) => list.push(entry),
-            None => session["hooks"][name] = json!([entry]),
-        }
+        crate::preset::add_hook(session, name, json!({ "hooks": [hook] }));
     }
 }
 

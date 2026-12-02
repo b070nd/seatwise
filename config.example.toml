@@ -75,6 +75,7 @@ preset_apply = "session"
 # description = "Infrastructure work: careful, asks before every edit"
 # profiles = ["balanced"]
 # settings = { permissions = { defaultMode = "default" } }
+# comments = "callback"      # Claude Code: no code comments while working; called back once at the end to add them
 # enabled = true
 
 # Folder groups give a preset to their folders; the longest matching path wins. `seat group add` asks for the

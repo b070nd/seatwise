@@ -42,6 +42,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
 
 ### Added
+- A preset key `comments = "callback"`: its Claude Code sessions are asked to write no code comments while working and
+  are called back once at the end, after edits, to add the needed ones. Unset by default. Edits made through the shell
+  aren't seen, and following the instruction is up to the model.
 - `seat session move <session> --to <seat>`: copies a Claude Code session's transcript (with its subagents' files) to
   another seat to resume it there. Refused across orgs and into a seat that may not work in the session's folders
   unless a person passes `--force`; never run from inside a session, and no login is copied.

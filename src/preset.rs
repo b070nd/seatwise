@@ -224,6 +224,14 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
+/// Add one hook entry to a session's `--settings`, after any that are already there for the event.
+pub fn add_hook(session: &mut Value, event: &str, entry: Value) {
+    match session["hooks"][event].as_array_mut() {
+        Some(list) => list.push(entry),
+        None => session["hooks"][event] = Value::Array(vec![entry]),
+    }
+}
+
 /// `apply = "project"`: merge the preset into `<root>/.claude/settings.local.json`. Returns whether it changed.
 pub fn write_project(root: &Path, preset: &Value) -> Result<bool> {
     let path = root.join(".claude").join("settings.local.json");

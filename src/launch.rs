@@ -38,12 +38,12 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     let owner = owner_of(cfg, &cwd);
     // `claude --version` and `--help` start no session: tools run them from their own folders (a model list, an
     // update check). In a folder no seat owns they get a seat's setup without the folder check.
-    let probe_only = seat_arg == "auto"
-        && matches!(
-            args.first().map(String::as_str),
-            Some("--version" | "-v" | "--help" | "-h")
-        )
-        && !matches!(owner, Some(Owner::Seat(_)));
+    let asks_about_itself = matches!(
+        args.first().map(String::as_str),
+        Some("--version" | "-v" | "--help" | "-h")
+    );
+    let probe_only =
+        seat_arg == "auto" && asks_about_itself && !matches!(owner, Some(Owner::Seat(_)));
     let seat = if probe_only {
         probe_seat(cfg).context("no enabled Claude Code seat to run it on")?
     } else if seat_arg == "auto" {
@@ -221,6 +221,13 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     if seat.agent == Agent::Claude && logged {
         crate::oplog::add_to_session(&mut session, &std::env::current_exe()?, &seat.name);
     }
+    // Opt-in per preset: comments only at the end. The instruction and its hooks go to this session only.
+    let comments = seat.agent == Agent::Claude
+        && !asks_about_itself
+        && cfg.comments(resolved.preset.as_deref()) == Some(crate::config::Comments::Callback);
+    if comments {
+        crate::comments::add_to_session(&mut session, &std::env::current_exe()?);
+    }
     if seat.agent == Agent::Claude
         && let Some(h) = &handoff
     {
@@ -248,7 +255,11 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         let name = resolved.preset.as_deref().unwrap_or("-");
         cmd.env("SEATWISE_PRESET", format!("{name}@{print}"));
     }
-    cmd.args(args);
+    if comments {
+        cmd.args(crate::prompt::append(args, crate::comments::PROMPT)?);
+    } else {
+        cmd.args(args);
+    }
     if args.is_empty()
         && let Some(h) = &handoff
         && let Some(prompt) = crate::handoff::first_prompt(h)?

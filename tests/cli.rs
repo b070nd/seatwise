@@ -7273,3 +7273,147 @@ fn sumup_lists_handoffs_still_open_for_the_seat_that_asks() {
     let t = ok(&e.seat("", &["sumup"]).output().unwrap());
     assert!(!t.contains(&id), "{t}");
 }
+
+const COMMENTS_TOP: &str = "[preset.tidy]\ncomments = \"callback\"\nlog_operations = true\n[[group]]\nname = \"chores\"\npaths = [\"~/proj-b\"]\npreset = \"tidy\"\n";
+
+#[test]
+fn a_comments_callback_preset_asks_for_comments_at_the_end_only() {
+    let e = setup_with(COMMENTS_TOP);
+    let t = ok(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    assert!(
+        t.contains("--append-system-prompt Write no new code comments")
+            && t.contains("hook comments edit")
+            && t.contains("Edit|Write|NotebookEdit")
+            && t.contains("hook comments stop")
+            // The operation log's hook is still there.
+            && t.contains("hook log b"),
+        "{t}"
+    );
+    // A prompt the caller appends stays, in one flag.
+    let t = ok(&e
+        .seat(
+            "proj-b",
+            &["run", "b", "--append-system-prompt", "Be brief."],
+        )
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("--append-system-prompt Be brief.\n\nWrite no new code comments"),
+        "{t}"
+    );
+    assert_eq!(t.matches("--append-system-prompt").count(), 1, "{t}");
+    // So does a prompt file: the session gets one file with both.
+    let brief = e.home.join("brief.md");
+    fs::write(&brief, "Follow the plan.\n").unwrap();
+    let t = ok(&e
+        .seat(
+            "proj-b",
+            &["run", "b", "--append-system-prompt-file", &p(&brief)],
+        )
+        .output()
+        .unwrap());
+    assert_eq!(t.matches("--append-system-prompt").count(), 1, "{t}");
+    let merged = t
+        .split("--append-system-prompt-file ")
+        .nth(1)
+        .and_then(|rest| rest.lines().next())
+        .unwrap()
+        .trim();
+    let merged = read(std::path::Path::new(merged));
+    assert!(
+        merged.starts_with("Follow the plan.") && merged.contains("Write no new code comments"),
+        "{merged}"
+    );
+    assert_eq!(read(&brief), "Follow the plan.\n");
+    // Probes start no session.
+    let t = text(
+        &e.seat("proj-b", &["run", "b", "--version"])
+            .output()
+            .unwrap(),
+    );
+    assert!(!t.contains("--append-system-prompt"), "{t}");
+    // Unset: nothing changes.
+    let e = setup_with(&COMMENTS_TOP.replace("comments = \"callback\"\n", ""));
+    let t = ok(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    assert!(
+        !t.contains("--append-system-prompt") && !t.contains("hook comments"),
+        "{t}"
+    );
+    // A value seatwise doesn't know is refused, not ignored.
+    let e = setup_with(&COMMENTS_TOP.replace("\"callback\"", "\"later\""));
+    let out = e.seat("proj-b", &["run", "b"]).output().unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("callback"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn the_comments_callback_calls_back_once_and_only_after_edits() {
+    let e = setup();
+    let hook = |event: &str, input: serde_json::Value| {
+        let out = e.hook("comments", event, input);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let stop = |active: bool| {
+        hook(
+            "stop",
+            serde_json::json!({ "session_id": "s-1", "stop_hook_active": active }),
+        )
+    };
+    let edit = || hook("edit", serde_json::json!({ "session_id": "s-1" }));
+    // Nothing edited: the session just ends.
+    assert_eq!(stop(false), "");
+    edit();
+    // Another session's stop knows nothing of these edits.
+    assert_eq!(
+        hook(
+            "stop",
+            serde_json::json!({ "session_id": "s-2", "stop_hook_active": false })
+        ),
+        ""
+    );
+    let t = stop(false);
+    let answer: serde_json::Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(answer["decision"], "block");
+    assert!(
+        answer["reason"].as_str().unwrap().contains("comments"),
+        "{t}"
+    );
+    // Adding the comments is an edit too; it doesn't call the session back again.
+    edit();
+    assert_eq!(stop(true), "");
+    assert_eq!(stop(false), "");
+    // New edits, new callback.
+    edit();
+    assert!(stop(false).contains("block"));
+    // That callback was interrupted: later edits are still called back, once.
+    edit();
+    assert!(stop(false).contains("block"));
+    assert_eq!(stop(true), "");
+    // Continuing because of someone else's Stop hook: wait for a plain stop.
+    edit();
+    assert_eq!(stop(true), "");
+    assert!(stop(false).contains("block"));
+    assert_eq!(stop(true), "");
+    // Without `stop_hook_active`, nothing is blocked: a callback must never repeat.
+    edit();
+    assert_eq!(hook("stop", serde_json::json!({ "session_id": "s-1" })), "");
+    // Anything unexpected lets the session end.
+    assert_eq!(
+        hook("stop", serde_json::json!({ "stop_hook_active": false })),
+        ""
+    );
+    assert_eq!(
+        hook("edit", serde_json::json!({ "session_id": "../../x" })),
+        ""
+    );
+    assert_eq!(hook("stop", serde_json::json!("junk")), "");
+    // State that can't be written: no callback rather than one that repeats.
+    fs::remove_dir_all(e.home.join("data/comments")).unwrap();
+    fs::write(e.home.join("data/comments"), "in the way").unwrap();
+    edit();
+    assert_eq!(stop(false), "");
+}

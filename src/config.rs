@@ -236,6 +236,14 @@ impl Agents {
     }
 }
 
+/// When a preset's sessions write code comments (see [`crate::comments`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Comments {
+    /// None while working; a `Stop` hook calls the session back once at the end to add the needed ones.
+    Callback,
+}
+
 /// How a folder group's preset reaches its sessions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -269,6 +277,9 @@ pub struct PresetDef {
     /// Log this preset's sessions' operations (overrides the global `log_operations`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_operations: Option<bool>,
+    /// `"callback"`: this preset's Claude Code sessions write code comments only at the end. Unset: as ever.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<Comments>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
 }
@@ -828,6 +839,11 @@ impl Config {
             .and_then(|p| p.log_operations)
             .or(self.log_operations)
             .unwrap_or(false)
+    }
+
+    /// The `comments` setting of the preset a session runs under, if it has one.
+    pub fn comments(&self, preset: Option<&str>) -> Option<Comments> {
+        self.presets.get(preset?)?.comments
     }
 
     pub fn load() -> Result<Self> {
