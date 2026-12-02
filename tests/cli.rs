@@ -2038,6 +2038,38 @@ fn clean_only_reports_unless_applied() {
 }
 
 #[test]
+fn what_only_a_person_may_do_is_refused_with_exit_3_from_a_session() {
+    let e = setup();
+    let cases: &[&[&str]] = &[
+        &["remove", "a", "--yes"],
+        &["clean", "--apply", "--yes"],
+        &["sandbox", "a", "write"],
+        &["vault", "unset", "x"],
+        &["team", "approve", "1"],
+        &["team", "deny", "1"],
+        &["team", "quickstart", "a", "b", "--yes"],
+        &["team", "off"],
+        &["session", "move", "00000000", "--to", "b"],
+    ];
+    for args in cases {
+        let o = e.seat("", args).env("SEATWISE_SEAT", "a").output().unwrap();
+        assert_eq!(o.status.code(), Some(3), "{args:?}: {}", text(&o));
+        assert!(
+            text(&o).contains("not from a session"),
+            "{args:?}: {}",
+            text(&o)
+        );
+    }
+    // A session that is no configured seat's gets no team commands either.
+    let o = e
+        .seat("", &["team", "send", "a", "hi", "there"])
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+}
+
+#[test]
 fn clean_apply_is_a_persons_to_run_and_asks_first() {
     let e = messy();
     // Not from a session.
@@ -2765,6 +2797,7 @@ fn several_seat_desktops_get_a_doctor_note_and_an_update_that_only_plans_without
         .output()
         .unwrap();
     assert!(text(&out).contains("done by a person"), "{}", text(&out));
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
 }
 
 #[test]

@@ -1097,6 +1097,7 @@ fn sandbox_cmd(seat: Option<String>, level: Option<String>) -> Result<i32> {
             .resolution(
                 "Run it in your own terminal; a session asks with the seatwise `request` tool"
             )
+            .code(seatwise::error::Code::Refused)
         );
     }
     let Some(name) = seat.filter(|s| s != "all") else {
@@ -3458,6 +3459,7 @@ fn by_a_person(what: &str) -> Result<()> {
                 "{what} is done by a person, not from a session"
             ))
             .resolution("Run it in your own terminal")
+            .code(seatwise::error::Code::Refused)
         );
     }
     Ok(())
@@ -4090,6 +4092,7 @@ fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
                     "the vault is managed by a person, not from a session"
                 )
                 .resolution("Run it in your own terminal, or use seat tui")
+                .code(seatwise::error::Code::Refused)
             );
         }
         Ok(())

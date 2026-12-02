@@ -10,7 +10,7 @@
 
 use crate::board::{self, Message, Request, Status, Task};
 use crate::config::{Config, Seat};
-use crate::error::UserError;
+use crate::error::{Code, UserError};
 use crate::paths;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -161,6 +161,7 @@ impl Caller {
                 "this is an agent session, but not one of a configured seat's",
             )
             .resolution("Team commands run inside a seat's session or in your own terminal")
+            .code(Code::Refused)
             .into()),
             None => Ok(Caller::Owner),
         }
@@ -1071,6 +1072,7 @@ pub fn decide(
         bail!(
             UserError::new("requests are approved or denied by a person, not from a session")
                 .resolution("Run it in your own terminal, or press a/d in seat tui")
+                .code(Code::Refused)
         );
     }
     let mut r =

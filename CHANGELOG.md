@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- What only a person may do (removing a seat, cleaning up, sandboxes, the vault, approving requests, setting the team
+  up or off, moving sessions, restarting desktop apps) now exits 3 (refused) instead of 1 when a session asks, and so
+  do team commands from a session that is no configured seat's. Scripts that checked for 1 need updating.
+
 ### Documentation
 - New [comparison page](docs/comparison.md): seatwise next to claude-swap, claude-squad, ccusage and
   claude-code-account-switcher, with recipes for using ccusage and (untested) claude-squad together with it. The

@@ -14,7 +14,7 @@ How every command reads its arguments:
 - Commands that take `[seats]...` act on every seat when none is named.
 - `seat <command> --help` prints the flags of any command.
 - Errors start with `seat:`, and most add a `resolution:` line with the command that fixes them. Exit codes: 0 done;
-  1 failed (or `doctor` found an error); 2 bad usage; 3 refused by the guard; 4 no such seat, preset, group, session or handoff.
+  1 failed (or `doctor` found an error); 2 bad usage; 3 refused (by the guard, or something only a person may do asked from a session); 4 no such seat, preset, group, session or handoff.
 
 ## Command index
 

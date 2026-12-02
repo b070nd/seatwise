@@ -8,7 +8,7 @@
 //! | 0 | success |
 //! | 1 | failure (anything unexpected) |
 //! | 2 | usage error (bad flag or argument; clap) |
-//! | 3 | refused: the isolation guard, or a rule about what may cross seats (wrong or closed folder, wrong org) |
+//! | 3 | refused: the isolation guard, a rule about what may cross seats, or a session asking for what only a person does |
 //! | 4 | not found: no such seat, preset, group, session or handoff |
 //!
 //! The hooks keep Claude Code's own convention: exit 2 blocks a prompt or tool call.
