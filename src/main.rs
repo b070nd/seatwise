@@ -478,10 +478,37 @@ enum TeamCmd {
         #[arg(long)]
         reason: Option<String>,
     },
+    /// Set up a first two-seat team and run one task through it, to see it work: a lead, a team seat, a shared
+    /// folder. Shown first. --teardown takes back what it added; --demo shows the board with throwaway seats
+    Quickstart {
+        /// The seat that leads
+        #[arg(required_unless_present_any = ["demo", "teardown"])]
+        lead: Option<String>,
+        /// The seat that gets the task
+        #[arg(required_unless_present_any = ["demo", "teardown"])]
+        team: Option<String>,
+        /// The shared folder to try it in (default: ~/team-demo)
+        #[arg(long)]
+        folder: Option<PathBuf>,
+        /// Do it without asking
+        #[arg(long)]
+        yes: bool,
+        /// Remove what quickstart added
+        #[arg(long, conflicts_with_all = ["lead", "team", "folder", "demo", "yes"])]
+        teardown: bool,
+        /// Walk through messages and tasks with two throwaway seats in a temporary folder: no logins, no agent runs,
+        /// your config is not touched
+        #[arg(long, conflicts_with_all = ["lead", "team", "folder", "yes"])]
+        demo: bool,
+    },
     /// Run the seat's CLI on its waiting tasks, one after another, without anyone typing (further arguments go to
-    /// the agent, e.g. -- --permission-mode acceptEdits)
+    /// the agent, e.g. -- --model sonnet)
     Work {
         seat: String,
+        /// Claude Code's permission mode for the sessions (acceptEdits lets them change files). Not set: the seat's
+        /// own settings decide, and with nobody to approve, edits are usually refused
+        #[arg(long)]
+        permission_mode: Option<String>,
         /// One task, then stop
         #[arg(long)]
         once: bool,
@@ -3020,6 +3047,40 @@ fn team_init(
     Ok(0)
 }
 
+fn team_quickstart(
+    cfg: &Config,
+    lead: &str,
+    team: &str,
+    folder: Option<PathBuf>,
+    yes: bool,
+    exe: &std::path::Path,
+) -> Result<i32> {
+    by_a_person("setting up a team")?;
+    let folder = match folder {
+        Some(p) => here_or(Some(p))?,
+        None => seatwise::paths::home().join("team-demo"),
+    };
+    let plan = seatwise::quickstart::plan(cfg, lead, team, folder)?;
+    outln!("{}", plan.describe());
+    if !yes && !confirmed("Do it?", "Pass --yes to go ahead")? {
+        outln!("nothing done");
+        return Ok(0);
+    }
+    seatwise::quickstart::run(&plan, exe)
+}
+
+/// A yes from the person at the terminal. Without a terminal there is nobody to ask: refuse, saying how to go on.
+fn confirmed(question: &str, otherwise: &str) -> Result<bool> {
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        bail!(seatwise::error::UserError::new("nothing done").resolution(otherwise));
+    }
+    print!("\n{question} [y/N] ");
+    std::io::Write::flush(&mut std::io::stdout())?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+}
+
 fn team_switch(cfg: &Config, name: Option<String>, on: bool, exe: &std::path::Path) -> Result<i32> {
     use seatwise::intent::Intent;
     match name {
@@ -3266,6 +3327,9 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
                 },
             )?;
             outln!("task {} is on the board for {}", t.id, t.to);
+            for line in team::blocked_in(&cfg, &t) {
+                errln!("warning: {line}");
+            }
             Ok(0)
         }
         Some(TeamCmd::Tasks { all, json }) => {
@@ -3407,8 +3471,29 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
             );
             Ok(0)
         }
+        Some(TeamCmd::Quickstart {
+            lead,
+            team,
+            folder,
+            yes,
+            teardown,
+            demo,
+        }) => {
+            if demo {
+                seatwise::quickstart::demo(exe)
+            } else if teardown {
+                by_a_person("taking a team down")?;
+                seatwise::quickstart::teardown(exe)
+            } else {
+                let (Some(lead), Some(team)) = (lead, team) else {
+                    bail!(seatwise::error::UserError::new("name two seats"));
+                };
+                team_quickstart(&cfg, &lead, &team, folder, yes, exe)
+            }
+        }
         Some(TeamCmd::Work {
             seat,
+            permission_mode,
             once,
             every,
             args,
@@ -3417,6 +3502,7 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
             &team::WorkOptions {
                 once,
                 every,
+                permission_mode,
                 agent_args: args,
             },
             exe,

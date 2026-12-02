@@ -4231,3 +4231,297 @@ fn main_only_changes_the_config_through_the_one_write_path() {
         "write the config with write_config"
     );
 }
+
+#[test]
+fn team_work_says_when_edits_will_be_refused_and_takes_a_permission_mode() {
+    let e = team_env();
+    let assign = || {
+        let o = e
+            .seat("", &["team", "assign", "b", "write it"])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+    };
+    let work = |extra: &[&str]| {
+        let mut args = vec!["team", "work", "b", "--once"];
+        args.extend_from_slice(extra);
+        let o = e.seat("", &args).output().unwrap();
+        text(&o)
+    };
+
+    assign();
+    let t = work(&[]);
+    assert!(t.contains("no permission mode"), "{t}");
+    assert!(t.contains("--permission-mode acceptEdits"), "{t}");
+
+    assign();
+    let t = work(&["--permission-mode", "acceptEdits"]);
+    assert!(t.contains("--permission-mode acceptEdits"), "{t}");
+    assert!(!t.contains("no permission mode"), "{t}");
+
+    // Passed on to the agent by hand: the same thing, so nothing to warn about.
+    assign();
+    let t = work(&["--", "--permission-mode", "plan"]);
+    assert!(!t.contains("no permission mode"), "{t}");
+
+    // A default mode from the seat's settings is enough too.
+    fs::write(
+        e.home.join(".seat-b/settings.json"),
+        r#"{"permissions":{"defaultMode":"acceptEdits"}}"#,
+    )
+    .unwrap();
+    assign();
+    let t = work(&[]);
+    assert!(!t.contains("no permission mode"), "{t}");
+}
+
+#[test]
+fn team_assign_warns_when_the_folder_guard_would_block_the_seat() {
+    let e = setup();
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    fs::write(&e.config, format!("{cfg}\n{TEAM}")).unwrap();
+    fs::create_dir_all(e.home.join("docs")).unwrap();
+    let assign = |project: &str| {
+        let dir = e.home.join(project);
+        let o = e
+            .seat(
+                "",
+                &[
+                    "team",
+                    "assign",
+                    "b",
+                    "x",
+                    "--project",
+                    dir.to_str().unwrap(),
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "a warning, not a refusal: {}", text(&o));
+        text(&o)
+    };
+    let t = assign("proj-a");
+    assert!(t.contains("warning: seat 'b' can't start in"), "{t}");
+    assert!(t.contains("seat link"), "{t}");
+    let t = assign("proj-b");
+    assert!(!t.contains("warning:"), "{t}");
+
+    // With enforcement off nothing is blocked, so nothing is said.
+    let off = team_env();
+    let dir = off.home.join("proj-a");
+    let o = off
+        .seat(
+            "",
+            &[
+                "team",
+                "assign",
+                "b",
+                "x",
+                "--project",
+                dir.to_str().unwrap(),
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(!text(&o).contains("warning:"), "{}", text(&o));
+}
+
+/// A claude that does the quickstart's task when asked to, and is the plain fake otherwise.
+#[cfg(unix)]
+fn working_claude(e: &Env) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = e.home.join("working-claude");
+    fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    "Team task "*)
+      id=$(printf '%s\n' "$a" | sed -n '1s/^Team task \([^ ]*\) from.*/\1/p')
+      echo "ARGS=$*"
+      echo hi > HELLO.md
+      exec '{seat}' team done "$id" wrote HELLO.md ;;
+  esac
+done
+exec '{fake}' "$@"
+"#,
+            seat = env!("CARGO_BIN_EXE_seat"),
+            fake = e.fake_claude.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(unix)]
+#[test]
+fn team_quickstart_runs_a_first_task_and_teardown_takes_it_back() {
+    let e = setup_with("");
+    let claude = working_claude(&e);
+    let run = |args: &[&str]| {
+        e.seat("", args)
+            .env("SEATWISE_CLAUDE", &claude)
+            .output()
+            .unwrap()
+    };
+    let o = run(&["team", "quickstart", "a", "b", "--yes"]);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(t.contains("--permission-mode acceptEdits"), "{t}");
+    assert!(t.contains("seat team tasks --all"), "how to verify: {t}");
+    assert!(!t.contains("FAIL"), "{t}");
+    let demo = e.home.join("team-demo");
+    assert!(demo.join("HELLO.md").exists(), "{t}");
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    assert!(
+        cfg.contains("[role.lead]") && cfg.contains("team-demo"),
+        "{cfg}"
+    );
+    let tasks = text(&run(&["team", "tasks", "--all"]));
+    assert!(tasks.contains("done"), "{tasks}");
+
+    let again = run(&["team", "quickstart", "a", "b", "--yes"]);
+    assert!(!again.status.success());
+    assert!(text(&again).contains("--teardown"), "{}", text(&again));
+
+    let o = run(&["team", "quickstart", "--teardown"]);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    assert!(
+        !cfg.contains("[role.") && !cfg.contains("[[rule]]") && !cfg.contains("team-demo"),
+        "{cfg}"
+    );
+    assert!(cfg.contains("~/proj-a"), "the rest stays: {cfg}");
+    assert!(demo.join("HELLO.md").exists(), "the work is kept");
+    assert!(t.contains("kept"), "{t}");
+    let t = text(&run(&["team", "quickstart", "--teardown"]));
+    assert!(t.contains("nothing to take back"), "{t}");
+}
+
+#[test]
+fn team_quickstart_without_a_login_skips_the_work_and_removes_only_its_own() {
+    let e = setup_with("");
+    fs::remove_file(e.home.join(".seat-b/.credentials.json")).unwrap();
+    let demo = e.home.join("elsewhere/try");
+    let o = e
+        .seat(
+            "",
+            &[
+                "team",
+                "quickstart",
+                "a",
+                "b",
+                "--yes",
+                "--folder",
+                demo.to_str().unwrap(),
+            ],
+        )
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(t.contains("skipped") && t.contains("seat login b"), "{t}");
+
+    // A role the person changed since stays.
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    let changed = cfg.replace("[role.team]", "[role.team]\ntopics = [\"mine\"]");
+    assert_ne!(cfg, changed);
+    fs::write(&e.config, changed).unwrap();
+    let o = e
+        .seat("", &["team", "quickstart", "--teardown"])
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    assert!(
+        cfg.contains("[role.team]") && !cfg.contains("[role.lead]"),
+        "{cfg}"
+    );
+    assert!(t.contains("role 'team' kept"), "{t}");
+    assert!(!demo.exists(), "created by quickstart and still empty");
+    assert!(!cfg.contains("elsewhere/try"), "{cfg}");
+    let tasks = text(&e.seat("", &["team", "tasks", "--all"]).output().unwrap());
+    assert!(tasks.contains("cancelled"), "{tasks}");
+}
+
+#[test]
+fn team_quickstart_is_for_a_person_and_a_first_team() {
+    let e = setup_with("");
+    let before = fs::read_to_string(&e.config).unwrap();
+    let o = e
+        .seat("", &["team", "quickstart", "a", "b", "--yes"])
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    assert!(
+        !o.status.success() && text(&o).contains("by a person"),
+        "{}",
+        text(&o)
+    );
+    // No --yes and no terminal: shown, not done.
+    let o = e
+        .seat("", &["team", "quickstart", "a", "b"])
+        .output()
+        .unwrap();
+    assert!(
+        !o.status.success() && text(&o).contains("--yes"),
+        "{}",
+        text(&o)
+    );
+    // A folder that is another seat's is not taken over.
+    let theirs = e.home.join("proj-a");
+    let o = e
+        .seat(
+            "",
+            &[
+                "team",
+                "quickstart",
+                "a",
+                "b",
+                "--yes",
+                "--folder",
+                theirs.to_str().unwrap(),
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        !o.status.success() && text(&o).contains("belongs to"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(fs::read_to_string(&e.config).unwrap(), before);
+    assert!(!e.home.join("team-demo").exists());
+
+    let has_team = team_env();
+    let o = has_team
+        .seat("", &["team", "quickstart", "a", "b", "--yes"])
+        .output()
+        .unwrap();
+    assert!(
+        !o.status.success() && text(&o).contains("already has roles"),
+        "{}",
+        text(&o)
+    );
+}
+
+#[test]
+fn team_quickstart_demo_needs_no_logins_and_touches_nothing() {
+    let e = setup_with("");
+    let before = fs::read_to_string(&e.config).unwrap();
+    let o = e
+        .seat("", &["team", "quickstart", "--demo"])
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(t.contains("demo-team") && t.contains("hello"), "{t}");
+    assert!(t.contains("done"), "{t}");
+    assert_eq!(fs::read_to_string(&e.config).unwrap(), before);
+    assert!(!e.home.join("data/team").exists());
+    assert!(!e.home.join("team-demo").exists());
+}

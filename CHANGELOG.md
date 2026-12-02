@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Fixed
+- `seat team work` warns when nobody could approve the session's edits (no permission mode, a read sandbox, or a
+  Codex seat without a sandbox mode), and a task that fails then says so.
 - `seat doctor` no longer reports seatwise skills as outdated for a Codex seat that never had them, only because
   other tools use the shared `~/.agents/skills`.
 - `strictPluginOnlyCustomization` accepts `true` or a list of surfaces, as Claude Code documents; both were reported
@@ -16,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
 
 ### Added
+- `seat team quickstart <lead> <team>`: a first two-seat team in a shared folder with one task run through it, shown
+  before anything is written; `--teardown` takes back what it added, and `--demo` walks the board with two throwaway
+  seats, without logins or changes.
+- `seat team work --permission-mode <mode>` for Claude Code seats.
+- `seat team assign --project` warns when the folder guard would keep a seat that gets the task from starting there.
 - `seat check [seat] [--json]`: looks a seat over for the current folder (folder, account, login, skills, versions,
   hooks, settings, doctor, sentinel). With `[check] enabled = true` (off by default; per-seat override) `seat run`
   prints the same, within a small time budget and without ever stopping a start. The hybrid skill runs it first.

@@ -30,7 +30,7 @@ How every command reads its arguments:
 | [Use-case presets](#use-case-presets) | `preset`, `group`, `settings` |
 | [Desktop app and terminals](#desktop-app-and-terminals) | `desktop`, `term`, `hybrid`, `url` |
 | [Keep settings in check](#keep-settings-in-check) | `sentinel`, `sync restore`, `tui` |
-| [Teams](teams.md) | `team` (`init`, `on`, `off`, `chart`), `vault` |
+| [Teams](teams.md) | `team` (`quickstart`, `init`, `on`, `off`, `chart`), `vault` |
 | [For tools and scripts](#for-tools-and-scripts) | `--json`, `hook` |
 
 ## Set up seats

@@ -531,6 +531,39 @@ impl ConfigFile {
         folders.push(t);
     }
 
+    /// Remove a `[role.<name>]` section. Returns whether there was one.
+    pub fn remove_role(&mut self, name: &str) -> bool {
+        let Some(roles) = self.doc.get_mut("role").and_then(Item::as_table_like_mut) else {
+            return false;
+        };
+        let had = roles.remove(name).is_some();
+        if roles.is_empty() {
+            self.doc.remove("role");
+        }
+        had
+    }
+
+    /// Remove one `[[rule]]` that says exactly this. Returns whether there was one.
+    pub fn remove_rule(&mut self, rule: &crate::team::Rule) -> bool {
+        let rules = self.tables("rule");
+        let found = rules.iter().position(|t| {
+            let said = |k: &str| t.get(k).and_then(|v| v.as_str());
+            let allow: Vec<&str> = t
+                .get("allow")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            said("from") == Some(rule.from.as_str())
+                && said("to") == Some(rule.to.as_str())
+                && allow.len() == rule.allow.len()
+                && rule.allow.iter().all(|x| allow.contains(&x.as_str()))
+        });
+        if let Some(i) = found {
+            rules.remove(i);
+        }
+        found.is_some()
+    }
+
     /// Remove the entry for exactly this folder. Returns whether there was one.
     pub fn unlink(&mut self, path: &Path) -> bool {
         let key = key_string(path);

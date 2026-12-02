@@ -1135,8 +1135,110 @@ pub struct WorkOptions {
     pub once: bool,
     /// Seconds between looks at the board when nothing waits.
     pub every: u64,
+    /// Claude Code's `--permission-mode` for the sessions. None: whatever the seat's settings say.
+    pub permission_mode: Option<String>,
     /// More arguments for the agent (a permission mode, a model).
     pub agent_args: Vec<String>,
+}
+
+/// Why a task nobody watches would not get to change anything, and what to do about it. None: nothing to say.
+pub fn unattended_warning(
+    cfg: &Config,
+    seat: &crate::config::Seat,
+    dir: &std::path::Path,
+    opts: &WorkOptions,
+) -> Option<String> {
+    use crate::sandbox::Level;
+    let level = crate::sandbox::of(cfg, seat).map(|e| e.level);
+    if level == Some(Level::Read) {
+        return Some(
+            "its sandbox is read, so nothing can be written whatever the permission mode".into(),
+        );
+    }
+    let given = |flags: &[&str]| {
+        opts.agent_args.iter().any(|a| {
+            flags
+                .iter()
+                .any(|f| a == f || a.strip_prefix(f).is_some_and(|r| r.starts_with('=')))
+        })
+    };
+    match seat.agent {
+        crate::config::Agent::Claude => {
+            if opts.permission_mode.is_some()
+                || given(&["--permission-mode", "--dangerously-skip-permissions"])
+            {
+                return None;
+            }
+            let doc = crate::preset::explain_doc(cfg, seat, dir, &[]);
+            let default = doc["effective"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|e| e["key"] == "permissions.defaultMode")
+                .and_then(|e| e["value"].as_str());
+            if matches!(default, Some("acceptEdits" | "auto" | "bypassPermissions")) {
+                return None;
+            }
+            Some(
+                "no permission mode: nobody is there to approve, so edits and most commands will be refused. \
+                 Add --permission-mode acceptEdits, or set permissions.defaultMode in a preset"
+                    .into(),
+            )
+        }
+        crate::config::Agent::Codex => {
+            if level.is_some()
+                || given(&[
+                    "--sandbox",
+                    "-s",
+                    "--full-auto",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                ])
+                || std::fs::read_to_string(seat.config_dir().join("config.toml"))
+                    .is_ok_and(|t| t.contains("sandbox_mode"))
+            {
+                return None;
+            }
+            Some(
+                "no sandbox mode: `codex exec` only reads unless told otherwise, so edits will fail. \
+                 Add -- --sandbox workspace-write, or give the seat sandbox = \"write\""
+                    .into(),
+            )
+        }
+    }
+}
+
+/// What the folder guard would stop for a task with a project: one line per seat that gets it (any step of its chain)
+/// and couldn't start there. Only seats under strict enforcement are stopped.
+pub fn blocked_in(cfg: &Config, task: &Task) -> Vec<String> {
+    let Some(project) = &task.project else {
+        return Vec::new();
+    };
+    let dir = crate::folders::normalize(&paths::expand(project), &paths::home());
+    let mut out: Vec<String> = Vec::new();
+    for step in std::iter::once(&task.to).chain(&task.then) {
+        let Ok(addr) = Address::parse(cfg, step) else {
+            continue;
+        };
+        for name in reach(cfg, &addr) {
+            let Some(seat) = cfg.seat(&name) else {
+                continue;
+            };
+            if cfg.enforcement_of(seat) != crate::config::Enforcement::Strict {
+                continue;
+            }
+            if let Err(r) = crate::guard::check_start(cfg, seat, &dir) {
+                let line = format!(
+                    "seat '{name}' can't start in {}: {} (seat link changes who may)",
+                    dir.display(),
+                    r.message.trim_end_matches('.')
+                );
+                if !out.contains(&line) {
+                    out.push(line);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The prompt a worker session starts with.
@@ -1165,14 +1267,7 @@ pub fn work_prompt(t: &Task, sandbox: Option<crate::sandbox::Level>) -> String {
 /// in the task's folder (else the seat's home repo or first folder). A task its session leaves unfinished fails, so
 /// the one who handed it over hears back. Pausing the seat stops it taking more.
 pub fn work(cfg_seat: &str, opts: &WorkOptions, exe: &std::path::Path) -> Result<i32> {
-    let cfg = Config::load()?;
-    let seat = cfg.seat_named(cfg_seat)?.clone();
-    if !is_member(&cfg, &seat.name) {
-        bail!(
-            UserError::new(format!("seat '{}' has no team role", seat.name))
-                .resolution("Add it to a [role.<name>] seats list")
-        );
-    }
+    let seat = worker(&Config::load()?, cfg_seat, opts)?;
     loop {
         let cfg = Config::load()?;
         let task = if board::paused(&seat.name).is_some() {
@@ -1188,71 +1283,126 @@ pub fn work(cfg_seat: &str, opts: &WorkOptions, exe: &std::path::Path) -> Result
             std::thread::sleep(std::time::Duration::from_secs(opts.every.max(5)));
             continue;
         };
-        let dir = task
-            .project
-            .as_deref()
-            .map(paths::expand)
-            .or_else(|| seat.home())
-            .or_else(|| cfg.folders_of(&seat.name).into_iter().find(|p| p.is_dir()));
-        let Some(dir) = dir else {
-            task_finish(
-                &cfg,
-                &Caller::Seat(seat.name.clone()),
-                &task.id,
-                "no folder to work in: give the task a project, or the seat a folder",
-                false,
-            )?;
-            continue;
-        };
-        crate::outln!(
-            "seat '{}': working on {} ({})",
-            seat.name,
-            task.id,
-            task.title
-        );
-        let prompt = work_prompt(&task, crate::sandbox::of(&cfg, &seat).map(|e| e.level));
-        let mut args: Vec<String> = vec!["run".into(), seat.name.clone(), "--".into()];
-        match seat.agent {
-            crate::config::Agent::Claude => args.extend([
-                "-p".into(),
-                prompt,
-                "--allowedTools".into(),
-                "mcp__seatwise".into(),
-            ]),
-            crate::config::Agent::Codex => args.extend(["exec".into(), prompt]),
-        }
-        args.extend(opts.agent_args.iter().cloned());
-        let status = std::process::Command::new(exe)
-            .args(&args)
-            .current_dir(&dir)
-            .stdin(std::process::Stdio::null())
-            .status();
-        let code = status
-            .as_ref()
-            .ok()
-            .and_then(std::process::ExitStatus::code);
-        if let Some(t) = board::task(&task.id)
-            && t.status == Status::Claimed
-        {
-            let why = match code {
-                Some(c) => format!("the session ended (exit {c}) without finishing the task"),
-                None => "the session didn't start or was stopped".to_string(),
-            };
-            task_finish(
-                &Config::load()?,
-                &Caller::Seat(seat.name.clone()),
-                &task.id,
-                &why,
-                false,
-            )?;
-            crate::outln!("seat '{}': {} failed: {why}", seat.name, task.id);
-        } else {
-            crate::outln!("seat '{}': {} finished", seat.name, task.id);
-        }
+        run_task(&cfg, &seat, &task, opts, exe)?;
         if opts.once {
             return Ok(0);
         }
     }
+}
+
+/// Claim one task by id and run the seat's CLI on it. Whether it ended done.
+pub fn work_one(
+    cfg_seat: &str,
+    id: &str,
+    opts: &WorkOptions,
+    exe: &std::path::Path,
+) -> Result<bool> {
+    let cfg = Config::load()?;
+    let seat = worker(&cfg, cfg_seat, opts)?;
+    let task = task_claim(&cfg, &seat.name, id)?;
+    run_task(&cfg, &seat, &task, opts, exe)
+}
+
+fn worker(cfg: &Config, name: &str, opts: &WorkOptions) -> Result<crate::config::Seat> {
+    let seat = cfg.seat_named(name)?.clone();
+    if !is_member(cfg, &seat.name) {
+        bail!(
+            UserError::new(format!("seat '{}' has no team role", seat.name))
+                .resolution("Add it to a [role.<name>] seats list")
+        );
+    }
+    if seat.agent == crate::config::Agent::Codex && opts.permission_mode.is_some() {
+        bail!(
+            UserError::new(format!(
+                "seat '{}' runs Codex, which has no permission mode",
+                seat.name
+            ))
+            .resolution("Use -- --sandbox workspace-write")
+        );
+    }
+    Ok(seat)
+}
+
+fn run_task(
+    cfg: &Config,
+    seat: &crate::config::Seat,
+    task: &Task,
+    opts: &WorkOptions,
+    exe: &std::path::Path,
+) -> Result<bool> {
+    let dir = task
+        .project
+        .as_deref()
+        .map(paths::expand)
+        .or_else(|| seat.home())
+        .or_else(|| cfg.folders_of(&seat.name).into_iter().find(|p| p.is_dir()));
+    let Some(dir) = dir else {
+        task_finish(
+            cfg,
+            &Caller::Seat(seat.name.clone()),
+            &task.id,
+            "no folder to work in: give the task a project, or the seat a folder",
+            false,
+        )?;
+        return Ok(false);
+    };
+    crate::outln!(
+        "seat '{}': working on {} ({})",
+        seat.name,
+        task.id,
+        task.title
+    );
+    let warning = unattended_warning(cfg, seat, &dir, opts);
+    if let Some(w) = &warning {
+        crate::errln!("warning: seat '{}': {w}", seat.name);
+    }
+    let prompt = work_prompt(task, crate::sandbox::of(cfg, seat).map(|e| e.level));
+    let mut args: Vec<String> = vec!["run".into(), seat.name.clone(), "--".into()];
+    match seat.agent {
+        crate::config::Agent::Claude => {
+            args.extend([
+                "-p".into(),
+                prompt,
+                "--allowedTools".into(),
+                "mcp__seatwise".into(),
+            ]);
+            if let Some(mode) = &opts.permission_mode {
+                args.extend(["--permission-mode".into(), mode.clone()]);
+            }
+        }
+        crate::config::Agent::Codex => args.extend(["exec".into(), prompt]),
+    }
+    args.extend(opts.agent_args.iter().cloned());
+    let status = std::process::Command::new(exe)
+        .args(&args)
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::null())
+        .status();
+    let code = status
+        .as_ref()
+        .ok()
+        .and_then(std::process::ExitStatus::code);
+    let after = board::task(&task.id);
+    if after.as_ref().is_some_and(|t| t.status == Status::Claimed) {
+        let mut why = match code {
+            Some(c) => format!("the session ended (exit {c}) without finishing the task"),
+            None => "the session didn't start or was stopped".to_string(),
+        };
+        if let Some(w) = &warning {
+            why.push_str(&format!(" ({w})"));
+        }
+        task_finish(
+            &Config::load()?,
+            &Caller::Seat(seat.name.clone()),
+            &task.id,
+            &why,
+            false,
+        )?;
+        crate::outln!("seat '{}': {} failed: {why}", seat.name, task.id);
+        return Ok(false);
+    }
+    crate::outln!("seat '{}': {} finished", seat.name, task.id);
+    Ok(after.is_some_and(|t| t.status == Status::Done))
 }
 
 #[cfg(test)]

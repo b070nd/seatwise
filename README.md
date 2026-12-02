@@ -239,7 +239,8 @@ More in [Desktop app, terminals and home repos](docs/desktop.md).
 ### Seats as a team (experimental)
 
 ```sh
-seat team init "a lead, two devs and a reviewer"   # a seat's agent drafts it; you approve
+seat team quickstart work personal                 # a first two-seat team and one task; --teardown takes it back
+seat team init "a lead, two devs and a reviewer"   # or your own: a seat's agent drafts it; you approve
 seat team chart                                    # who does what, and how work really flows
 seat team off review                               # switch a role off; `on` brings it back
 seat team assign dev "Fix the login bug" --then review

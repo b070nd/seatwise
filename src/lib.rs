@@ -32,6 +32,7 @@ pub mod plan;
 pub mod preset;
 pub mod privacy;
 pub mod ps;
+pub mod quickstart;
 pub mod remove;
 pub mod runlog;
 pub mod sandbox;

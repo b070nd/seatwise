@@ -9,7 +9,24 @@ A team lets seats work together while each stays its own account in its own fold
 say who may message, hand tasks to or manage whom. Nothing is allowed without a rule. With no roles in the config there
 is no team, and nothing on this page changes anything.
 
-In short:
+## Two seats in five minutes
+
+```sh
+seat team quickstart work personal    # shows the plan, asks, then: shared folder, lead and team roles, one task
+seat team quickstart --demo           # no logins: the same board with two throwaway seats, in a temporary folder
+seat team tasks --all                 # the task and its result
+cd ~/team-demo && seat run work       # then say: check your seatwise inbox
+seat team quickstart --teardown       # takes back what quickstart added
+```
+
+`quickstart <lead> <team>` is for a first team: it refuses a config that already has roles. It shares `~/team-demo`
+(`--folder` picks another one) with every seat, writes the two roles of the `chart` shape, wires the team tools, sends a
+message, assigns a task and, when the second seat is signed in, runs it unattended with `--permission-mode acceptEdits`.
+That run uses some of the seat's limits. `--yes` skips the question. Sessions that were already running see the team
+tools after a restart, or `/mcp` and reconnect. `--teardown` removes the roles, rules and folder entry it added. What you
+changed since stays, and so do a folder with files in it and the board's history.
+
+## In short
 
 ```sh
 seat team init                      # set one up: a few questions, a shape, or your own words
@@ -144,7 +161,12 @@ What this gives you:
   [Sandboxes](commands.md#sandboxes)). A worker's prompt names its sandbox and tells it to ask rather than work around it.
 - **Unattended workers.** `seat team work <seat>` claims the seat's waiting tasks one at a time. It runs the seat's
   CLI on each one, without anyone typing, in the task's folder. A session that ends without finishing its task fails
-  it, so whoever handed it over hears back. Pass agent flags after `--`, for example `-- --permission-mode acceptEdits`.
+  it, so whoever handed it over hears back. Nobody is there to approve anything, so say what the sessions may do:
+  `--permission-mode acceptEdits` for Claude Code, or `permissions.defaultMode` in the seat's preset; for Codex,
+  `-- --sandbox workspace-write`. Without one, `work` warns that edits will be refused. seatwise adds no permission on
+  its own. Other agent flags go after `--`.
+- **Early warning about folders.** `seat team assign` with `--project` warns when a seat that would get the task (or a
+  later step) has strict enforcement and may not start in that folder. The task is still put on the board.
 
 ## Requests
 
