@@ -42,6 +42,7 @@ pub mod remove;
 pub mod runlog;
 pub mod sandbox;
 pub mod sentinel;
+pub mod session;
 pub mod share;
 pub mod shell;
 pub mod shim;

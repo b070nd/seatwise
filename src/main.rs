@@ -45,6 +45,9 @@ enum Cmd {
     /// Hand work to a terminal session on the same seat, and read its result back
     #[command(subcommand)]
     Handoff(HandoffCmd),
+    /// Work with a seat's Claude Code sessions
+    #[command(subcommand)]
+    Session(SessionCmd),
     /// Propose a config from the Claude Code folders on this machine (and write it, if there is none yet)
     Init {
         /// Only print the proposal
@@ -785,6 +788,25 @@ enum HandoffEvent {
 }
 
 #[derive(Subcommand)]
+enum SessionCmd {
+    /// Copy a session's transcript to another seat, so it can be resumed there; the original stays. Refused across
+    /// orgs, and where the other seat may not work in the session's folders. Run by a person, not from a session
+    Move {
+        /// The session id, or a unique start of it
+        session: String,
+        /// The seat that gets the copy
+        #[arg(long)]
+        to: String,
+        /// The seat that has it (needed when more than one does)
+        #[arg(long)]
+        from: Option<String>,
+        /// Move it even across orgs or into a seat that may not work in its folders
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum HandoffCmd {
     /// Write a brief and open a terminal session that follows it
     Start {
@@ -1363,6 +1385,33 @@ fn open_handoff(cfg: &Config, dir: &std::path::Path, words: &[String], print: bo
         outln!("opened a terminal in {}", paths::contract(dir));
     }
     Ok(())
+}
+
+/// Say what `seat session move` did, and how to go on.
+fn session_moved(cfg: &Config, m: &seatwise::session::Moved) {
+    for why in &m.overridden {
+        errln!("warning: moved anyway: {why}");
+    }
+    let line = format!(
+        "copied session {} from seat '{}' to '{}' ({} files); the original stays",
+        m.id, m.from, m.to, m.files
+    );
+    outln!("{line}");
+    if cfg.logs_operations(None) {
+        seatwise::runlog::operation(&format!(
+            "{} seat={}\n  title: {line}\n",
+            seatwise::runlog::stamp(),
+            m.to
+        ));
+    }
+    let resume = format!("seat run {} -- --resume {}", m.to, m.id);
+    match &m.cwd {
+        Some(dir) => outln!("resume it in {}: {resume}", paths::contract(dir)),
+        None => outln!("resume it in its folder: {resume}"),
+    }
+    outln!(
+        "the first turn there sends the whole conversation again, with no cache to read it from"
+    );
 }
 
 fn run_handoff(cmd: HandoffCmd, exe: &std::path::Path) -> Result<()> {
@@ -1945,6 +1994,18 @@ fn run(cmd: Cmd) -> Result<i32> {
         ),
         Cmd::Handoff(cmd) => {
             run_handoff(cmd, &exe)?;
+            Ok(0)
+        }
+        Cmd::Session(SessionCmd::Move {
+            session,
+            to,
+            from,
+            force,
+        }) => {
+            by_a_person("moving a session to another seat")?;
+            let cfg = Config::load()?;
+            let moved = seatwise::session::move_to(&cfg, &session, from.as_deref(), &to, force)?;
+            session_moved(&cfg, &moved);
             Ok(0)
         }
         Cmd::Desktop {

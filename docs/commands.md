@@ -22,7 +22,7 @@ How every command reads its arguments:
 |---|---|
 | [Set up seats](#set-up-seats) | `init`, `add`, `login`, `pin`, `config-path`, `enable`, `disable`, `remove`, `clean` |
 | [Give folders to seats](#give-folders-to-seats) | `link`, `unlink`, `owner`, `import projects` |
-| [Start sessions](#start-sessions) | `run`, `shell-init`, `command`, `shim`, `completions` |
+| [Start sessions](#start-sessions) | `run`, `session`, `shell-init`, `command`, `shim`, `completions` |
 | [Turn on isolation](#turn-on-isolation) | `install-hooks`, `sandbox`, `log`, `doctor` |
 | [See what's going on](#see-whats-going-on) | `list`, `show`, `projects`, `ps`, `explain`, `check`, `usage`, `statusline` |
 | [Plans, usage and compaction](#plans-usage-and-compaction) | `profile`, `compact`, `run --with` |
@@ -253,6 +253,22 @@ those IDEs get the right seat per project too:
 seat shim install         # then put the folder it prints first on PATH
 seat doctor               # confirms the shim is the `claude` found first
 ```
+
+### Move a session to another seat
+
+`seat session move <session> --to <seat> [--from <seat>] [--force]` copies one Claude Code session's transcript, and the
+folder of its subagents and tool results, into the other seat's config folder, so `claude --resume` finds it there. It
+is a copy: the original stays, nothing at the destination is written over, and no login or setting is touched. The id
+(the name of the `.jsonl` file under `<config folder>/projects/*/`) may be shortened as long as it names one session.
+
+It is refused (exit 3) when:
+
+- the two seats aren't shown to be in the same org (the pinned one and the signed-in one of each, which must be known);
+- the target seat may not work in a folder the session worked in (as the guard sees it; a `strict` seat only where it
+  is assigned), or the transcript names no folder.
+
+`--force` goes past those two and says what it went past. Links in the way, on either side, are never followed. Run it
+in your own terminal: from inside a session it is refused, forced or not.
 
 ## Turn on isolation
 

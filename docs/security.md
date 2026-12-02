@@ -43,6 +43,10 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   hook name that isn't UTF-8. A strict seat gets none of a repository that holds another seat's folder, or whose git
   directory (a `.git` file can point anywhere) isn't in a folder it may start in, or links to or borrows objects from
   another seat's folder. Config changed while git is running isn't covered.
+- **Moving a session.** `seat session move` is the one command that carries a conversation from seat to seat. A person
+  runs it; it reads only the session's transcript and the folder beside it (plain files, no links), and goes across
+  orgs, or into a seat that may not work in the session's folders, only with `--force`. What a session worked in is
+  taken from its own transcript.
 - **Logs.** The run logs and `hooks.log` in the data folder hold folder paths and seat names, redacted like all
   output, and never identifiers, credentials or a session's arguments.
   - `operations.log` is the exception, and only exists with `log_operations = true`, global, per preset or for

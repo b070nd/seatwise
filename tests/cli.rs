@@ -6232,3 +6232,171 @@ fn a_task_worktree_keeps_what_was_there() {
     assert!(said.contains("1 new commit"), "{said}");
     assert!(tree.join("b.txt").is_file(), "{said}");
 }
+
+const SID: &str = "aaaa1111-session-one";
+
+/// Seats a and b of `setup_with("")`, and c in the same org as a; ~/start is shared, a transcript of a's works there.
+fn session_env() -> Env {
+    let e = setup_with("");
+    let mut config = read(&e.config);
+    config.push_str("\n[[seat]]\nname = \"c\"\nconfig_dir = \"~/.seat-c\"\n");
+    fs::write(&e.config, config).unwrap();
+    let c = e.home.join(".seat-c");
+    fs::create_dir_all(&c).unwrap();
+    fs::copy(e.home.join(".seat-a/.claude.json"), c.join(".claude.json")).unwrap();
+    transcript(&e, "a", SID, &["start"]);
+    e
+}
+
+/// A session of `seat`'s that worked in `dirs` (below home), with a subagent sidecar.
+fn transcript(e: &Env, seat: &str, id: &str, dirs: &[&str]) {
+    let project = e.home.join(format!(".seat-{seat}/projects/-the-project"));
+    fs::create_dir_all(project.join(id).join("subagents")).unwrap();
+    let lines: String = dirs
+        .iter()
+        .map(|d| serde_json::json!({"type": "user", "cwd": e.home.join(d)}).to_string() + "\n")
+        .collect();
+    fs::write(project.join(format!("{id}.jsonl")), lines).unwrap();
+    fs::write(project.join(id).join("subagents/agent-1.jsonl"), "{}\n").unwrap();
+}
+
+fn moved(e: &Env, seat: &str, id: &str) -> std::path::PathBuf {
+    e.home
+        .join(format!(".seat-{seat}/projects/-the-project/{id}.jsonl"))
+}
+
+fn refusal(o: &Output) -> String {
+    let t = text(o);
+    assert_eq!(o.status.code(), Some(3), "{t}");
+    t
+}
+
+#[test]
+fn a_session_is_copied_to_a_seat_of_the_same_org_without_any_credential() {
+    let e = session_env();
+    let t = ok(&e
+        .seat("", &["session", "move", "aaaa1111", "--to", "c"])
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("seat run c -- --resume") && t.contains(SID),
+        "{t}"
+    );
+    let source = moved(&e, "a", SID);
+    assert_eq!(read(&moved(&e, "c", SID)), read(&source), "{t}");
+    assert!(source.exists(), "the original stays");
+    let c = e.home.join(".seat-c");
+    assert!(
+        c.join(format!(
+            "projects/-the-project/{SID}/subagents/agent-1.jsonl"
+        ))
+        .exists()
+    );
+    assert!(!c.join(".credentials.json").exists());
+    // What is there already is never written over.
+    fs::write(moved(&e, "c", SID), "newer\n").unwrap();
+    let o = e
+        .seat(
+            "",
+            &[
+                "session", "move", SID, "--from", "a", "--to", "c", "--force",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "{}", text(&o));
+    assert_eq!(read(&moved(&e, "c", SID)), "newer\n");
+}
+
+#[test]
+fn a_session_stays_out_of_another_org_unless_a_person_forces_it() {
+    let e = session_env();
+    let args = ["session", "move", SID, "--to", "b"];
+    let t = refusal(&e.seat("", &args).output().unwrap());
+    assert!(t.contains("org") && t.contains("--force"), "{t}");
+    assert!(!moved(&e, "b", SID).exists());
+    // A seat whose org nothing records can't be shown to be in the same one.
+    fs::remove_file(e.home.join(".seat-c/.claude.json")).unwrap();
+    refusal(
+        &e.seat("", &["session", "move", SID, "--to", "c"])
+            .output()
+            .unwrap(),
+    );
+    // No session gets to do this, forced or not.
+    for var in ["CLAUDECODE", "SEATWISE_SEAT"] {
+        let o = e
+            .seat("", &["session", "move", SID, "--to", "b", "--force"])
+            .env(var, "b")
+            .output()
+            .unwrap();
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(!moved(&e, "b", SID).exists());
+    }
+    let t = ok(&e
+        .seat("", &["session", "move", SID, "--to", "b", "--force"])
+        .output()
+        .unwrap());
+    assert!(t.contains("warning"), "{t}");
+    assert!(moved(&e, "b", SID).exists());
+}
+
+#[test]
+fn a_session_stays_out_of_a_seat_that_may_not_work_where_it_did() {
+    let e = session_env();
+    // It started in the shared folder and went on into a folder of a's.
+    let id = "bbbb2222-session-two";
+    transcript(&e, "a", id, &["start", "proj-a"]);
+    let t = refusal(
+        &e.seat("", &["session", "move", id, "--to", "c"])
+            .output()
+            .unwrap(),
+    );
+    assert!(t.contains("proj-a"), "{t}");
+    assert!(!moved(&e, "c", id).exists());
+    // Nor one that doesn't say where it was.
+    let blank = "cccc3333-session-three";
+    transcript(&e, "a", blank, &[]);
+    refusal(
+        &e.seat("", &["session", "move", blank, "--to", "c"])
+            .output()
+            .unwrap(),
+    );
+}
+
+#[test]
+fn only_one_known_session_is_moved() {
+    let e = session_env();
+    let run = |id: &str, to: &str| {
+        e.seat("", &["session", "move", id, "--to", to])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run("99999999", "c").status.code(), Some(4));
+    // Neither a path nor a pattern.
+    assert_eq!(run("../x", "c").status.code(), Some(1));
+    assert_eq!(run(SID, "a").status.code(), Some(4), "no other seat has it");
+    transcript(&e, "a", "aaaa1111-session-nine", &["start"]);
+    let o = run("aaaa1111", "c");
+    assert!(text(&o).contains("more than one"), "{}", text(&o));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_with_a_link_in_it_is_not_copied() {
+    let e = session_env();
+    let login = e.home.join(".seat-a/.credentials.json");
+    let inside = e.home.join(format!(
+        ".seat-a/projects/-the-project/{SID}/subagents/x.jsonl"
+    ));
+    std::os::unix::fs::symlink(&login, &inside).unwrap();
+    let args = ["session", "move", SID, "--to", "c", "--force"];
+    refusal(&e.seat("", &args).output().unwrap());
+    assert!(!moved(&e, "c", SID).exists());
+    fs::remove_file(&inside).unwrap();
+    // Nor is anything written through a link the target seat has in the way.
+    let elsewhere = e.home.join("elsewhere");
+    fs::create_dir_all(e.home.join(".seat-c/projects")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, e.home.join(".seat-c/projects/-the-project")).unwrap();
+    refusal(&e.seat("", &args).output().unwrap());
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
