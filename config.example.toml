@@ -76,6 +76,7 @@ preset_apply = "session"
 # profiles = ["balanced"]
 # settings = { permissions = { defaultMode = "default" } }
 # comments = "callback"      # Claude Code: no code comments while working; called back once at the end to add them
+# test_hardening = true      # Claude Code: asked to finish with a pass over edge cases and failure tests (advice)
 # enabled = true
 
 # Folder groups give a preset to their folders; the longest matching path wins. `seat group add` asks for the

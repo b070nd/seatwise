@@ -7354,6 +7354,52 @@ fn a_comments_callback_preset_asks_for_comments_at_the_end_only() {
 }
 
 #[test]
+fn a_test_hardening_preset_asks_for_a_testing_pass_and_only_then() {
+    let top = COMMENTS_TOP.replace("comments = \"callback\"", "test_hardening = true");
+    let e = setup_with(&top);
+    let t = ok(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    assert!(
+        t.contains("--append-system-prompt Before you finish") && t.contains("failure"),
+        "{t}"
+    );
+    // Advice only: no hook of its own.
+    assert!(!t.contains("hook comments"), "{t}");
+
+    // With the comments key and a prompt of the caller's own, all of it is in one flag.
+    let e = setup_with(&COMMENTS_TOP.replace(
+        "comments = \"callback\"",
+        "comments = \"callback\"\ntest_hardening = true",
+    ));
+    let t = ok(&e
+        .seat(
+            "proj-b",
+            &["run", "b", "--append-system-prompt", "Be brief."],
+        )
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("--append-system-prompt Be brief.\n\nWrite no new code comments")
+            && t.contains("\n\nBefore you finish"),
+        "{t}"
+    );
+    assert_eq!(t.matches("--append-system-prompt").count(), 1, "{t}");
+
+    // Asking the agent about itself, and turned off: nothing is added.
+    let t = ok(&e.seat("proj-b", &["run", "b", "--version"]).output().unwrap());
+    assert!(!t.contains("Before you finish"), "{t}");
+    for off in [
+        COMMENTS_TOP.replace("comments = \"callback\"", "test_hardening = false"),
+        COMMENTS_TOP.replace("comments = \"callback\"\n", ""),
+    ] {
+        let t = ok(&setup_with(&off)
+            .seat("proj-b", &["run", "b"])
+            .output()
+            .unwrap());
+        assert!(!t.contains("--append-system-prompt"), "{t}");
+    }
+}
+
+#[test]
 fn the_comments_callback_calls_back_once_and_only_after_edits() {
     let e = setup();
     let hook = |event: &str, input: serde_json::Value| {

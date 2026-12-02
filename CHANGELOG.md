@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- A preset key `test_hardening = true`: its Claude Code sessions are told, in their appended system prompt, to finish
+  with a pass over edge cases and failure tests. Advice only, and off unless set.
 - `seat sumup [--json]`: one screen to catch up on: open handoffs, team tasks waiting, running or failed, pending
   requests, running sessions, and what doctor, the sentinel and usage last found. Reads only seatwise's own data;
   inside a seat's session it shows only what concerns that seat.

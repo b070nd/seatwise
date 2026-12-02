@@ -280,6 +280,9 @@ pub struct PresetDef {
     /// `"callback"`: this preset's Claude Code sessions write code comments only at the end. Unset: as ever.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments: Option<Comments>,
+    /// `true`: this preset's Claude Code sessions are told to finish with a pass over edge cases and failure tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_hardening: Option<bool>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
 }
@@ -844,6 +847,14 @@ impl Config {
     /// The `comments` setting of the preset a session runs under, if it has one.
     pub fn comments(&self, preset: Option<&str>) -> Option<Comments> {
         self.presets.get(preset?)?.comments
+    }
+
+    /// Whether the preset a session runs under asks for a testing pass at the end.
+    pub fn test_hardening(&self, preset: Option<&str>) -> bool {
+        preset
+            .and_then(|p| self.presets.get(p))
+            .and_then(|p| p.test_hardening)
+            .unwrap_or(false)
     }
 
     pub fn load() -> Result<Self> {

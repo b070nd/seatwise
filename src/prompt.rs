@@ -3,6 +3,11 @@
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
+/// What a preset with `test_hardening = true` appends. Advice: nothing checks that the session follows it.
+pub const TEST_HARDENING: &str = "Before you finish a task that changed code, do one more pass over its tests: \
+add edge-case and failure tests (errors, odd input, missing or broken files), run them, and fix what they \
+find. Say what you covered and what you left untested.";
+
 const INLINE: &str = "--append-system-prompt";
 const FILE: &str = "--append-system-prompt-file";
 

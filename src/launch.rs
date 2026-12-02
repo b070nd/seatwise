@@ -228,6 +228,17 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     if comments {
         crate::comments::add_to_session(&mut session, &std::env::current_exe()?);
     }
+    // Opt-in per preset: advice for the session's system prompt, all of it appended in one go below.
+    let mut appended = Vec::new();
+    if comments {
+        appended.push(crate::comments::PROMPT);
+    }
+    if seat.agent == Agent::Claude
+        && !asks_about_itself
+        && cfg.test_hardening(resolved.preset.as_deref())
+    {
+        appended.push(crate::prompt::TEST_HARDENING);
+    }
     if seat.agent == Agent::Claude
         && let Some(h) = &handoff
     {
@@ -255,10 +266,10 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         let name = resolved.preset.as_deref().unwrap_or("-");
         cmd.env("SEATWISE_PRESET", format!("{name}@{print}"));
     }
-    if comments {
-        cmd.args(crate::prompt::append(args, crate::comments::PROMPT)?);
-    } else {
+    if appended.is_empty() {
         cmd.args(args);
+    } else {
+        cmd.args(crate::prompt::append(args, &appended.join("\n\n"))?);
     }
     if args.is_empty()
         && let Some(h) = &handoff

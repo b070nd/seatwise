@@ -181,6 +181,20 @@ keep its notes, the session just ends. Unset (the default), nothing changes.
   in one flag, for a file as a combined copy under `prompts/` in seatwise's data folder.
 - Claude Code seats only. Codex has no counterpart that seatwise can give to one session, so there it does nothing.
 
+### Testing pass at the end
+
+```toml
+[preset.feature]
+profiles = ["balanced"]
+test_hardening = true
+```
+
+A Claude Code session that seatwise starts under such a preset is told, in its appended system prompt, to finish a task
+that changed code with one more pass over edge cases and failure tests, and to say what it covered and what it left
+untested. It is advice: seatwise adds no hook for it and doesn't check that it happened. It shares one flag with
+`comments = "callback"` and with a prompt you append yourself. Claude Code seats only. Unset or `false` (the default),
+nothing changes.
+
 A `[preset.<name>]` with a built-in preset's name replaces it, so give it the profiles it should keep.
 
 ### Skill listing budget
