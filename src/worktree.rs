@@ -57,17 +57,30 @@ fn refused(message: String) -> anyhow::Error {
 /// What stops a worktree of the repository at `root`, whose git directory belongs to the checkout `store`, for `seat`:
 /// it holds the whole repository, and inside it the folder guard sees the repository's owner, not the owners of folders
 /// configured below it.
-fn check_owners(cfg: &Config, seat: &Seat, dir: &Path, root: &Path, store: &Path) -> Result<()> {
+fn check_owners(cfg: &Config, seat: &Seat, dir: &Path, root: &Path, common: &Path) -> Result<()> {
     let level = cfg.enforcement_of(seat);
     if level == Enforcement::Off {
         return Ok(());
     }
     let strict = level == Enforcement::Strict;
+    // The checkout the git directory belongs to.
+    let store = match common.file_name() {
+        Some(n) if n == ".git" => common.parent().unwrap_or(common),
+        _ => common,
+    };
     if strict {
         for place in [dir, root, store] {
             if let Err(r) = guard::check_start(cfg, seat, place) {
                 return Err(refused(r.message));
             }
+        }
+    }
+    for place in stores(&folders::normalize(common, root))? {
+        if let Err(r) = guard::check_access(cfg, seat, &place) {
+            if strict {
+                return Err(refused(r.message));
+            }
+            crate::errln!("warning: {}", r.message);
         }
     }
     // A linked worktree holds what its main checkout does, so folders below either count.
@@ -93,6 +106,73 @@ fn check_owners(cfg: &Config, seat: &Seat, dir: &Path, root: &Path, store: &Path
         crate::errln!("warning: {message}");
     }
     Ok(())
+}
+
+/// How much of a git directory is looked through for links before giving up.
+const MOST: usize = 500_000;
+
+/// Where git can be reading and writing besides the git directory `common` itself: what the links in it point at, and
+/// the object stores it borrows from, as far as those lead.
+fn stores(common: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut todo = vec![common.to_path_buf()];
+    let mut looked = 0;
+    // Borrowing is written down in the object store, which is this one unless a link says otherwise.
+    let mut objects = vec![common.join("objects")];
+    while let Some(dir) = todo.pop() {
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            looked += 1;
+            if looked > MOST {
+                bail!(refused(format!(
+                    "{} has too much in it to look through",
+                    paths::contract(common)
+                )));
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                let target = folders::normalize(&entry.path(), &dir);
+                found.push(target.clone());
+                todo.push(target);
+            } else if kind.is_dir() {
+                todo.push(entry.path());
+            }
+        }
+    }
+    let mut read = std::collections::HashSet::new();
+    while let Some(store) = objects.pop() {
+        let store = folders::normalize(&store, common);
+        if !read.insert(store.clone()) {
+            continue;
+        }
+        let list = std::fs::read(store.join("info/alternates")).unwrap_or_default();
+        for line in list.split(|b| *b == b'\n') {
+            if line.is_empty() || line.starts_with(b"#") {
+                continue;
+            }
+            let Some(line) = std::str::from_utf8(line)
+                .ok()
+                .filter(|l| !l.starts_with('"'))
+            else {
+                bail!(refused(format!(
+                    "{} borrows objects from a place that can't be read for certain",
+                    paths::contract(common)
+                )));
+            };
+            let other = folders::normalize(Path::new(line), &store);
+            found.push(other.clone());
+            objects.push(other);
+        }
+    }
+    Ok(found)
 }
 
 /// Whether `path` is `top` or lies below it, links followed.
@@ -133,11 +213,7 @@ pub fn for_task(cfg: &Config, seat: &Seat, dir: &Path, id: &str) -> Result<Tree>
     let common = git::read(&repo, &["rev-parse", "--git-common-dir"])
         .with_context(|| format!("{} has no git directory", paths::contract(&repo)))?;
     let common = folders::normalize(Path::new(&common), &repo);
-    let store = match common.file_name() {
-        Some(n) if n == ".git" => common.parent().unwrap_or(&common),
-        _ => &common,
-    };
-    check_owners(cfg, seat, &dir, &repo, store)?;
+    check_owners(cfg, seat, &dir, &repo, &common)?;
     let holder = repo.join(HOLDER);
     let root = holder.join(id);
     let branch = format!("seat/{id}");

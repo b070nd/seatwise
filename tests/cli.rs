@@ -5491,6 +5491,21 @@ fn handoff_sessions_report_back_through_their_hooks() {
         .unwrap()
         .set_modified(std::time::SystemTime::UNIX_EPOCH)
         .unwrap();
+    // A link in the worktree's place is not followed to whatever it points at.
+    let moved = project.join(".claude/worktrees/moved");
+    fs::rename(&tree, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &tree).unwrap();
+    let out = e
+        .seat("proj-a", &["handoff", "close", &id, "--remove-worktree"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("is a link"),
+        "{}",
+        text(&out)
+    );
+    fs::remove_file(&tree).unwrap();
+    fs::rename(&moved, &tree).unwrap();
     // Closing keeps a worktree with loose files, and removes a clean one only when asked.
     let out = e
         .seat("proj-a", &["handoff", "close", &id, "--remove-worktree"])
@@ -6104,6 +6119,46 @@ fn a_filter_whose_name_cannot_be_switched_off_for_certain_stops_the_worktree() {
     assert!(!ran.exists(), "the repository's filter ran: {said}");
     assert_eq!(task["status"], "failed", "{task}");
     assert!(said.contains("not UTF-8"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repository_made_of_another_seats_objects_gets_no_worktree() {
+    let e = setup();
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    fs::write(&e.config, format!("{cfg}\n{TEAM}")).unwrap();
+    let theirs = e.home.join("proj-b");
+    repo_at(&theirs);
+    let mine = e.home.join("proj-a/x");
+    fs::create_dir_all(mine.join(".git")).unwrap();
+    fs::copy(theirs.join(".git/HEAD"), mine.join(".git/HEAD")).unwrap();
+    let link = |to: &str, at: &str| {
+        std::os::unix::fs::symlink(theirs.join(".git").join(to), mine.join(".git").join(at))
+            .unwrap();
+    };
+    link("objects", "objects");
+    link("refs", "refs");
+    let refused = |dir: &Path| {
+        let (_, task, said) = work_in(&e, "a", dir, &["--worktree"]);
+        assert_eq!(task["status"], "failed", "{task}");
+        assert!(said.contains("belongs to seat 'b'"), "{said}");
+        assert!(!dir.join(".worktrees").exists(), "{said}");
+        assert_eq!(git(&theirs, &["branch", "--list", "seat/*"]), "");
+    };
+    refused(&mine);
+
+    // Nor by borrowing the objects, however many steps away.
+    let own = e.home.join("proj-a/y");
+    repo_at(&own);
+    let step = e.home.join("proj-a/step");
+    fs::create_dir_all(step.join("info")).unwrap();
+    fs::write(
+        step.join("info/alternates"),
+        format!("{}\n", theirs.join(".git/objects").display()),
+    )
+    .unwrap();
+    fs::write(own.join(".git/objects/info/alternates"), "../../../step\n").unwrap();
+    refused(&own);
 }
 
 #[cfg(unix)]

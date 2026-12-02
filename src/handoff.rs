@@ -1016,6 +1016,18 @@ pub fn close(mut h: Handoff, remove_worktree: bool) -> Result<Vec<String>> {
         if !tree.exists() {
             out.push("no worktree to remove".to_string());
         } else {
+            // git removes whatever a link in the worktree's place points at.
+            for p in tree.ancestors().take(3) {
+                if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()) {
+                    bail!(
+                        UserError::new(format!(
+                            "{} is a link; remove the worktree yourself",
+                            paths::contract(p)
+                        ))
+                        .code(Code::Refused)
+                    );
+                }
+            }
             // git looks over the worktree before removing it, with the config that applies there.
             if git::conditional_includes(&tree)? {
                 bail!(

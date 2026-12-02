@@ -33,15 +33,16 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   - `SEATWISE_REVEAL=1` only works outside an agent.
 - **Handoffs.** A handoff's briefs, last message and summary are kept in the data folder, passed through the same
   redaction; its state files also hold folder paths and the session's id. Its session starts through `seat run`, on
-  the seat of the session that wrote it, and its summary runs git without the programs a repository can name. `seat handoff close --remove-worktree` also looks
-  at the config only the worktree reads, and leaves a worktree whose config has `includeIf` entries to you.
+  the seat of the session that wrote it, and its summary runs git without the programs a repository can name.
+  `seat handoff close --remove-worktree` also looks at the config only the worktree reads, and leaves to you a
+  worktree whose config has `includeIf` entries or whose place is a link.
 - **Task worktrees.** `seat team work --worktree` runs git outside any session, on a repository sessions can write
   to. Hooks (files or config), content filters (Git LFS too, so its files stay pointers until the session fetches
   them), fsmonitor and every transport are off for it. A repository whose own config has `includeIf` entries gets no
   worktree, nor does one that is reached through a link or names a work tree elsewhere, or whose config has a filter or
   hook name that isn't UTF-8. A strict seat gets none of a repository that holds another seat's folder, or whose git
-  directory (a `.git` file can point anywhere) isn't in a folder it may start in. Config changed while git is running
-  isn't covered.
+  directory (a `.git` file can point anywhere) isn't in a folder it may start in, or links to or borrows objects from
+  another seat's folder. Config changed while git is running isn't covered.
 - **Logs.** The run logs and `hooks.log` in the data folder hold folder paths and seat names, redacted like all
   output, and never identifiers, credentials or a session's arguments.
   - `operations.log` is the exception, and only exists with `log_operations = true`, global, per preset or for
