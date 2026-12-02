@@ -719,6 +719,14 @@ pub fn task_claim(cfg: &Config, seat: &str, id: &str) -> Result<Task> {
         )));
     }
     let mut task = task_named(id)?;
+    // It may have been cancelled or finished since it was looked at.
+    if task.status != Status::Open {
+        board::release(id);
+        bail!(UserError::new(format!(
+            "task {id} is {}, not open",
+            task.status.as_str()
+        )));
+    }
     task.status = Status::Claimed;
     task.owner = Some(seat.into());
     task.updated = board::now();
@@ -782,8 +790,17 @@ pub fn task_finish(
         .into_iter()
         .collect();
     let mut said = format!("task {id} {}", task.status.as_str());
-    if ok && let Some((next, rest)) = task.then.split_first() {
-        let addr = Address::parse(cfg, next)?;
+    let mut stopped = String::new();
+    let next_step = task.then.split_first().filter(|_| ok);
+    let next_step = next_step.and_then(|(next, rest)| match Address::parse(cfg, next) {
+        Ok(addr) => Some((addr, rest)),
+        // The config changed since the chain was made. The result is saved, so its sender still hears.
+        Err(e) => {
+            stopped = format!("; the chain stops here, next step '{next}': {e}");
+            None
+        }
+    });
+    if let Some((addr, rest)) = next_step {
         let now = board::now();
         let step = Task {
             id: board::new_id("t"),
@@ -812,13 +829,13 @@ pub fn task_finish(
         &creator,
         &who,
         format!(
-            "Task {id} ({}) {} by {who}: {result}",
+            "Task {id} ({}) {} by {who}: {result}{stopped}",
             task.title,
             task.status.as_str()
         ),
         Some(id),
     );
-    Ok(said)
+    Ok(said + &stopped)
 }
 
 /// Cancel (or reopen) a task: its creator, a manager of its seats, or you.

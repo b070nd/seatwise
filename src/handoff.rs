@@ -552,6 +552,17 @@ fn cut(text: &str, chars: usize) -> String {
     }
 }
 
+/// A long report keeps its start and its end: the open questions come last.
+fn cut_middle(text: &str, chars: usize) -> String {
+    let all = text.chars().count();
+    if all <= chars {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(chars / 2).collect();
+    let tail: String = text.chars().skip(all - chars / 2).collect();
+    format!("{head}…\n\n(the middle was left out)\n\n…{tail}")
+}
+
 /// Keep the summary of an earlier round under its number.
 fn archive_summary(id: &str) {
     let current = summary_file(id);
@@ -582,17 +593,52 @@ fn lock(id: &str) -> Result<std::fs::File> {
 
 /// The brief as it is put back after compaction, the follow-ups included.
 fn context(id: &str) -> String {
-    let replies: String = reply_files(id)
-        .map_while(|p| Some((std::fs::read_to_string(&p).ok()?, p)))
-        .map(|(text, p)| format!("\n\nFollow-up ({}):\n{text}", p.display()))
-        .collect();
-    let replies = cut(&replies, CONTEXT_CHARS / 2);
+    let replies = follow_ups(id);
     let brief = std::fs::read_to_string(brief_file(id)).unwrap_or_default();
     format!(
         "This session is handoff {id}. Its brief, again (full text: {}):\n\n{}{replies}",
         brief_file(id).display(),
         cut(&brief, CONTEXT_CHARS - replies.chars().count())
     )
+}
+
+/// The follow-ups that fit in half the room, the newest first in line for it; the older ones are named.
+fn follow_ups(id: &str) -> String {
+    let written: Vec<(PathBuf, String)> = reply_files(id)
+        .map_while(|p| {
+            let text = std::fs::read_to_string(&p).ok()?;
+            Some((p, text))
+        })
+        .collect();
+    let mut room = CONTEXT_CHARS / 2;
+    let mut shown = Vec::new();
+    let mut older = written.len();
+    for (p, text) in written.iter().rev() {
+        // Too little room left to say anything with.
+        if room < 500 {
+            break;
+        }
+        let text = cut(text, room);
+        room = room.saturating_sub(text.chars().count());
+        shown.push(format!("\n\nFollow-up ({}):\n{text}", p.display()));
+        older -= 1;
+    }
+    shown.reverse();
+    let name = |(p, _): &(PathBuf, String)| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let earlier = match &written[..older] {
+        [] => String::new(),
+        [one] => format!("\n\nAn earlier follow-up, beside the brief: {}", name(one)),
+        [first, .., last] => format!(
+            "\n\n{older} earlier follow-ups, beside the brief: {} to {}",
+            name(first),
+            name(last)
+        ),
+    };
+    earlier + &shown.concat()
 }
 
 /// A hook of the terminal session. Returns what the hook prints, if anything.
@@ -642,7 +688,7 @@ pub fn hook(id: &str, event: Event, input: &Value) -> Result<Option<String>> {
                 let message = crate::output::scrub(message.trim());
                 write_atomic(
                     &folder(id).join("last.md"),
-                    cut(&message, LAST_CHARS).as_bytes(),
+                    cut_middle(&message, LAST_CHARS).as_bytes(),
                 )?;
                 h.status.head = cut(
                     &message.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -959,6 +1005,8 @@ pub fn reply(h: &Handoff, text: &str) -> Result<PathBuf> {
         bail!("the reply is empty");
     }
     let text = bounded(text.trim())?;
+    // Two replies at once must not take the same name.
+    let _lock = lock(&h.meta.id)?;
     let file = reply_files(&h.meta.id)
         .find(|p| !p.exists())
         .context("too many replies")?;
@@ -1029,6 +1077,8 @@ pub fn close(mut h: Handoff, remove_worktree: bool) -> Result<Vec<String>> {
                 );
             }
             let done = git::command_reaching(&h.meta.project, &[&tree])?
+                // git removes untracked files without a word where its config says not to show them.
+                .args(["-c", "status.showUntrackedFiles=normal"])
                 .args(["worktree", "remove"])
                 .arg(&tree)
                 .output()

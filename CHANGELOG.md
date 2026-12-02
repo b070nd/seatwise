@@ -42,6 +42,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The headroom hint no longer offers a seat whose reading has no 5-hour or weekly window.
 - A saved check result or usage reading dated in the future (the clock was wrong) is not reused.
 - A check or sentinel interval too large to count is refused instead of overflowing.
+- A sentinel run recorded in the future (the clock was wrong) no longer keeps the sentinel from running, and a very
+  long interval no longer overflows.
+- `seat team` no longer hands out a task that was closed while it was being claimed. When a chain's next step has
+  nowhere to go, the chain stops there and says so, and the task's creator is still told it is done.
 - `seat log` shows a log with a bad byte in it, and says so when a log can't be read, instead of showing nothing.
 - `seat sumup` counts the board files it can't read, instead of calling a damaged board quiet.
 - `seat team work` warns when nobody could approve the session's edits (no permission mode or one that still asks,
@@ -52,7 +56,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `strictPluginOnlyCustomization` accepts `true` or a list of surfaces, as Claude Code documents; both were reported
   as invalid.
 - `seat init` no longer proposes a seat for a folder that only holds a `settings.json`, or for other tools' folders
-  (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
+  (`~/.claude-swap`, `~/.claude-switch`, `~/.claude-acc`, `~/.claude-squad`, also with `-`, `.` or `_` and more
+  after the name, and `*-backup`).
 
 ### Added
 - A preset key `comments = "callback"`: its Claude Code sessions are asked to write no code comments while working and

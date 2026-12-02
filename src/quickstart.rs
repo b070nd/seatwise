@@ -178,13 +178,14 @@ pub fn run(plan: &Plan, exe: &Path) -> Result<i32> {
         .with_context(|| format!("creating {}", plan.folder.display()))?;
     save(&record)?;
     if plan.link {
+        // Recorded first: the change can be written and still fail while the seats are settled.
+        record.linked = true;
+        save(&record)?;
         let (_, notes) = intent::transact(&ctx, |f| {
             f.link(&plan.folder, config::ANY);
             Ok(())
         })?;
         notes.iter().for_each(|n| outln!("{n}"));
-        record.linked = true;
-        save(&record)?;
     }
     step(
         1,
@@ -192,9 +193,9 @@ pub fn run(plan: &Plan, exe: &Path) -> Result<i32> {
         &format!("folder {} is shared", paths::contract(&plan.folder)),
     );
 
-    let notes = intent::commit(&Intent::Blueprint(Box::new(plan.blueprint.clone())), &ctx)?;
     record.added = plan.blueprint.clone();
     save(&record)?;
+    let notes = intent::commit(&Intent::Blueprint(Box::new(plan.blueprint.clone())), &ctx)?;
     notes.iter().for_each(|n| outln!("{n}"));
     step(2, true, "roles and rules written");
 
@@ -303,9 +304,13 @@ pub fn run(plan: &Plan, exe: &Path) -> Result<i32> {
 /// Remove what the last quickstart added and nothing else.
 pub fn teardown(exe: &Path) -> Result<i32> {
     let file = record_file();
-    let Ok(bytes) = std::fs::read(&file) else {
-        outln!("nothing to take back: no quickstart team is recorded");
-        return Ok(0);
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            outln!("nothing to take back: no quickstart team is recorded");
+            return Ok(0);
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
     };
     let record: Record =
         serde_json::from_slice(&bytes).with_context(|| format!("reading {}", file.display()))?;

@@ -89,7 +89,16 @@ pub fn read(dir: &Path, args: &[&str]) -> Option<String> {
 /// The uncommitted changes in the checkout at `dir`, one per line.
 pub fn changes(dir: &Path) -> Option<String> {
     // A submodule's own tree isn't looked into: git would run the programs its config names.
-    read(dir, &["status", "--porcelain", "--ignore-submodules=dirty"])
+    // Untracked files count even where the git config says not to show them.
+    read(
+        dir,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=dirty",
+        ],
+    )
 }
 
 /// Whether the repository's own config applies other files on a condition, such as the branch or the worktree. What

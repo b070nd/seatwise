@@ -143,7 +143,11 @@ pub(crate) fn other_tools(dir: &Path) -> bool {
                 ".claude-squad",
             ]
             .iter()
-            .any(|p| n.starts_with(p))
+            // The name itself or one that goes on after a separator: `.claude-accounting` is somebody's own.
+            .any(|p| {
+                n.strip_prefix(p)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '.', '_']))
+            })
     })
 }
 

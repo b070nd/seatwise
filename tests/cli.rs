@@ -1372,7 +1372,10 @@ fn init_ignores_other_tools_folders_that_only_look_like_claude() {
     // Known names are skipped even when they hold Claude-like files.
     write(".claude-old-backup/.claude.json", "{}");
     write(".claude-acc/projects/p/s.jsonl", "");
+    write(".claude-acc-work/.claude.json", "{}");
     write(".claude-x/.claude.json", "{}");
+    // A name that only begins like one of theirs is somebody's own.
+    write(".claude-accounting/.claude.json", "{}");
     let t = ok(&e
         .seat("", &["init", "--print"])
         .env("SEATWISE_CONFIG", e.home.join("none.toml"))
@@ -1380,7 +1383,7 @@ fn init_ignores_other_tools_folders_that_only_look_like_claude() {
         .unwrap());
     let proposal: seatwise_config_probe::Probe = toml::from_str(&t).unwrap();
     let names: Vec<_> = proposal.seat.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["x"], "{t}");
+    assert_eq!(names, ["accounting", "x"], "{t}");
 }
 
 /// Just enough of a config to read seat names from a proposal.
@@ -7973,4 +7976,239 @@ fn sumup_does_not_call_a_board_it_cannot_read_quiet() {
     let out = e.seat("", &["sumup", "--json"]).output().unwrap();
     let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(j["unreadable"], 1, "{j}");
+}
+
+#[cfg(unix)]
+#[test]
+fn team_quickstart_can_be_taken_back_after_it_failed_part_way() {
+    let e = setup_with("");
+    let demo = e.home.join("elsewhere/try");
+    let o = e
+        .seat("", &["team", "quickstart", "a", "b", "--yes", "--folder"])
+        .arg(&demo)
+        .env("SEATWISE_CLAUDE", "/bin/false")
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(read(&e.config).contains("[role.lead]"), "{}", text(&o));
+    let t = ok(&e
+        .seat("", &["team", "quickstart", "--teardown"])
+        .output()
+        .unwrap());
+    let cfg = read(&e.config);
+    assert!(
+        !cfg.contains("[role.") && !cfg.contains("[[rule]]") && !cfg.contains("elsewhere/try"),
+        "{cfg}\n{t}"
+    );
+}
+
+#[test]
+fn team_quickstart_teardown_says_when_its_record_cannot_be_read() {
+    let e = setup_with("");
+    fs::create_dir_all(e.home.join("data/team/quickstart.json")).unwrap();
+    let o = e
+        .seat("", &["team", "quickstart", "--teardown"])
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(
+        !o.status.success() && !t.contains("nothing to take back"),
+        "{t}"
+    );
+}
+
+#[test]
+fn a_chain_whose_next_step_has_nowhere_to_go_still_tells_the_sender() {
+    let e = team_env();
+    let cfg = read(&e.config);
+    fs::write(&e.config, format!("{cfg}\n[role.qa]\nseats = [\"a\"]\n")).unwrap();
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "build it", "then": ["qa"]}),
+    );
+    assert!(!err, "{said}");
+    let id = task_id(&said);
+    let (said, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "claim", "id": id}),
+    );
+    assert!(!err, "{said}");
+    fs::write(&e.config, &cfg).unwrap();
+    let (said, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "done", "id": id, "result": "built"}),
+    );
+    assert!(!err && said.contains("the chain stops here"), "{said}");
+    let (inbox, _) = e.tool("a", "inbox", serde_json::json!({}));
+    assert!(
+        inbox.contains("built") && inbox.contains("the chain stops here"),
+        "{inbox}"
+    );
+}
+
+#[test]
+fn sentinel_copes_with_an_endless_interval_and_a_stamp_from_the_future() {
+    let e = setup_with(
+        r#"[sentinel]
+        enabled = true
+        interval = "18446744073709551615s"
+        notify = false"#,
+    );
+    fs::create_dir_all(e.home.join("proj-a/.git")).unwrap();
+    fs::write(e.home.join("proj-a/CLAUDE.md"), "x".repeat(45_000)).unwrap();
+    fs::create_dir_all(e.home.join("data/sentinel")).unwrap();
+    fs::write(e.home.join("data/sentinel/last"), "1").unwrap();
+    let t = ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(!t.contains("sentinel:"), "{t}");
+    // A stamp from the future (a clock that was set back) doesn't silence it.
+    let cfg = read(&e.config).replace("18446744073709551615s", "1d");
+    fs::write(&e.config, cfg).unwrap();
+    fs::write(e.home.join("data/sentinel/last"), "99999999999").unwrap();
+    let t = ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(t.contains("sentinel: 1 suggestion"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_close_keeps_untracked_files_git_was_told_to_hide() {
+    let e = setup();
+    let project = repo(&e);
+    let (id, _) = handoff(&e, "hidden files", &[]);
+    let tree = project.join(".claude/worktrees").join(&id);
+    let branch = format!("worktree-{id}");
+    git(
+        &project,
+        &["worktree", "add", "-q", "-b", &branch, &p(&tree)],
+    );
+    git(&project, &["config", "status.showUntrackedFiles", "no"]);
+    fs::write(tree.join("loose.txt"), "x\n").unwrap();
+    let out = e
+        .seat("proj-a", &["handoff", "close", &id, "--remove-worktree"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && tree.join("loose.txt").is_file(),
+        "{}",
+        text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_keeps_the_open_questions_of_a_very_long_report() {
+    let e = setup();
+    repo(&e);
+    let (id, _) = handoff(&e, "long report", &["--worktree", "never"]);
+    handoff_hook(
+        &e,
+        &id,
+        "start",
+        serde_json::json!({"session_id": "s", "source": "startup"}),
+    );
+    let message = format!(
+        "## What I did\n{}\n\n## Open questions\n- which colour?\n",
+        "much ".repeat(6000)
+    );
+    handoff_hook(
+        &e,
+        &id,
+        "stop",
+        serde_json::json!({"last_assistant_message": message}),
+    );
+    handoff_hook(&e, &id, "end", serde_json::json!({"reason": "other"}));
+    let t = ok(&e
+        .seat("proj-a", &["handoff", "show", &id])
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("## Open questions\n- which colour?") && t.contains("left out"),
+        "{}",
+        &t[t.len().saturating_sub(1500)..]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_after_compaction_brings_back_the_newest_follow_up() {
+    let e = setup();
+    repo(&e);
+    let (id, _) = handoff(&e, "many rounds", &[]);
+    for (n, word) in ["early", "newest"].iter().enumerate() {
+        let reply = format!("{word} {}", "x ".repeat(3500));
+        ok(&e
+            .seat("proj-a", &["handoff", "reply", &id, &reply, "--print"])
+            .output()
+            .unwrap());
+        assert!(
+            e.home
+                .join(format!("data/handoff/{id}/brief-{}.md", n + 2))
+                .is_file()
+        );
+    }
+    let t = handoff_hook(&e, &id, "start", serde_json::json!({"source": "compact"}));
+    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+    let said = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(said.contains("newest x"), "{said}");
+    assert!(
+        said.contains("brief-2.md") && said.contains("brief-3.md"),
+        "{said}"
+    );
+    assert!(said.contains("many rounds"), "the brief too: {said}");
+    assert!(said.chars().count() < 10_000, "{}", said.chars().count());
+}
+
+#[cfg(unix)]
+#[test]
+fn team_work_resumes_its_worktree_where_the_git_directory_lies_elsewhere() {
+    let e = team_env();
+    let project = e.home.join("proj-b");
+    fs::create_dir_all(&project).unwrap();
+    let store = e.home.join("proj-b/kept/store");
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    git(
+        &project,
+        &["init", "-q", &format!("--separate-git-dir={}", p(&store))],
+    );
+    fs::write(project.join("a.txt"), "one\n").unwrap();
+    git(&project, &["add", "a.txt"]);
+    git(&project, &["commit", "-qm", "first"]);
+    let (id, _, said) = work_in(&e, "b", &project, &["--worktree"]);
+    let tree = project.join(".worktrees").join(&id);
+    assert!(
+        said.contains(&format!("PWD={}\n", tree.display())),
+        "{said}"
+    );
+    ok(&e.seat("", &["team", "reopen", &id]).output().unwrap());
+    let said = run_worker(&e, &["team", "work", "b", "--once", "--worktree"]);
+    assert!(
+        said.contains(&format!("PWD={}\n", tree.display())),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_prompt_file_that_is_not_utf8_still_gets_the_added_text() {
+    let e = setup_with(&COMMENTS_TOP.replace("comments = \"callback\"", "test_hardening = true"));
+    let own = e.home.join("own.md");
+    fs::write(&own, b"caf\xe9\n").unwrap();
+    let flag = format!("--append-system-prompt-file={}", own.display());
+    let t = ok(&e.seat("proj-b", &["run", "b", &flag]).output().unwrap());
+    let combined = t
+        .split("--append-system-prompt-file=")
+        .nth(1)
+        .and_then(|rest| rest.split(".md").next())
+        .map(|path| format!("{path}.md"))
+        .unwrap();
+    assert_ne!(combined, own.display().to_string(), "{t}");
+    let bytes = fs::read(&combined).unwrap();
+    assert!(
+        bytes.starts_with(b"caf\xe9\n\nBefore you finish"),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
 }

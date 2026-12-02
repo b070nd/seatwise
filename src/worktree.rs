@@ -252,12 +252,14 @@ pub fn for_task(cfg: &Config, seat: &Seat, dir: &Path, id: &str) -> Result<Tree>
     let full = format!("refs/heads/{branch}");
     let resumed = git::read(&repo, &["rev-parse", "--verify", "--quiet", &full]).is_some();
     if root.exists() {
-        let main = |p: &Path| {
-            folders::key_string(&folders::worktree_main(p).unwrap_or_else(|| p.to_path_buf()))
-        };
-        if main(&root) != main(&repo)
-            || git::read(&root, &["branch", "--show-current"]).as_deref() != Some(&branch)
-        {
+        // git's own answer: the repository's directory can lie anywhere, as with a submodule.
+        let linked = root.join(".git").is_file()
+            && git::read(&root, &["rev-parse", "--absolute-git-dir"]).is_some_and(|own| {
+                let own = folders::normalize(Path::new(&own), &root);
+                own.parent().map(folders::key_string)
+                    == Some(folders::key_string(&common.join("worktrees")))
+            });
+        if !linked || git::read(&root, &["branch", "--show-current"]).as_deref() != Some(&branch) {
             bail!(UserError::new(format!(
                 "{} exists and is not the task's worktree",
                 paths::contract(&root)

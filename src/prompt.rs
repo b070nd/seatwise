@@ -32,8 +32,13 @@ pub fn append(args: &[String], text: &str) -> Result<Vec<String>> {
                 format!("{value}\n\n{text}")
             } else {
                 // A file that can't be read is Claude Code's to report.
-                match std::fs::read_to_string(&value) {
-                    Ok(own) => combined_file(&format!("{}\n\n{text}\n", own.trim_end()))?,
+                match std::fs::read(&value) {
+                    // The file's own bytes, text or not: seatwise's part is added after them.
+                    Ok(own) => {
+                        let mut all = own.trim_ascii_end().to_vec();
+                        all.extend_from_slice(format!("\n\n{text}\n").as_bytes());
+                        combined_file(&all)?
+                    }
                     Err(_) => return Ok(out),
                 }
             };
@@ -50,8 +55,8 @@ pub fn append(args: &[String], text: &str) -> Result<Vec<String>> {
 }
 
 /// Named after its content, so sessions never change each other's.
-fn combined_file(content: &str) -> Result<String> {
-    let name: String = Sha256::digest(content.as_bytes())
+fn combined_file(content: &[u8]) -> Result<String> {
+    let name: String = Sha256::digest(content)
         .iter()
         .take(8)
         .map(|b| format!("{b:02x}"))

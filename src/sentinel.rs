@@ -591,7 +591,8 @@ fn due(cfg: &Config) -> bool {
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
-    if now() < last + every {
+    // A stamp ahead of the clock (it was set back) doesn't hold the check off.
+    if now().checked_sub(last).is_some_and(|age| age < every) {
         return false;
     }
     let _ = std::fs::create_dir_all(dir());
