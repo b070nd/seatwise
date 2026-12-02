@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-02
+
+### Fixed
+- The locked `pin-project-lite` is 0.2.19: 0.2.18 was yanked for missing compile-time checks, so `cargo install --locked`
+  warned about it. How `seat` runs is unchanged.
+
 ## [0.16.0] - 2026-12-02
 New ways to hand work on and catch up with it: `seat handoff`, `seat sumup`, session moves and listings, and task
 worktrees that seatwise can commit. New checks and hints stay off until you turn them on. One change can break scripts:
@@ -545,7 +551,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.16.1...HEAD
+[0.16.1]: https://github.com/b070nd/seatwise/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/b070nd/seatwise/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/b070nd/seatwise/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/b070nd/seatwise/compare/v0.14.0...v0.15.0
