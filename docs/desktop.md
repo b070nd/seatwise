@@ -90,7 +90,6 @@ updates or last message. `seat handoff show` builds the summary from what git ca
 - **The session id of a running dialog** is only in an undocumented variable (`CLAUDE_CODE_SESSION_ID`), so nothing
   here relies on it.
 - **Nothing accepts messages for you.** `seat run --handoff` doesn't set `crossSessionInbound` to `accept`.
-
 - **The dialog's own conversation isn't carried over.** Resuming a desktop session in the CLI
   (`claude --resume <id> --fork-session`) has not been verified across the two, so there is no option for it. The
   brief is what the terminal side knows.

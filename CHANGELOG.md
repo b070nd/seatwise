@@ -13,8 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   README opens with keeping accounts from leaking into each other.
 
 ### Fixed
-- `seat team work` warns when nobody could approve the session's edits (no permission mode, a read sandbox, or a
-  Codex seat without a sandbox mode), and a task that fails then says so.
+- `seat team work` warns when nobody could approve the session's edits (no permission mode or one that still asks,
+  such as `plan` or `default`, a read sandbox, or a Codex seat without a sandbox mode), and a task that fails then
+  says so.
 - `seat doctor` no longer reports seatwise skills as outdated for a Codex seat that never had them, only because
   other tools use the shared `~/.agents/skills`.
 - `strictPluginOnlyCustomization` accepts `true` or a list of surfaces, as Claude Code documents; both were reported
@@ -48,7 +49,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `seat team assign --project` warns when the folder guard would keep a seat that gets the task from starting there.
 - `seat check [seat] [--json]`: looks a seat over for the current folder (folder, account, login, skills, versions,
   hooks, settings, doctor, sentinel). With `[check] enabled = true` (off by default; per-seat override) `seat run`
-  prints the same, within a small time budget and without ever stopping a start. The hybrid skill runs it first.
+  prints the same without ever stopping a start; once its time budget is used up it begins no further slow check. The hybrid skill runs it first.
 - `seat statusline`: a status line for Claude Code showing the seat, its preset or profile, and the 5-hour, weekly and
   context use Claude Code passes in. `seat statusline install <seat>` sets it up for a seat and keeps a status line that
   was there running behind it (`--then`); `uninstall` puts it back.

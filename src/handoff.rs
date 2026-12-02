@@ -9,7 +9,7 @@
 //! terminal's session id as they are; the id is never printed.
 
 use crate::config::{Agent, Config, Owner, Seat, Worktree};
-use crate::error::{Code, UserError};
+use crate::error::{Code, UserError, refused};
 use crate::{folders, git, link, paths, runlog};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -241,10 +241,6 @@ fn pick_seat<'a>(cfg: &'a Config, wanted: Option<&str>, dir: &Path) -> Result<&'
     Ok(seat)
 }
 
-fn refused(message: String) -> anyhow::Error {
-    UserError::new(message).code(Code::Refused).into()
-}
-
 fn check_folder(cfg: &Config, seat: &Seat, dir: &Path) -> Result<()> {
     match folders::owner_of(cfg, dir) {
         Some(Owner::Seat(other)) if other != seat.name => Err(refused(format!(
@@ -463,7 +459,7 @@ pub fn first_prompt(h: &Handoff) -> Result<Option<String>> {
 fn checkout(h: &Handoff) -> Option<PathBuf> {
     h.status.dir.clone().filter(|d| d.is_dir()).or_else(|| {
         if h.meta.worktree {
-            Some(worktree_dir(h)).filter(|d| d.is_dir())
+            Some(worktree_of(&h.meta)).filter(|d| d.is_dir())
         } else {
             Some(h.meta.project.clone())
         }
@@ -481,22 +477,15 @@ fn own_folder(meta: &Meta, dir: &Path) -> bool {
     let dir = folders::normalize(dir, &meta.project);
     let root = crate::preset::project_root(&dir);
     dir.starts_with(&meta.project)
-        && (root == meta.project
-            || root
-                == meta
-                    .project
-                    .join(".claude")
-                    .join("worktrees")
-                    .join(&meta.id)
-            || !root.join(".git").exists())
+        && (root == meta.project || root == worktree_of(meta) || !root.join(".git").exists())
 }
 
-fn worktree_dir(h: &Handoff) -> PathBuf {
-    h.meta
-        .project
+/// Where Claude Code puts the worktree it makes for the handoff's session.
+fn worktree_of(meta: &Meta) -> PathBuf {
+    meta.project
         .join(".claude")
         .join("worktrees")
-        .join(&h.meta.id)
+        .join(&meta.id)
 }
 
 /// `seat run --handoff <id>` on `seat`: the handoff must be that seat's.
@@ -595,8 +584,7 @@ fn lock(id: &str) -> Result<std::fs::File> {
 
 /// The brief as it is put back after compaction, the follow-ups included.
 fn context(id: &str) -> String {
-    let replies: String = (2..1000)
-        .map(|n| folder(id).join(format!("brief-{n}.md")))
+    let replies: String = reply_files(id)
         .map_while(|p| Some((std::fs::read_to_string(&p).ok()?, p)))
         .map(|(text, p)| format!("\n\nFollow-up ({}):\n{text}", p.display()))
         .collect();
@@ -958,6 +946,12 @@ pub fn to_json(h: &Handoff) -> Value {
     })
 }
 
+/// The names a handoff's follow-ups take, in order, written or not.
+fn reply_files(id: &str) -> impl Iterator<Item = PathBuf> {
+    let dir = folder(id);
+    (2..1000).map(move |n| dir.join(format!("brief-{n}.md")))
+}
+
 /// Write a follow-up as `brief-N.md`.
 pub fn reply(h: &Handoff, text: &str) -> Result<PathBuf> {
     if h.status.state == State::Closed {
@@ -967,8 +961,7 @@ pub fn reply(h: &Handoff, text: &str) -> Result<PathBuf> {
         bail!("the reply is empty");
     }
     let text = bounded(text.trim())?;
-    let file = (2..1000)
-        .map(|n| folder(&h.meta.id).join(format!("brief-{n}.md")))
+    let file = reply_files(&h.meta.id)
         .find(|p| !p.exists())
         .context("too many replies")?;
     write_atomic(&file, format!("{text}\n").as_bytes())?;
@@ -982,8 +975,7 @@ pub fn resume_args(h: &Handoff, reply: &Path) -> Vec<String> {
         Agent::Claude if h.meta.terminal_session.is_none() => {
             let mut a = agent_args(h);
             if let Some(prompt) = a.last_mut() {
-                let replies: Vec<String> = (2..1000)
-                    .map(|n| folder(&h.meta.id).join(format!("brief-{n}.md")))
+                let replies: Vec<String> = reply_files(&h.meta.id)
                     .take_while(|p| p.exists())
                     .map(|p| p.display().to_string())
                     .collect();
@@ -1012,7 +1004,7 @@ pub fn close(mut h: Handoff, remove_worktree: bool) -> Result<Vec<String>> {
     }
     let mut out = Vec::new();
     if remove_worktree {
-        let tree = worktree_dir(&h);
+        let tree = worktree_of(&h.meta);
         if !tree.exists() {
             out.push("no worktree to remove".to_string());
         } else {

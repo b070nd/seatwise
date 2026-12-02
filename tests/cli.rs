@@ -4804,8 +4804,22 @@ fn team_work_says_when_edits_will_be_refused_and_takes_a_permission_mode() {
 
     // Passed on to the agent by hand: the same thing, so nothing to warn about.
     assign();
-    let t = work(&["--", "--permission-mode", "plan"]);
+    let t = work(&["--", "--permission-mode", "acceptEdits"]);
     assert!(!t.contains("no permission mode"), "{t}");
+    assign();
+    let t = work(&["--", "--dangerously-skip-permissions"]);
+    assert!(!t.contains("no permission mode"), "{t}");
+
+    // A mode that still refuses edits is no reason to stay quiet.
+    for mode in [
+        &["--permission-mode", "plan"][..],
+        &["--permission-mode", "dontAsk"],
+        &["--", "--permission-mode=default"],
+    ] {
+        assign();
+        let t = work(mode);
+        assert!(t.contains("edits and most commands"), "{mode:?}: {t}");
+    }
 
     // A default mode from the seat's settings is enough too.
     fs::write(

@@ -1166,26 +1166,48 @@ pub fn unattended_warning(
     };
     match seat.agent {
         crate::config::Agent::Claude => {
-            if opts.permission_mode.is_some()
-                || given(&["--permission-mode", "--dangerously-skip-permissions"])
-            {
+            if given(&["--dangerously-skip-permissions"]) {
                 return None;
             }
-            let doc = crate::preset::explain_doc(cfg, seat, dir, &[]);
-            let default = doc["effective"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|e| e["key"] == "permissions.defaultMode")
-                .and_then(|e| e["value"].as_str());
-            if matches!(default, Some("acceptEdits" | "auto" | "bypassPermissions")) {
+            // What is passed on by hand comes after seatwise's own flag, so the last one counts.
+            let asked = opts
+                .agent_args
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(i, a)| match a.strip_prefix("--permission-mode")? {
+                    "" => opts.agent_args.get(i + 1).cloned(),
+                    rest => rest.strip_prefix('=').map(String::from),
+                })
+                .or_else(|| opts.permission_mode.clone());
+            let mode = asked.clone().or_else(|| {
+                let doc = crate::preset::explain_doc(cfg, seat, dir, &[]);
+                doc["effective"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|e| e["key"] == "permissions.defaultMode")
+                    .and_then(|e| e["value"].as_str().map(String::from))
+            });
+            if matches!(
+                mode.as_deref(),
+                Some("acceptEdits" | "auto" | "bypassPermissions")
+            ) {
                 return None;
             }
-            Some(
-                "no permission mode: nobody is there to approve, so edits and most commands will be refused. \
-                 Add --permission-mode acceptEdits, or set permissions.defaultMode in a preset"
-                    .into(),
-            )
+            let (what, fix) = match asked {
+                Some(m) => (
+                    format!("permission mode {m}"),
+                    "Use --permission-mode acceptEdits",
+                ),
+                None => (
+                    "no permission mode".into(),
+                    "Add --permission-mode acceptEdits, or set permissions.defaultMode in a preset",
+                ),
+            };
+            Some(format!(
+                "{what}: nobody is there to approve, so edits and most commands will be refused. {fix}"
+            ))
         }
         crate::config::Agent::Codex => {
             if level.is_some()

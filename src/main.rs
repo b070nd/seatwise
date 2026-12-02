@@ -3445,14 +3445,14 @@ fn run(cmd: Cmd) -> Result<i32> {
     }
 }
 
-/// Refuse what only a person may do to the team from inside an agent session.
+/// Refuse what only a person may do from inside an agent session.
 fn by_a_person(what: &str) -> Result<()> {
     if seatwise::privacy::agent() || std::env::var_os("SEATWISE_SEAT").is_some() {
         bail!(
             seatwise::error::UserError::new(format!(
                 "{what} is done by a person, not from a session"
             ))
-            .resolution("Run it in your own terminal, or use seat tui")
+            .resolution("Run it in your own terminal")
         );
     }
     Ok(())

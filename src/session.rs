@@ -4,7 +4,7 @@
 //! the session's folders, only when a person says so.
 
 use crate::config::{Agent, Config, Enforcement, Seat};
-use crate::error::{Code, UserError};
+use crate::error::{Code, UserError, refused};
 use crate::{claude, folders, guard, paths};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
@@ -32,10 +32,6 @@ struct Found<'a> {
     /// The project folder's name below `projects`.
     project: std::ffi::OsString,
     id: String,
-}
-
-fn refused(message: String) -> anyhow::Error {
-    UserError::new(message).code(Code::Refused).into()
 }
 
 fn not_plain(path: &Path) -> anyhow::Error {

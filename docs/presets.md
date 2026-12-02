@@ -22,7 +22,7 @@ Each window also shows its **pace**: where it ends up at the reset if it keeps b
 began ("ahead of pace" when that is past the limit). It is worked out from the one reading, once a tenth of the window
 has passed.
 
-`seat usage --history` hands the past to [ccusage](https://github.com/ryoppippi/ccusage): it runs
+`seat usage --history` hands the past to [ccusage](https://github.com/ccusage/ccusage): it runs
 `ccusage claude daily --json` once per Claude seat with that seat's `CLAUDE_CONFIG_DIR` (through
 `npx --no-install` when only npx is there), with its telemetry off (`DO_NOT_TRACK=1`), and prints what it counted.
 The costs are ccusage's estimates at API prices, not what a subscription charges. seatwise doesn't install it, count
@@ -39,7 +39,8 @@ work is at 93% of its 5h limit (resets 2026-12-02 14:10 UTC); with room and allo
 
 A seat is named only when it may work in the current folder (its own, a shared one, or one nobody owns if that seat's
 enforcement is off) and isn't signed into another account than its pinned one. It is advice: seatwise never switches
-seats. To get it elsewhere too, opt in:
+seats. To know who has room, it asks about the usage of the other seats allowed here too, each with its own login, also
+when you named one seat. To get the advice elsewhere too, opt in:
 
 ```toml
 [headroom]

@@ -1,7 +1,7 @@
 //! `seat usage --history`: tokens and cost per day for each seat, read by [ccusage] from the logs in that seat's
 //! config folder. seatwise runs it if it is there and never installs it or counts tokens or prices itself.
 //!
-//! [ccusage]: https://github.com/ryoppippi/ccusage
+//! [ccusage]: https://github.com/ccusage/ccusage
 
 use crate::config::{Agent, Seat};
 use crate::{launch, outln, runlog, usage};
@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 const GET: &str = "seatwise doesn't install it. To get it: npm install -g ccusage (or run `npx ccusage@latest` once), \
-                   see https://github.com/ryoppippi/ccusage";
+                   see https://github.com/ccusage/ccusage";
 
 /// How ccusage is started here: itself, or through npx, which is told not to download anything.
 struct Tool {

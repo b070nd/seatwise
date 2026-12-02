@@ -8,8 +8,8 @@
 //! | 0 | success |
 //! | 1 | failure (anything unexpected) |
 //! | 2 | usage error (bad flag or argument; clap) |
-//! | 3 | refused: the isolation guard stopped it (wrong folder, closed folder, wrong org) |
-//! | 4 | not found: no such seat, preset or group |
+//! | 3 | refused: the isolation guard, or a rule about what may cross seats (wrong or closed folder, wrong org) |
+//! | 4 | not found: no such seat, preset, group, session or handoff |
 //!
 //! The hooks keep Claude Code's own convention: exit 2 blocks a prompt or tool call.
 
@@ -39,7 +39,7 @@ impl UserError {
         }
     }
 
-    /// No such seat, preset or group.
+    /// No such seat, preset, group, session or handoff.
     pub fn not_found(message: impl Into<String>) -> Self {
         UserError::new(message).code(Code::NotFound)
     }
@@ -53,6 +53,11 @@ impl UserError {
         self.code = code;
         self
     }
+}
+
+/// An error with exit code 3 and nothing to add to its message.
+pub fn refused(message: impl Into<String>) -> anyhow::Error {
+    UserError::new(message).code(Code::Refused).into()
 }
 
 impl fmt::Display for UserError {

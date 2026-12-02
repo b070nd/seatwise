@@ -106,8 +106,8 @@ These are stable from 1.0:
 | 0 | Done |
 | 1 | Failed (and `seat doctor`: an error was found; `seat check`: a check failed) |
 | 2 | Usage error (unknown command or flag) |
-| 3 | Refused by the isolation guard: wrong or closed folder, wrong org, a guarded seat without its hooks |
-| 4 | No such seat, preset or group |
+| 3 | Refused by the isolation guard (wrong or closed folder, wrong org, a guarded seat without its hooks), or by `session move`, `handoff` or a task's worktree for something that would cross seats |
+| 4 | No such seat, preset, group, session or handoff |
 
 The hooks Claude Code and Codex run (`seat hook prompt|tool`) exit 2 to block, as the hosts expect.
 

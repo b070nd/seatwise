@@ -14,7 +14,7 @@ How every command reads its arguments:
 - Commands that take `[seats]...` act on every seat when none is named.
 - `seat <command> --help` prints the flags of any command.
 - Errors start with `seat:`, and most add a `resolution:` line with the command that fixes them. Exit codes: 0 done;
-  1 failed (or `doctor` found an error); 2 bad usage; 3 refused by the guard; 4 no such seat, preset or group.
+  1 failed (or `doctor` found an error); 2 bad usage; 3 refused by the guard; 4 no such seat, preset, group, session or handoff.
 
 ## Command index
 
@@ -396,7 +396,7 @@ $ seat sandbox frontier write        # or read, full, off
 | `seat explain [path] [--seat s] [--with p] [--json]` | What a session in a folder would run with: group, preset, each settings layer, and which layer set each value |
 | `seat check [seat] [--json]` | Looks one seat over for the folder you are in; exits 1 when a check fails. See [Checks before a session](#checks-before-a-session) |
 | `seat usage [seats]...` | How much of each seat's 5-hour and weekly limits is used, and where that is heading (see [Plans and usage](presets.md#plans-and-usage)). For a seat near its limit, the [other seats with room](presets.md#a-seat-with-headroom) here |
-| `seat usage --history [seats]...` | Tokens and cost per seat (one seat: per day), read by [ccusage](https://github.com/ryoppippi/ccusage) from that seat's logs. seatwise doesn't install it |
+| `seat usage --history [seats]...` | Tokens and cost per seat (one seat: per day), read by [ccusage](https://github.com/ccusage/ccusage) from that seat's logs. seatwise doesn't install it |
 | `seat statusline [--seat s] [--then cmd]` | Claude Code's status line: seat, preset or profile, 5-hour, weekly and context use, from what Claude Code passes in (no API calls). See [Status line](#status-line) |
 | `seat statusline install <seat>` / `uninstall <seat>` | Sets it in the seat's `settings.json`, or puts the previous status line back |
 
@@ -680,7 +680,7 @@ seat sync restore acme                # changed your mind: swap again
 
 ## For tools and scripts
 
-`owner`, `list`, `ps`, `explain`, `check`, `doctor`, `team`, `team tasks`, `team requests`, `team chart` and `vault list` take `--json` for orchestrators and scripts that start agent sessions
+`owner`, `list`, `ps`, `explain`, `check`, `clean`, `doctor`, `handoff list`, `handoff status`, `team`, `team tasks`, `team requests`, `team chart` and `vault list` take `--json` for orchestrators and scripts that start agent sessions
 themselves. The schema, the exit codes and how an orchestrator should start sessions are in [docs/json.md](json.md).
 
 ```sh

@@ -42,7 +42,7 @@ enough.
 | Settings presets per folder | ✔ | – | – | – | – |
 | Codex | ✔ | – | ✔ as a program | ✔ | – |
 | Desktop app per account | ✔ macOS | – | – | – | ✔ macOS |
-| JSON for scripts | ✔ | ✔ | – | ✔ | ✔ |
+| JSON for scripts | ✔ | ✔ | – | ✔ | ✔ doctor |
 | Install | cargo, binaries | uv, pipx | Homebrew, script | npx, Homebrew, Nix | binaries |
 
 The guard is a protection against mistakes, not a sandbox: see the [security model](security.md).

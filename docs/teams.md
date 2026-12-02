@@ -163,13 +163,16 @@ What this gives you:
   CLI on each one, without anyone typing, in the task's folder. A session that ends without finishing its task fails
   it, so whoever handed it over hears back. Nobody is there to approve anything, so say what the sessions may do:
   `--permission-mode acceptEdits` for Claude Code, or `permissions.defaultMode` in the seat's preset; for Codex,
-  `-- --sandbox workspace-write`. Without one, `work` warns that edits will be refused. seatwise adds no permission on
-  its own. Other agent flags go after `--`. With [`[headroom] hint = true`](presets.md#a-seat-with-headroom), a seat
-  near its limit that claims a task is told who else it is addressed to and has room. The claim stands.
+  `-- --sandbox workspace-write`. Without `acceptEdits`, `auto` or `bypassPermissions` (or such a default), `work`
+  warns that edits will be refused. seatwise adds no permission on its own. Other agent flags go after `--`. With
+  [`[headroom] hint = true`](presets.md#a-seat-with-headroom), a seat near its limit that claims a task is told who
+  else it is addressed to and has room. The claim stands.
 - **A worktree per task.** `seat team work <seat> --worktree` runs each task in a git worktree of its own,
   `<repository>/.worktrees/<task>` on the branch `seat/<task>`, made from the commit the task's repository is on. The
-  session starts in the same subfolder as the task's folder and is asked to commit there. When it ends, the branch is
-  named in the worker's output, in the task's result and to the seat that handed the task over. A task whose folder is
+  session starts in the same subfolder as the task's folder and is asked to commit there. `acceptEdits` alone doesn't
+  let it run `git commit`: allow that in the seat's preset (`permissions.allow`), or the work stays uncommitted in the
+  worktree. When it ends, the branch is named
+  in the worker's output, in the task's result and to the seat that handed the task over. A task whose folder is
   no git repository, or one whose git config has `includeIf` entries, fails instead of running in the folder itself. So does one
   whose git directory lies in a folder a strict seat may not start in.
   Content filters don't run for the checkout, so Git LFS files stay pointers until the session fetches them. A branch

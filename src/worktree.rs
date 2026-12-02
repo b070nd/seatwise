@@ -3,7 +3,7 @@
 //! guard treats it like the repository. seatwise never merges or removes one.
 
 use crate::config::{Config, Enforcement, Seat};
-use crate::error::{Code, UserError};
+use crate::error::{UserError, refused};
 use crate::{folders, git, guard, paths};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -48,10 +48,6 @@ impl Tree {
             paths::contract(&self.root)
         )
     }
-}
-
-fn refused(message: String) -> anyhow::Error {
-    UserError::new(message).code(Code::Refused).into()
 }
 
 /// What stops a worktree of the repository at `root`, whose git directory belongs to the checkout `store`, for `seat`:
