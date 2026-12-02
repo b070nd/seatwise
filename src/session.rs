@@ -64,7 +64,8 @@ fn is_plain(m: &std::fs::Metadata) -> bool {
     m.is_file()
 }
 
-/// Open a plain file, and make sure that what was opened is what was looked at.
+/// Open a plain file, and make sure that what was opened is what was looked at. `path` must be a resolved one, so a
+/// folder above the file that was swapped for a link since is seen too.
 fn open_plain(path: &Path) -> Result<std::fs::File> {
     let reading = || format!("reading {}", path.display());
     let seen = std::fs::symlink_metadata(path).with_context(reading)?;
@@ -73,11 +74,20 @@ fn open_plain(path: &Path) -> Result<std::fs::File> {
     }
     let file = std::fs::File::open(path).with_context(reading)?;
     let opened = file.metadata().with_context(reading)?;
+    if std::fs::canonicalize(path).with_context(reading)? != path {
+        bail!(not_plain(path));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
-            bail!(not_plain(path));
+        // Looked at again now that the way there is known to hold no link: a link put back would show here.
+        for m in [
+            &seen,
+            &std::fs::symlink_metadata(path).with_context(reading)?,
+        ] {
+            if (opened.dev(), opened.ino()) != (m.dev(), m.ino()) {
+                bail!(not_plain(path));
+            }
         }
     }
     if !is_plain(&opened) {
@@ -304,8 +314,22 @@ fn copy_new(from: &Path, to: &Path) -> Result<()> {
     let mut target = options
         .open(to)
         .with_context(|| format!("writing {}", to.display()))?;
-    std::io::copy(&mut source, &mut target).with_context(|| format!("writing {}", to.display()))?;
+    if let Err(e) = std::io::copy(&mut source, &mut target) {
+        drop(target);
+        let _ = std::fs::remove_file(to);
+        return Err(e).with_context(|| format!("writing {}", to.display()));
+    }
     Ok(())
+}
+
+/// Put a finished copy in its place, never in the place of a file that appeared meanwhile.
+fn publish(staged: &Path, to: &Path) -> Result<()> {
+    // A link, unlike a rename, refuses an existing file. Where there are no hard links, a new file does too.
+    match std::fs::hard_link(staged, to) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(there_already(to)),
+        Err(_) => copy_new(staged, to),
+    }
 }
 
 /// Copy the session `id` (or a unique start of it) to the seat `to`. The original stays. `force` goes past the org and
@@ -331,6 +355,8 @@ pub fn move_to(cfg: &Config, id: &str, from: Option<&str>, to: &str, force: bool
     no_link(&source)?;
     no_link(&projects)?;
     let source = source.join(&found.project);
+    let source =
+        std::fs::canonicalize(&source).with_context(|| format!("reading {}", source.display()))?;
     let target = projects.join(&found.project);
     no_link(&target)?;
     let name = format!("{}.jsonl", found.id);
@@ -364,6 +390,8 @@ pub fn move_to(cfg: &Config, id: &str, from: Option<&str>, to: &str, force: bool
         }
     }
     std::fs::create_dir_all(&target).with_context(|| format!("creating {}", target.display()))?;
+    let target =
+        std::fs::canonicalize(&target).with_context(|| format!("reading {}", target.display()))?;
     // Everything is put together first, and the transcript, which makes the session resumable, comes last.
     let staging = target.join(format!(".seatwise-{}-{}", found.id, std::process::id()));
     std::fs::create_dir(&staging).with_context(|| format!("creating {}", staging.display()))?;
@@ -388,15 +416,11 @@ pub fn move_to(cfg: &Config, id: &str, from: Option<&str>, to: &str, force: bool
         if !extras.is_empty() {
             std::fs::rename(&staged_beside, &target_beside)?;
         }
-        // A link, unlike a rename, never takes the place of a file that appeared meanwhile.
-        if let Err(e) = std::fs::hard_link(&staged, &target_transcript) {
+        if let Err(e) = publish(&staged, &target_transcript) {
             if !extras.is_empty() {
                 let _ = std::fs::remove_dir_all(&target_beside);
             }
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                bail!(there_already(&target_transcript));
-            }
-            return Err(e).with_context(|| format!("writing {}", target_transcript.display()));
+            return Err(e);
         }
         Ok((worked, overridden))
     })();
@@ -410,4 +434,20 @@ pub fn move_to(cfg: &Config, id: &str, from: Option<&str>, to: &str, force: bool
         cwd: worked.started,
         overridden,
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_reached_through_a_linked_folder_is_not_opened() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir(home.join("real")).unwrap();
+        std::fs::write(home.join("real/x"), "x").unwrap();
+        std::os::unix::fs::symlink(home.join("real"), home.join("swapped")).unwrap();
+        assert!(open_plain(&home.join("real/x")).is_ok());
+        assert!(open_plain(&home.join("swapped/x")).is_err());
+    }
 }

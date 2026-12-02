@@ -44,8 +44,8 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   directory (a `.git` file can point anywhere) isn't in a folder it may start in, or links to or borrows objects from
   another seat's folder. Config changed while git is running isn't covered.
 - **Moving a session.** `seat session move` is the one command that carries a conversation from seat to seat. A person
-  runs it. It copies only the session's transcript and the folder beside it (plain files with one name: no symlinks or
-  hard links), and goes across orgs, or into a seat that may not work in the session's folders, only with `--force`.
+  runs it. It copies only the session's transcript and the folder beside it (plain files: no symlinks, and no hard
+  links except on Windows, where they can't be told apart), and goes across orgs, or into a seat that may not work in the session's folders, only with `--force`.
   What a session worked in, and in which org, is taken from what its transcript records and from today's logins: files
   it read elsewhere, or an account it used before, don't show.
 - **Logs.** The run logs and `hooks.log` in the data folder hold folder paths and seat names, redacted like all

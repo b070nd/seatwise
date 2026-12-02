@@ -269,8 +269,8 @@ It is refused (exit 3) when:
 - the target seat may not work in a folder the session worked in (as the guard sees it; a `strict` seat only where it
   may start), or the transcript names no folder, or has a line that can't be read.
 
-`--force` goes past those and says what it went past. Symlinks on either side and hard-linked files are refused, forced
-or not. Run it in your own terminal: from inside a session it is refused.
+`--force` goes past those and says what it went past. Symlinks on either side are refused, forced or not, and so are
+hard-linked files (on Windows those can't be told apart). Run it in your own terminal: from inside a session it is refused.
 
 ## Turn on isolation
 
