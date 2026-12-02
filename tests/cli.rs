@@ -6008,6 +6008,55 @@ fn team_work_gives_each_task_its_own_worktree_only_when_asked() {
 
 #[cfg(unix)]
 #[test]
+fn the_seat_that_sent_a_task_hears_where_its_worktree_left_the_work() {
+    let e = team_env();
+    let project = e.home.join("proj-b");
+    repo_at(&project);
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "b", "title": "write it", "project": project}),
+    );
+    assert!(!err, "{said}");
+    let id = task_id(&said);
+    let said = run_worker(&e, &["team", "work", "b", "--once", "--worktree"]);
+    let (inbox, _) = e.tool("a", "inbox", serde_json::json!({}));
+    assert!(
+        inbox.contains(&format!("Task {id}: branch seat/{id}")),
+        "{inbox}\n{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn team_work_leaves_alone_a_folder_that_is_not_the_tasks_worktree() {
+    let e = team_env();
+    let project = e.home.join("proj-b");
+    repo_at(&project);
+    let o = e
+        .seat("", &["team", "assign", "b", "write it", "--project"])
+        .arg(&project)
+        .output()
+        .unwrap();
+    let id = task_id(&ok(&o));
+    // Where its worktree goes, one of the same repository, on another branch.
+    let tree = project.join(".worktrees").join(&id);
+    let path = tree.to_str().unwrap();
+    git(&project, &["worktree", "add", "-q", "-b", "mine", path]);
+    fs::write(tree.join("kept.txt"), "kept\n").unwrap();
+    let said = run_worker(&e, &["team", "work", "b", "--once", "--worktree"]);
+    assert!(
+        said.contains("exists and is not the task's worktree"),
+        "{said}"
+    );
+    assert!(!said.contains("PWD="), "no session there: {said}");
+    assert_eq!(task_json(&e, &id)["status"], "failed", "{said}");
+    assert_eq!(git(&tree, &["branch", "--show-current"]).trim(), "mine");
+    assert_eq!(read(&tree.join("kept.txt")), "kept\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn team_work_fails_a_task_it_cannot_give_a_worktree() {
     let e = team_env();
     let plain = e.home.join("proj-b");
@@ -6440,6 +6489,24 @@ fn a_session_reached_through_a_link_is_not_listed() {
     assert!(!t.lines().any(|l| l.starts_with(TWO)), "{t}");
     // Said, not just left out.
     assert!(t.contains("is a link") && t.contains(".seat-b"), "{t}");
+}
+
+#[test]
+fn a_session_is_moved_only_between_claude_code_seats() {
+    let e = session_env();
+    let mut config = read(&e.config);
+    config.push_str("\n[[seat]]\nname = \"x\"\nagent = \"codex\"\nconfig_dir = \"~/.seat-x\"\n");
+    fs::write(&e.config, config).unwrap();
+    for seats in [&["--to", "x"][..], &["--from", "x", "--to", "c"]] {
+        let mut args = vec!["session", "move", SID, "--force"];
+        args.extend_from_slice(seats);
+        let o = e.seat("", &args).output().unwrap();
+        let t = text(&o);
+        assert!(!o.status.success(), "{t}");
+        assert!(t.contains("seat 'x' is not a Claude Code seat"), "{t}");
+    }
+    assert!(!e.home.join(".seat-x/projects").exists());
+    assert!(!moved(&e, "c", SID).exists());
 }
 
 fn refusal(o: &Output) -> String {

@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   do team commands from a session that is no configured seat's. Scripts that checked for 1 need updating.
 
 ### Documentation
+- The crate description matches the README's opening.
 - New [comparison page](docs/comparison.md): seatwise next to claude-swap, claude-squad, ccusage and
   claude-code-account-switcher, with recipes for using ccusage and (untested) claude-squad together with it. The
   README opens with keeping accounts from leaking into each other.
