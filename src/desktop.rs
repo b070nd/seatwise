@@ -17,7 +17,7 @@ use std::time::Duration;
 
 pub const DEFAULT_APP: &str = "/Applications/Claude.app";
 
-fn app_support() -> PathBuf {
+pub(crate) fn app_support() -> PathBuf {
     crate::paths::home().join("Library/Application Support")
 }
 

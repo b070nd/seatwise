@@ -3,7 +3,7 @@
 //! data only gives up the session folders of projects that are gone, and only with `--stale`.
 
 use crate::config::{Agent, Config, Seat};
-use crate::{board, desktop, folders, init, paths, runlog, sentinel, usage};
+use crate::{board, desktop, init, machine, paths, runlog, sentinel, usage};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,30 +98,106 @@ fn changed(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Whether something of the setup reaches into `dir`: a seat's folder or desktop data, a link at the top of a seat's
-/// folder, the config naming it, or `CLAUDE_CONFIG_DIR`.
-fn used(cfg: &Config, config_text: &str, dir: &Path) -> bool {
-    let at = real(dir);
-    let inside = |p: &Path| real(p).starts_with(&at);
-    let named = [paths::contract(dir), dir.display().to_string()];
-    cfg.seats.iter().any(|s| {
-        inside(&s.config_dir())
-            || desktop::data_dir(s).is_some_and(|d| inside(&d))
-            || entries(&s.config_dir())
-                .iter()
-                .any(|e| e.is_symlink() && inside(e))
-    }) || named.iter().any(|n| {
-        config_text.match_indices(n.as_str()).any(|(i, _)| {
-            // `~/.claude-old` is not a mention of `~/.claude-o`.
-            !config_text[i + n.len()..]
-                .starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c))
-        })
-    }) || std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|d| inside(Path::new(&d)))
+/// How far into a folder links are looked for: its own entries and theirs (`skills/x`, `projects/y`).
+const LINK_DEPTH: u8 = 2;
+
+fn links(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    for e in entries(dir) {
+        if e.is_symlink() {
+            out.extend(e.canonicalize().ok());
+        } else if depth > 1 && e.is_dir() {
+            links(&e, depth - 1, out);
+        }
+    }
+}
+
+/// What of this setup must stay where it is.
+struct Kept {
+    /// The agents' and seats' folders and everything their links lead to, resolved.
+    roots: Vec<PathBuf>,
+    config_text: String,
+    /// A seat's folder given relative to wherever `seat` runs: nothing can then safely be called unused.
+    relative: bool,
+}
+
+impl Kept {
+    fn of(cfg: &Config) -> Self {
+        let home = paths::home();
+        let seats: Vec<PathBuf> = cfg
+            .seats
+            .iter()
+            .flat_map(|s| [Some(s.config_dir()), desktop::data_dir(s)])
+            .flatten()
+            .collect();
+        let relative = seats.iter().any(|p| p.is_relative());
+        let variables = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(PathBuf::from);
+        let mut roots = Vec::new();
+        for dir in [
+            home.join(Agent::Claude.default_dir()),
+            home.join(Agent::Codex.default_dir()),
+            desktop::app_support().join("Claude"),
+        ]
+        .into_iter()
+        .chain(seats)
+        .chain(variables)
+        {
+            links(&dir, LINK_DEPTH, &mut roots);
+            roots.extend(dir.canonicalize().ok());
+        }
+        Kept {
+            roots,
+            config_text: std::fs::read_to_string(paths::config_file()).unwrap_or_default(),
+            relative,
+        }
+    }
+
+    /// Whether something of the setup reaches into `dir` or holds it, or the config names it.
+    fn uses(&self, dir: &Path) -> bool {
+        let at = real(dir);
+        let below = paths::contract(dir)
+            .trim_start_matches('~')
+            .replace('\\', "/");
+        let named = [
+            paths::contract(dir),
+            dir.display().to_string(),
+            format!("$HOME{below}"),
+            format!("${{HOME}}{below}"),
+        ];
+        self.roots.iter().any(|r| overlap(&at, r))
+            || named.iter().any(|n| {
+                self.config_text.match_indices(n.as_str()).any(|(i, _)| {
+                    // `~/.claude-old` is not a mention of `~/.claude-o`.
+                    !self.config_text[i + n.len()..]
+                        .starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c))
+                })
+            })
+    }
+
+    /// Why `--orphans` leaves everything, if it does.
+    fn unsure(&self) -> Option<&'static str> {
+        self.relative.then_some(
+            "a seat's folder in the config is a relative path, so nothing is safe to call unused: left alone",
+        )
+    }
+}
+
+fn overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// `path` with its folder's links resolved, if that is still inside the home folder.
+fn in_home(path: &Path) -> Option<PathBuf> {
+    let home = paths::home().canonicalize().ok()?;
+    let at = path.parent()?.canonicalize().ok()?.join(path.file_name()?);
+    (at.starts_with(&home) && at != home).then_some(at)
 }
 
 /// Whether `dir` holds what Claude Code or Codex keep in a config folder. Plugins and other programs also use
 /// `~/.claude-*` names.
-fn looks_like_config(dir: &Path) -> bool {
+fn holds_agent_data(dir: &Path) -> bool {
     let marks: &[&str] = if name(dir).starts_with(".codex-") {
         &["auth.json", "config.toml", "sessions"]
     } else {
@@ -131,24 +207,26 @@ fn looks_like_config(dir: &Path) -> bool {
 }
 
 /// `~/.claude-*` and `~/.codex-*` folders no seat uses.
-fn unused_config_folders(cfg: &Config, config_text: &str) -> Vec<Item> {
+fn unused_config_folders(kept: &Kept) -> Vec<Item> {
     entries(&paths::home())
         .into_iter()
         .filter(|p| {
             let n = name(p);
             (n.starts_with(".claude-") || n.starts_with(".codex-")) && p.is_dir()
         })
-        .filter(|p| !used(cfg, config_text, p))
+        .filter(|p| !kept.uses(p))
         .map(|p| {
             let (moved_by, note) = if p.is_symlink() {
                 (None, "a link: left alone".to_string())
             } else if init::other_tools(&p) {
                 (None, "another tool's, or a backup: left alone".to_string())
-            } else if !looks_like_config(&p) {
+            } else if !holds_agent_data(&p) {
                 (
                     None,
                     "doesn't look like a config folder: left alone".to_string(),
                 )
+            } else if let Some(why) = kept.unsure() {
+                (None, why.to_string())
             } else {
                 let login = p.join(".credentials.json").is_file()
                     || p.join("auth.json").is_file()
@@ -171,25 +249,31 @@ fn unused_config_folders(cfg: &Config, config_text: &str) -> Vec<Item> {
 }
 
 /// The desktop app's `Claude-*` data folders no seat owns.
-fn unused_desktop_data(cfg: &Config, config_text: &str) -> Vec<Item> {
+fn unused_desktop_data(cfg: &Config, kept: &Kept) -> Vec<Item> {
     let running = desktop::running(cfg);
-    entries(&paths::home().join("Library/Application Support"))
+    entries(&desktop::app_support())
         .into_iter()
         .filter(|p| name(p).starts_with("Claude-") && p.is_dir() && !p.is_symlink())
-        .filter(|p| !used(cfg, config_text, p))
+        .filter(|p| !kept.uses(p))
         .map(|p| {
             let open = running
                 .iter()
                 .any(|i| i.data_dir.as_deref().is_some_and(|d| real(d) == real(&p)));
+            let left = if name(&p) == "Claude-3p" {
+                Some("may be the app's own: left alone")
+            } else if open {
+                Some("no seat owns it, but a desktop app is running on it")
+            } else {
+                kept.unsure()
+            };
             Item {
                 kind: "desktop-data",
                 bytes: size(&p),
-                moved_by: (!open).then_some(Move::Orphans),
-                note: if open {
-                    "no seat owns it, but a desktop app is running on it".into()
-                } else {
-                    format!("desktop data no seat owns ({})", changed(&p))
-                },
+                moved_by: left.is_none().then_some(Move::Orphans),
+                note: left.map_or_else(
+                    || format!("desktop data no seat owns ({})", changed(&p)),
+                    str::to_string,
+                ),
                 path: p,
             }
         })
@@ -258,9 +342,48 @@ fn leftover_state(cfg: &Config) -> Vec<Item> {
     .collect()
 }
 
+/// Whether a project folder is gone for certain: not merely unreadable, or behind a link to a disk that isn't there.
+fn gone(project: &Path) -> bool {
+    if project.symlink_metadata().is_ok() {
+        return false;
+    }
+    for at in project.ancestors() {
+        match at.symlink_metadata() {
+            Ok(m) if m.is_symlink() && !at.exists() => return false,
+            Ok(_) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Why a seat's session folders must all stay, if they must.
+fn sessions_stay(cfg: &Config, seat: &Seat) -> Option<&'static str> {
+    let home = paths::home();
+    let defaults = [Agent::Claude, Agent::Codex].map(|a| real(&home.join(a.default_dir())));
+    let dir = seat.config_dir();
+    let projects = dir.join("projects");
+    let at = real(&projects);
+    if seat.is_default_location() || defaults.iter().any(|d| overlap(&real(&dir), d)) {
+        Some("~/.claude is never touched")
+    } else if dir.is_relative()
+        || projects.is_symlink()
+        || defaults.iter().any(|d| overlap(&at, d))
+        || cfg
+            .seats
+            .iter()
+            .any(|o| o.name != seat.name && real(&o.config_dir().join("projects")) == at)
+    {
+        Some("its session folder is shared or a link: left alone")
+    } else {
+        None
+    }
+}
+
 /// The session folders of projects a seat knows that no longer exist. Only projects under the home folder count: a
 /// path elsewhere may be a disk that isn't plugged in.
-fn stale_sessions(seat: &Seat) -> Vec<Item> {
+fn stale_sessions(cfg: &Config, seat: &Seat) -> Vec<Item> {
     if seat.agent != Agent::Claude {
         return Vec::new();
     }
@@ -281,41 +404,37 @@ fn stale_sessions(seat: &Seat) -> Vec<Item> {
         .into_iter()
         .map(PathBuf::from)
         .collect();
-    // Two paths can share a session folder name: one that exists keeps it.
-    let live: BTreeSet<PathBuf> = projects
+    let (dead, live): (Vec<&PathBuf>, Vec<&PathBuf>) = projects
         .iter()
-        .filter(|p| p.exists() || !p.starts_with(&home))
+        .partition(|p| p.starts_with(&home) && gone(p));
+    // Two paths can share a session folder name: one that isn't gone keeps it.
+    let live: BTreeSet<PathBuf> = live
+        .iter()
         .map(|p| sentinel::sessions_dir(seat, p))
         .collect();
-    let gone: BTreeSet<PathBuf> = projects
+    let dirs: BTreeSet<PathBuf> = dead
         .iter()
         .map(|p| sentinel::sessions_dir(seat, p))
         .filter(|d| !live.contains(d) && d.is_dir() && !d.is_symlink())
         .collect();
-    gone.into_iter()
-        .map(|d| {
-            let kept = seat.is_default_location();
-            Item {
-                kind: "sessions",
-                bytes: size(&d),
-                path: d,
-                moved_by: (!kept).then_some(Move::Stale),
-                note: format!(
-                    "seat {}'s sessions for a project that is gone{}",
-                    seat.name,
-                    if kept {
-                        "; ~/.claude is never touched"
-                    } else {
-                        ""
-                    }
-                ),
-            }
+    let stay = sessions_stay(cfg, seat);
+    dirs.into_iter()
+        .map(|d| Item {
+            kind: "sessions",
+            bytes: size(&d),
+            path: d,
+            moved_by: stay.is_none().then_some(Move::Stale),
+            note: format!(
+                "seat {}'s sessions for a project that is gone{}",
+                seat.name,
+                stay.map(|why| format!("; {why}")).unwrap_or_default()
+            ),
         })
         .collect()
 }
 
 pub fn report(cfg: &Config) -> Report {
-    let config_text = std::fs::read_to_string(paths::config_file()).unwrap_or_default();
+    let kept = Kept::of(cfg);
     let seats = cfg
         .seats
         .iter()
@@ -330,11 +449,17 @@ pub fn report(cfg: &Config) -> Report {
         .collect();
     let mut items = caches(cfg);
     items.extend(leftover_state(cfg));
-    items.extend(unused_config_folders(cfg, &config_text));
-    items.extend(unused_desktop_data(cfg, &config_text));
-    items.extend(cfg.seats.iter().flat_map(stale_sessions));
+    items.extend(unused_config_folders(&kept));
+    items.extend(unused_desktop_data(cfg, &kept));
+    items.extend(cfg.seats.iter().flat_map(|s| stale_sessions(cfg, s)));
+    for item in &mut items {
+        if item.moved_by.is_some() && in_home(&item.path).is_none() {
+            item.moved_by = None;
+            item.note = "a link leads it outside your home folder: left alone".into();
+        }
+    }
     Report {
-        schema: 1,
+        schema: machine::SCHEMA,
         seats,
         log_bytes: size(&runlog::dir()),
         items,
@@ -439,7 +564,7 @@ impl Report {
 /// Unixes. A rename only; what can't be renamed there stays where it is.
 pub fn trash(path: &Path) -> Result<PathBuf> {
     let home = paths::home();
-    if !path.starts_with(&home) || folders::key_string(path) == folders::key_string(&home) {
+    if in_home(path).is_none() {
         bail!("it is outside your home folder; move it yourself");
     }
     if cfg!(windows) {
@@ -451,7 +576,8 @@ pub fn trash(path: &Path) -> Result<PathBuf> {
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
-            .filter(|p| p.starts_with(&home))
+            .filter(|p| p.starts_with(&home) && !p.components().any(|c| c.as_os_str() == ".."))
+            .filter(|p| in_home(&p.join("Trash")).is_some() || !p.exists())
             .unwrap_or_else(|| home.join(".local/share"))
             .join("Trash")
     };

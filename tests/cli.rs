@@ -2092,6 +2092,70 @@ fn clean_apply_moves_to_the_trash_and_only_what_was_asked_for() {
     );
 }
 
+/// Links lead `--apply` to what must stay: none of it may be offered, let alone moved.
+#[cfg(unix)]
+#[test]
+fn clean_never_follows_a_link_to_what_must_stay() {
+    use std::os::unix::fs::symlink;
+    let e = messy();
+    let h = &e.home;
+    // ~/.claude kept in a dotfiles-like folder, the seat's sessions shared with it, a Codex home by variable, a seat
+    // that links one level down, and caches that live outside the home folder.
+    fs::rename(h.join(".claude"), h.join(".claude-main")).unwrap();
+    symlink(h.join(".claude-main"), h.join(".claude")).unwrap();
+    put(h.join(".codex-env/auth.json"));
+    put(h.join(".claude-lib/projects/f"));
+    fs::create_dir_all(h.join(".seat-b/skills")).unwrap();
+    symlink(h.join(".claude-lib"), h.join(".seat-b/skills/lib")).unwrap();
+    fs::rename(h.join(".seat-a/projects"), h.join(".claude/shared")).unwrap();
+    symlink(h.join(".claude/shared"), h.join(".seat-a/projects")).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::rename(h.join("Library/Caches"), outside.path().join("Caches")).unwrap();
+    symlink(outside.path().join("Caches"), h.join("Library/Caches")).unwrap();
+    put(h.join("Library/Application Support/Claude-3p/f"));
+
+    let o = e
+        .seat(
+            "start",
+            &["clean", "--apply", "--orphans", "--stale", "--yes"],
+        )
+        .env("CODEX_HOME", h.join(".codex-env"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let gone = session_folder(&h.join("gone"));
+    for kept in [
+        h.join(".claude-main/projects/x/s.jsonl"),
+        h.join(".codex-env/auth.json"),
+        h.join(".claude-lib/projects/f"),
+        h.join(".claude-main/shared").join(gone).join("s.jsonl"),
+        outside.path().join("Caches/claude-cli-nodejs/f"),
+        h.join("Library/Application Support/Claude-3p/f"),
+    ] {
+        assert!(kept.exists(), "{}: {}", kept.display(), text(&o));
+    }
+    assert!(!h.join(".claude-old").exists());
+}
+
+/// With a folder given relative to wherever `seat` runs, no folder can safely be called unused.
+#[test]
+fn clean_calls_nothing_unused_next_to_a_relative_seat_folder() {
+    let e = messy();
+    let mut config = fs::read_to_string(&e.config).unwrap();
+    config.push_str("\n[[seat]]\nname = \"r\"\nconfig_dir = \".claude-old\"\n");
+    fs::write(&e.config, config).unwrap();
+    let o = e.seat("start", &["clean", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["moved_by"] != "orphans"),
+        "{v}"
+    );
+}
+
 #[test]
 fn clean_keychain_names_whose_each_login_item_is() {
     let e = messy();

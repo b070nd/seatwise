@@ -1975,7 +1975,7 @@ fn run(cmd: Cmd) -> Result<i32> {
                     outln!(
                         "{}",
                         serde_json::to_string_pretty(
-                            &serde_json::json!({"schema": 1, "logins": logins})
+                            &serde_json::json!({"schema": seatwise::machine::SCHEMA, "logins": logins})
                         )?
                     );
                 } else if logins.is_empty() {
@@ -2012,6 +2012,13 @@ fn run(cmd: Cmd) -> Result<i32> {
                 outln!("nothing done");
                 return Ok(0);
             }
+            // What was in use may have changed while the question waited.
+            let now = seatwise::clean::report(&cfg);
+            let still = now.chosen(orphans, stale);
+            let chosen: Vec<_> = chosen
+                .into_iter()
+                .filter(|i| still.iter().any(|s| s.path == i.path))
+                .collect();
             let mut failed = 0;
             for item in &chosen {
                 if let Err(e) = seatwise::clean::trash(&item.path) {

@@ -107,8 +107,11 @@ seat clean --apply --stale      # also sessions of projects that are gone
 
 - It moves to the trash (`~/.Trash` on macOS, the XDG trash on Linux) and never deletes; empty the trash to free the
   space. What can't be moved stays and is named. Windows only reports.
-- `~/.claude`, `~/.codex` and the default desktop app data are never moved, nor are other tools' folders, links, or
-  a `~/.claude-*` folder that doesn't look like a config folder.
+- `~/.claude`, `~/.codex` and the default desktop app data are never moved, nor is anything a link of theirs or of a
+  seat leads to, `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, other tools' folders, links, a `~/.claude-*` folder that
+  doesn't look like a config folder, or anything a link leads outside your home folder. A seat's sessions stay when
+  its `projects` folder is shared or a link. With a relative `config_dir` in the config, `--orphans` moves nothing.
+- seatwise can't tell whether a session someone started by hand uses an unused folder: close such sessions first.
 - A configured seat's data is only reported by size. Claude Code prunes old sessions itself: set
   `cleanupPeriodDays` (in the desktop app, `desktopSessionCleanupPeriodDays`) in a seat's settings or a preset.
 - `--apply` asks first (`--yes` doesn't) and is refused from inside a session.
