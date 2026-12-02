@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `seat desktop --update`: app updates fail while several desktop instances share the updater cache. This quits every
   seat's window, lets one update alone and starts the others again; without `--yes` it only shows the plan.
   `seat doctor` notes when several seats' windows run at once.
+- `seat doctor` points at Claude seats that don't set `crossSessionInbound`, since Claude Code's session messaging
+  crosses seats: a note, or a warning with the suggested value `hold` for seats with enforcement on. Nothing is
+  changed.
 - The settings catalog knows the keys Claude Code added up to v2.1.334 (`attributionProject`,
   `attributionProjectPolicy`, `disableDirectMcpSkills`, the `policyHelper.*` and `strictPluginOnlyCustomization.*`
   entries, five new environment variables and the `VERTEX_REGION_*` ones). A test fails when a documented key is

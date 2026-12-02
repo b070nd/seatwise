@@ -101,6 +101,8 @@ impl Env {
             .env("SEATWISE_REVEAL", "1")
             // Never look at this machine's keychain: logins come from the fixtures' .credentials.json.
             .env("SEATWISE_NO_KEYCHAIN", "1")
+            // Nor at its processes: no desktop app runs unless a test lists one.
+            .env("SEATWISE_DESKTOP_PS", self.home.join("no-processes"))
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_CODE_ENTRYPOINT")
             .env_remove("CODEX_SANDBOX")
@@ -1055,6 +1057,47 @@ fn add_from_copies_setup_but_not_identity() {
     assert!(
         settings.contains("hook prompt d") && !settings.contains("hook prompt a"),
         "strict: seat d gets its own hooks, not a's: {settings}"
+    );
+}
+
+#[test]
+fn doctor_points_at_cross_session_messaging_between_seats() {
+    let setting = "crossSessionInbound";
+    // Enforcement off: one line of advice for the seats that say nothing about it.
+    let e = setup_with("");
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    let line = t.lines().find(|l| l.contains(setting)).expect(&t);
+    assert!(line.contains("seats a, b") && line.contains("hold"), "{t}");
+    assert!(line.trim_start().starts_with("info"), "{t}");
+
+    // Enforced seats are warned one by one; "accept" opens them too, "hold" and "refuse" settle it.
+    let e = setup();
+    fs::write(
+        e.home.join(".seat-a/settings.json"),
+        r#"{"crossSessionInbound":"accept"}"#,
+    )
+    .unwrap();
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    let lines: Vec<&str> = t.lines().filter(|l| l.contains(setting)).collect();
+    assert_eq!(lines.len(), 2, "{t}");
+    assert!(
+        lines.iter().all(|l| l.trim_start().starts_with("warn")),
+        "{t}"
+    );
+
+    for (seat, value) in [("a", "hold"), ("b", "refuse")] {
+        fs::write(
+            e.home.join(format!(".seat-{seat}/settings.json")),
+            format!(r#"{{"{setting}":"{value}"}}"#),
+        )
+        .unwrap();
+    }
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(!t.contains(setting), "{t}");
+    assert_eq!(
+        read(&e.home.join(".seat-b/settings.json")),
+        format!(r#"{{"{setting}":"refuse"}}"#),
+        "doctor changes nothing"
     );
 }
 

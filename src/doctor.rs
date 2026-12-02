@@ -342,6 +342,7 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
     out.extend(unused_default_and_logins(cfg));
     out.extend(settings_problems(cfg));
     out.extend(seat_settings(cfg));
+    out.extend(cross_session(cfg));
     for var in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
         if let Some(p) = std::env::var_os(var).map(PathBuf::from)
             && paths::session_scoped(&p)
@@ -562,6 +563,71 @@ fn seat_settings(cfg: &Config) -> Vec<Finding> {
                 ),
             ));
         }
+    }
+    out
+}
+
+/// Claude Code's session messaging reaches every session of the OS user, so a session of one seat can message another
+/// seat's. Only each seat's own settings.json is read; session and managed settings can still override it.
+fn cross_session(cfg: &Config) -> Vec<Finding> {
+    const KEY: &str = "crossSessionInbound";
+    let seats: Vec<_> = cfg
+        .seats
+        .iter()
+        .filter(|s| s.agent == Agent::Claude && cfg.is_enabled(s))
+        .collect();
+    if seats.len() < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut unset = Vec::new();
+    for seat in seats {
+        let path = seat.config_dir().join("settings.json");
+        let settings = match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(v) => v,
+                // Reported by `seat_settings`.
+                Err(_) => continue,
+            },
+            Err(_) => serde_json::Value::Null,
+        };
+        let value = settings.get(KEY).and_then(|v| v.as_str());
+        if matches!(value, Some("hold" | "refuse")) {
+            continue;
+        }
+        if cfg.enforcement_of(seat) == Enforcement::Off {
+            if value.is_none() {
+                unset.push(seat.name.as_str());
+            }
+            continue;
+        }
+        let is = match value {
+            Some("accept") => "is \"accept\"",
+            _ => "is not set to \"hold\" or \"refuse\"",
+        };
+        out.push(finding(
+            Level::Warn,
+            format!(
+                "seat '{}': {KEY} {is}, so sessions of other seats can send messages into its sessions, past its \
+                 enforcement; set \"{KEY}\": \"hold\" in {}",
+                seat.name,
+                paths::contract(&path)
+            ),
+        ));
+    }
+    if !unset.is_empty() {
+        let who = match unset.as_slice() {
+            [one] => format!("seat {one} doesn't"),
+            many => format!("seats {} don't", many.join(", ")),
+        };
+        out.push(finding(
+            Level::Info,
+            format!(
+                "{who} set {KEY}: Claude Code's session messaging is per OS user, so sessions of one seat can message \
+                 another's. To keep such messages from being delivered, set \"{KEY}\": \"hold\" in the seat's \
+                 settings.json (or \"refuse\" to drop them)"
+            ),
+        ));
     }
     out
 }

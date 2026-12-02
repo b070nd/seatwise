@@ -71,6 +71,11 @@ session. It does not protect against:
 - **Other programs, and you.** Anything other than the agent sessions can open any folder.
 - **Anyone who can edit** seatwise's config, a seat's settings files or the `seat` binary. They can change or remove
   the hooks. A guarded seat puts them back on its next start, but a running session isn't watched.
+- **Messages between sessions.** Claude Code's session messaging is scoped to the operating-system user, not to
+  the seat, so a session of one seat can send a message into another seat's session. The guard doesn't see it.
+  `"crossSessionInbound": "hold"` in a seat's settings.json holds such messages with a notice (`"refuse"` drops
+  them); it applies to messages from any session, the seat's own included. `seat doctor` points at seats that don't
+  set it, and changes nothing.
 - **A compromised account or host.**
 - **Changes in the hosts.** See [Host compatibility](#host-compatibility).
 

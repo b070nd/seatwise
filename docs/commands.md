@@ -289,6 +289,11 @@ error  seat 'acme': its hooks are from a seatwise before hook contracts (this on
 $ seat doctor --fix
 ```
 
+With two or more Claude seats, doctor also points at seats that don't set `crossSessionInbound`
+([messages between sessions](security.md#what-it-does-not-protect-against)): a note, or a warning for a seat with
+enforcement on. It reads each seat's settings.json only (managed or session settings can still change the value), and
+has no `--fix` for it.
+
 `seat doctor --fix` repairs every finding marked `[--fix]`. Doctor exits 1 while any error is left, so it also works as
 a check in a script.
 
