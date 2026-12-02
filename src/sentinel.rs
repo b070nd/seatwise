@@ -729,7 +729,7 @@ pub fn schedule(cfg: &Config, exe: &Path) -> Result<Schedule> {
                 "/TN".into(),
                 "seatwise-sentinel".into(),
                 "/TR".into(),
-                format!("\"{exe_s}\" sentinel --notify --quiet"),
+                format!("{} sentinel --notify --quiet", quote::cmd(&exe_s)),
             ]],
         });
     }

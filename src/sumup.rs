@@ -315,7 +315,7 @@ pub fn text(s: &Sumup) -> String {
 pub fn json_doc(s: &Sumup) -> Value {
     let handoffs: Vec<Value> = s.handoffs.iter().map(handoff::to_json).collect();
     json!({
-        "schema": 1,
+        "schema": crate::machine::SCHEMA,
         "seat": s.seat,
         "handoffs": handoffs,
         "tasks": s.tasks,

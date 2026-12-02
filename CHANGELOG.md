@@ -11,61 +11,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A preset key `test_hardening = true`: its Claude Code sessions are told, in their appended system prompt, to finish
   with a pass over edge cases and failure tests. Advice only, and off unless set.
 - `seat sumup [--json]`: one screen to catch up on: open handoffs, team tasks waiting, running or failed, pending
-  requests, running sessions, and what doctor, the sentinel and usage last found. Reads only seatwise's own data;
-  inside a seat's session it shows only what concerns that seat.
+  requests, running sessions, and what doctor, the sentinel and usage (with `[headroom] hint = true`) last found.
+  Reads only seatwise's own data; inside a seat's session it shows only what concerns that seat.
 - `seat sessions [seat] [--json]`: the Claude Code sessions of the seats (id, seat, folder, last change), nothing of
   what was said. For a person; refused from inside a session.
 - `seat team work --worktree --commit`: once a task is done, seatwise commits what its session left on the task's
   branch, without running hooks or filters, and lists the files in the task's result. When in doubt it leaves the work
   uncommitted and says why. Off unless asked for.
-
-### Changed
-- `seat session move` is recorded in the operations log even without `log_operations`.
-- The offer to apply a usage profile after setup takes `yes` as well as `y`.
-- Where `seat` or a folder sits under a path with quotes, `$`, backticks or `%`, guard and session hooks, the status
-  line, `headersHelper`, installed skills, the `claude` shim, PowerShell integration, the scheduler's unit and printed
-  commands now quote it so it is read as it is. Plain paths are written as before, and commands written by earlier
-  versions are still recognised.
-- What only a person may do (removing a seat, cleaning up, sandboxes, the vault, approving requests, setting the team
-  up or off, moving sessions, restarting desktop apps) now exits 3 (refused) instead of 1 when a session asks, and so
-  do team commands from a session that is no configured seat's. Scripts that checked for 1 need updating.
-
-### Documentation
-- The crate description matches the README's opening.
-- New [comparison page](docs/comparison.md): seatwise next to claude-swap, claude-squad, ccusage and
-  claude-code-account-switcher, with recipes for using ccusage and (untested) claude-squad together with it. The
-  README opens with keeping accounts from leaking into each other.
-
-### Fixed
-- `seat check`'s version check no longer waits for what the agent leaves running behind, and its settings check fails
-  on a `settings.json` that can't be read instead of passing it.
-- The headroom hint no longer offers a seat whose reading has no 5-hour or weekly window.
-- A saved check result or usage reading dated in the future (the clock was wrong) is not reused.
-- A check or sentinel interval too large to count is refused instead of overflowing.
-- A sentinel run recorded in the future (the clock was wrong) no longer keeps the sentinel from running, and a very
-  long interval no longer overflows.
-- `seat team` no longer hands out a task that was closed while it was being claimed. When a chain's next step has
-  nowhere to go, the chain stops there and says so, and the task's creator is still told it is done.
-- `seat log` shows a log with a bad byte in it, and says so when a log can't be read, instead of showing nothing.
-- `seat sumup` counts the board files it can't read, instead of calling a damaged board quiet.
-- `seat team work` warns when nobody could approve the session's edits (no permission mode or one that still asks,
-  such as `plan` or `default`, a read sandbox, or a Codex seat without a sandbox mode), and a task that fails then
-  says so.
-- `seat doctor` no longer reports seatwise skills as outdated for a Codex seat that never had them, only because
-  other tools use the shared `~/.agents/skills`.
-- `strictPluginOnlyCustomization` accepts `true` or a list of surfaces, as Claude Code documents; both were reported
-  as invalid.
-- `seat init` no longer proposes a seat for a folder that only holds a `settings.json`, or for other tools' folders
-  (`~/.claude-swap`, `~/.claude-switch`, `~/.claude-acc`, `~/.claude-squad`, also with `-`, `.` or `_` and more
-  after the name, and `*-backup`).
-
-### Added
 - A preset key `comments = "callback"`: its Claude Code sessions are asked to write no code comments while working and
   are called back once at the end, after edits, to add the needed ones. Unset by default. Edits made through the shell
   aren't seen, and following the instruction is up to the model.
 - `seat session move <session> --to <seat>`: copies a Claude Code session's transcript (with its subagents' files) to
   another seat to resume it there. Refused across orgs and into a seat that may not work in the session's folders
-  unless a person passes `--force`; never run from inside a session, and no login is copied.
+  unless a person passes `--force`; never run from inside a session, and no login is copied. Every copy is recorded
+  in the operations log.
 - `seat team work --worktree`: each task runs in a git worktree of its own (`<repository>/.worktrees/<task>`, branch
   `seat/<task>`), and the branch is reported when it ends. Merging and removing it stay manual.
 - `seat handoff`: hand work from a dialog to a terminal session on the same seat and read it back. `start` writes
@@ -110,8 +69,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   to `operations.log` as a title, the operation and the commands it ran. `seat log --operations` shows the end of it.
 
 ### Changed
+- The offer to apply a usage profile after setup takes `yes` as well as `y`.
+- Where `seat` or a folder sits under a path with quotes, `$`, backticks or `%`, guard and session hooks, the status
+  line, `headersHelper`, installed skills, the `claude` shim, PowerShell integration, the scheduler's unit and printed
+  commands now quote it so it is read as it is. Plain paths are written as before, and commands written by earlier
+  versions are still recognised.
+- What only a person may do (removing a seat, cleaning up, sandboxes, the vault, approving requests, setting the team
+  up or off, restarting desktop apps) now exits 3 (refused) instead of 1 when a session asks, and so
+  do team commands from a session that is no configured seat's. Scripts that checked for 1 need updating.
 - Every command that changes the config now brings the seats in line afterwards (sandbox and team wiring), not only the
   ones that did before. If a seat can't be brought in line, the command fails and says the config is written.
+
+### Documentation
+- The crate description matches the README's opening.
+- New [comparison page](docs/comparison.md): seatwise next to claude-swap, claude-squad, ccusage and
+  claude-code-account-switcher, with recipes for using ccusage and (untested) claude-squad together with it. The
+  README opens with keeping accounts from leaking into each other.
+
+### Fixed
+- A sentinel run recorded in the future (the clock was wrong) no longer keeps the sentinel from running, and an
+  interval too large to count is refused instead of overflowing.
+- `seat team` no longer hands out a task that was closed while it was being claimed. When a chain's next step has
+  nowhere to go, the chain stops there and says so, and the task's creator is still told it is done.
+- `seat log` shows a log with a bad byte in it, and says so when a log can't be read, instead of showing nothing.
+- `seat team work` warns when nobody could approve the session's edits (no permission mode or one that still asks,
+  such as `plan` or `default`, a read sandbox, or a Codex seat without a sandbox mode), and a task that fails then
+  says so.
+- `seat doctor` no longer reports seatwise skills as outdated for a Codex seat that never had them, only because
+  other tools use the shared `~/.agents/skills`.
+- `seat init` no longer proposes a seat for a folder that only holds a `settings.json`, or for other tools' folders
+  (`~/.claude-swap`, `~/.claude-switch`, `~/.claude-acc`, `~/.claude-squad`, also with `-`, `.` or `_` and more
+  after the name, and `*-backup`).
 
 ## [0.15.1] - 2026-11-29
 

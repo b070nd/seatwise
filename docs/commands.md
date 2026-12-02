@@ -467,8 +467,9 @@ looks like a quiet one.
 
 It only reads what seatwise keeps itself: no logins, no transcripts, no network. So the doctor line holds the counts of
 the last `seat doctor` (or start-up check) until the config or seatwise changes, the sentinel line comes from the saved
-report, and usage is shown only for a seat near its limit by a reading that is still remembered (see
-[A seat with headroom](presets.md#a-seat-with-headroom)).
+report, and usage is shown only for a seat near its limit by a reading that is still remembered. Readings are
+remembered for 10 minutes, and only with `[headroom] hint = true` (see
+[A seat with headroom](presets.md#a-seat-with-headroom)); without it there is no usage line.
 
 Inside a seat's session it shows only what concerns that seat: its handoffs, the tasks it sent, took or is meant for,
 its own requests, sessions, findings and usage. An agent session that is no configured seat's is refused.
@@ -717,7 +718,7 @@ seat sync restore acme                # changed your mind: swap again
 
 ## For tools and scripts
 
-`owner`, `sumup`, `list`, `ps`, `explain`, `check`, `clean`, `doctor`, `handoff list`, `handoff status`, `team`, `team tasks`, `team requests`, `team chart` and `vault list` take `--json` for orchestrators and scripts that start agent sessions
+`owner`, `sumup`, `list`, `ps`, `explain`, `check`, `sessions`, `clean`, `doctor`, `handoff list`, `handoff status`, `team`, `team tasks`, `team requests`, `team chart` and `vault list` take `--json` for orchestrators and scripts that start agent sessions
 themselves. The schema, the exit codes and how an orchestrator should start sessions are in [docs/json.md](json.md).
 
 ```sh

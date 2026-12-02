@@ -686,14 +686,25 @@ pub fn hook(id: &str, event: Event, input: &Value) -> Result<Option<String>> {
         Event::Stop => {
             if let Some(message) = input["last_assistant_message"].as_str() {
                 let message = crate::output::scrub(message.trim());
-                write_atomic(
-                    &folder(id).join("last.md"),
-                    cut_middle(&message, LAST_CHARS).as_bytes(),
-                )?;
-                h.status.head = cut(
-                    &message.split_whitespace().collect::<Vec<_>>().join(" "),
-                    HEAD_CHARS,
-                );
+                let file = folder(id).join("last.md");
+                // A turn a Stop hook asked to go on (`comments = "callback"` does) ends with a second message, often
+                // only an answer to the hook. The report written before it stays, and so does the start shown.
+                let report = (input["stop_hook_active"].as_bool() == Some(true))
+                    .then(|| std::fs::read_to_string(&file).ok())
+                    .flatten()
+                    .filter(|r| !r.trim().is_empty());
+                let text = match &report {
+                    // Under a heading of its own, so it isn't read as part of the report's last section.
+                    Some(r) => format!("{r}\n\n## After a Stop hook\n{message}"),
+                    None => {
+                        h.status.head = cut(
+                            &message.split_whitespace().collect::<Vec<_>>().join(" "),
+                            HEAD_CHARS,
+                        );
+                        message
+                    }
+                };
+                write_atomic(&file, cut_middle(&text, LAST_CHARS).as_bytes())?;
             }
             h.status.turns += 1;
             h.status.last_turn_at = Some(now());

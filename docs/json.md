@@ -13,6 +13,7 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 | `seat sumup --json` | Where things stand: what waits, what runs, and what doctor, the sentinel and usage last found |
 | `seat list --json` | Every seat: agent, config folder, sign-in and identity state, enforcement, hooks, folders |
 | `seat ps --json` | The agent sessions running now, by seat |
+| `seat sessions [seat] --json` | The Claude Code sessions of the seats: id, seat, folder, last change (for a person only) |
 | `seat explain [path] --json` | What a session in a folder would run with: group, preset, settings layers, effective values |
 | `seat doctor --json` | The findings of `seat doctor`; the exit code is the same as without `--json` |
 | `seat check [seat] --json` | One seat's checks for the current folder; the exit code is the same as without `--json` |

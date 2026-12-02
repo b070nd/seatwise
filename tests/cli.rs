@@ -2093,6 +2093,11 @@ fn what_only_a_person_may_do_is_refused_with_exit_3_from_a_session() {
         &["team", "quickstart", "a", "b", "--yes"],
         &["team", "off"],
         &["session", "move", "00000000", "--to", "b"],
+        &["desktop", "--update", "--yes"],
+        &["team", "init", "--shape", "chain", "--yes"],
+        &["team", "off", "reviewers"],
+        &["team", "on"],
+        &["team", "chart", "--apply", "1"],
     ];
     for args in cases {
         let o = e.seat("", args).env("SEATWISE_SEAT", "a").output().unwrap();
@@ -5919,6 +5924,50 @@ fn handoff_keeps_a_last_message_that_arrives_after_the_end() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn handoff_keeps_its_report_when_a_stop_hook_asks_the_session_to_go_on() {
+    let e = setup();
+    repo(&e);
+    let (id, _) = handoff(&e, "called back", &["--worktree", "never"]);
+    let stop = |message: &str, active: bool| {
+        handoff_hook(
+            &e,
+            &id,
+            "stop",
+            serde_json::json!({"last_assistant_message": message, "stop_hook_active": active}),
+        );
+    };
+    stop(
+        "## What I did\nthe real report\n\n## Open questions\n- how long to wait?",
+        false,
+    );
+    // What the comments callback gets for an answer.
+    stop("No comments needed.", true);
+    handoff_hook(&e, &id, "end", serde_json::json!({"reason": "other"}));
+    let t = ok(&e
+        .seat("proj-a", &["handoff", "show", &id])
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("the real report") && t.contains("No comments needed."),
+        "{t}"
+    );
+    let open = t.split("\n## Open questions\n").nth(1).unwrap();
+    let open = open.split("\n## ").next().unwrap();
+    assert_eq!(open.trim(), "- how long to wait?", "{t}");
+    // The next turn's report takes its place.
+    stop("a later report", false);
+    let t = ok(&e
+        .seat("proj-a", &["handoff", "show", &id])
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("a later report") && !t.contains("the real report"),
+        "{t}"
+    );
+}
+
 #[test]
 fn handoff_old_records_are_pruned_unless_kept() {
     for (keep, gone) in [("0", false), ("1", true)] {
@@ -6966,7 +7015,7 @@ fn team_work_commit_leaves_the_work_alone_when_in_doubt() {
     };
     let work = "echo two > sub/a.txt;";
     type Prepare<'a> = &'a dyn Fn(&Path);
-    let cases: [(Prepare, String, &str); 13] = [
+    let cases: [(Prepare, String, &str); 14] = [
         (
             &nothing,
             format!("{work} finish fail no; exit 0"),
@@ -6974,6 +7023,11 @@ fn team_work_commit_leaves_the_work_alone_when_in_doubt() {
         ),
         (&nothing, format!("{work} exit 0"), "did not end done"),
         (&nothing, format!("{work} finish done ok; exit 7"), "exit 7"),
+        (
+            &nothing,
+            format!("{work} finish done ok; kill -KILL $$"),
+            "the session was stopped",
+        ),
         (
             &nothing,
             format!("{work} echo 'gitdir: /nowhere' > .git"),

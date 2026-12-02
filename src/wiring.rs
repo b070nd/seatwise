@@ -65,7 +65,8 @@ fn helper_program(exe: &str) -> String {
     {
         exe.into()
     } else if cfg!(windows) {
-        quote::program(exe)
+        // Not `quote::program`: it takes single quotes for some paths. A Windows path holds no double quote.
+        format!("\"{exe}\"")
     } else {
         quote::sh(exe)
     }
@@ -264,4 +265,14 @@ pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
     }
     record(&seat.name, &wired)?;
     Ok(notes)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn the_headers_helper_program_never_gets_quotes_cmd_cannot_read() {
+        for exe in [r"C:\Program Files\seat\seat.exe", r"C:\tools\a$b\seat.exe"] {
+            assert_eq!(super::helper_program(exe), format!("\"{exe}\""));
+        }
+    }
 }

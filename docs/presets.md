@@ -42,7 +42,7 @@ enforcement is off) and isn't signed into another account than its pinned one. I
 seats.
 
 By default `seat usage` reads only the logins of the seats you asked about: ask for all of them (`seat usage`) to
-compare, or name one and it can only name others it already has a reading of. To let it ask about the other seats
+compare; name only one and, without the setting below, it names no other. To let it ask about the other seats
 allowed here too, each with its own login, and to get the advice elsewhere, opt in:
 
 ```toml
@@ -176,7 +176,8 @@ keep its notes, the session just ends. Unset (the default), nothing changes.
 - Only edits made with the `Edit`, `Write` and `NotebookEdit` tools are seen. Files changed through the shell aren't.
 - Following the instruction is up to the model. This is advice and one reminder, not a guarantee; subagents have their
   own system prompts and may not see the instruction.
-- It applies to `claude -p` too, where the answer to the callback is then the last message printed.
+- It applies to `claude -p` too, where the answer to the callback is then the last message printed. A
+  [handoff](desktop.md) keeps the report from before the callback, with the answer under it.
 - A prompt you append yourself (`--append-system-prompt`, or the brief of a [handoff](desktop.md)) is kept: both go
   in one flag, for a file as a combined copy under `prompts/` in seatwise's data folder.
 - Claude Code seats only. Codex has no counterpart that seatwise can give to one session, so there it does nothing.
