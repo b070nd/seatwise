@@ -10,13 +10,12 @@
 
 use crate::config::{Agent, Config, Owner, Seat, Worktree};
 use crate::error::{Code, UserError};
-use crate::{folders, link, paths, runlog};
+use crate::{folders, git, link, paths, runlog};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// A brief larger than this is refused: it becomes part of a system prompt.
 const BRIEF_BYTES: usize = 64 * 1024;
@@ -261,76 +260,8 @@ fn check_folder(cfg: &Config, seat: &Seat, dir: &Path) -> Result<()> {
     }
 }
 
-/// git in `dir`, with nothing of the repository's own settings that would run a program.
-fn git_command(dir: &Path) -> Command {
-    let mut cmd = bare_git(dir);
-    // Content filters are named by the repository, so each configured one is emptied. Passed in the environment:
-    // a name can hold anything, an `=` included.
-    let filters = bare_git(dir)
-        .args([
-            "config",
-            "--null",
-            "--name-only",
-            "--get-regexp",
-            "^filter\\.",
-        ])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    let mut names: Vec<&str> = filters
-        .split('\0')
-        .filter_map(|key| key.strip_prefix("filter.")?.rsplit_once('.'))
-        .map(|(name, _)| name)
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    let mut n = 0;
-    for name in names {
-        for (key, value) in [
-            ("clean", ""),
-            ("smudge", ""),
-            ("process", ""),
-            ("required", "false"),
-        ] {
-            cmd.env(
-                format!("GIT_CONFIG_KEY_{n}"),
-                format!("filter.{name}.{key}"),
-            )
-            .env(format!("GIT_CONFIG_VALUE_{n}"), value);
-            n += 1;
-        }
-    }
-    cmd.env("GIT_CONFIG_COUNT", n.to_string());
-    cmd
-}
-
-fn bare_git(dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["--no-optional-locks", "--no-pager"])
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "log.showSignature=false",
-        ])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .stdin(std::process::Stdio::null());
-    cmd
-}
-
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = git_command(dir).args(args).output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
-}
-
 fn head_of(dir: &Path) -> Option<String> {
-    git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
+    git::read(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
 }
 
 fn slug(goal: &str) -> String {
@@ -456,7 +387,7 @@ pub fn start(cfg: &Config, s: &Start) -> Result<(Handoff, Option<String>)> {
     let wanted = match mode {
         Worktree::Never => false,
         Worktree::Always => true,
-        Worktree::Auto => git(
+        Worktree::Auto => git::read(
             &project,
             &["status", "--porcelain", "--ignore-submodules=dirty"],
         )
@@ -863,7 +794,7 @@ pub fn summary(h: &Handoff) -> String {
     let range = h.meta.base.as_ref().map(|b| format!("{b}..HEAD"));
     let _ = write!(out, "\n## Commits\n{}\n", or_none(commits(h), "none"));
     let stat = facts.as_deref().zip(range.as_deref()).and_then(|(d, r)| {
-        git(
+        git::read(
             d,
             &[
                 "diff",
@@ -878,7 +809,7 @@ pub fn summary(h: &Handoff) -> String {
     });
     let loose = facts
         .as_deref()
-        .and_then(|d| git(d, &["status", "--porcelain", "--ignore-submodules=dirty"]));
+        .and_then(|d| git::read(d, &["status", "--porcelain", "--ignore-submodules=dirty"]));
     let _ = write!(
         out,
         "\n## Changes\n{}\n\nUncommitted:\n{}\n",
@@ -903,7 +834,7 @@ pub fn summary(h: &Handoff) -> String {
     if h.meta.worktree
         && let Some(branch) = facts
             .as_deref()
-            .and_then(|d| git(d, &["rev-parse", "--abbrev-ref", "HEAD"]))
+            .and_then(|d| git::read(d, &["rev-parse", "--abbrev-ref", "HEAD"]))
     {
         let _ = writeln!(out, "- Branch: {branch} (merging is yours)");
     }
@@ -991,7 +922,7 @@ pub fn status_text(h: &Handoff) -> String {
 
 fn commits(h: &Handoff) -> Option<String> {
     let range = format!("{}..HEAD", h.meta.base.as_deref()?);
-    git(
+    git::read(
         &checkout(h)?,
         &["log", "--oneline", "--no-decorate", &range, "--"],
     )
@@ -1091,7 +1022,7 @@ pub fn close(mut h: Handoff, remove_worktree: bool) -> Result<Vec<String>> {
         if !tree.exists() {
             out.push("no worktree to remove".to_string());
         } else {
-            let done = git_command(&h.meta.project)
+            let done = git::command(&h.meta.project, git::Filters::All)
                 .args(["worktree", "remove"])
                 .arg(&tree)
                 .output()

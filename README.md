@@ -252,7 +252,8 @@ seat team assign dev "Fix the login bug" --then review
 ```
 
 Each seat stays its own account in its own folders. The seats talk only through the team tools, and only as the rules
-allow. More in [Teams](docs/teams.md).
+allow. A worker can give each task a git worktree of its own (`seat team work dev --worktree`); merging stays yours.
+More in [Teams](docs/teams.md).
 
 Teams are the newest part of seatwise and the least tried. Their commands, config and behavior may change in any 0.x
 release, and they are outside what 1.0 will promise until they settle. Nothing about them runs unless you add a role.

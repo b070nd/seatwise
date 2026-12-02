@@ -550,6 +550,10 @@ enum TeamCmd {
         /// Seconds between looks at the board when nothing waits
         #[arg(long, default_value_t = 20)]
         every: u64,
+        /// Each task in a git worktree of its own, <repository>/.worktrees/<task> on branch seat/<task>; merging it
+        /// is up to you
+        #[arg(long)]
+        worktree: bool,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -1150,6 +1154,8 @@ fn real_main() -> ExitCode {
         let key = std::env::var_os("ANTHROPIC_API_KEY").is_some();
         println!("KEY={}", if key { "set" } else { "none" });
         println!("HANDOFF={}", var("SEATWISE_HANDOFF"));
+        let pwd = std::env::current_dir().unwrap_or_default();
+        println!("PWD={}", pwd.display());
         println!("ARGS={}", argv[1..].join(" "));
         // An agent's answer, for tests that read one (`seat team init "<description>"`).
         if let Ok(a) = std::env::var("SEATWISE_FAKE_ANSWER") {
@@ -3946,10 +3952,12 @@ fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) -> Result<i
             permission_mode,
             once,
             every,
+            worktree,
             args,
         }) => team::work(
             &seat,
             &team::WorkOptions {
+                worktree,
                 once,
                 every,
                 permission_mode,

@@ -264,6 +264,7 @@ pub fn run(plan: &Plan, exe: &Path) -> Result<i32> {
             every: 0,
             permission_mode,
             agent_args,
+            worktree: false,
         };
         let done = team::work_one(&plan.team, &task.id, &opts, exe)?;
         let wrote = plan.folder.join("HELLO.md").is_file();

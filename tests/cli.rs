@@ -5803,3 +5803,152 @@ fn handoff_old_records_are_pruned_unless_kept() {
         text(&out)
     );
 }
+
+/// A task's project that is a git repository, on a team seat; `team work` for it with `extra`.
+#[cfg(unix)]
+fn work_in(
+    e: &Env,
+    seat: &str,
+    project: &Path,
+    extra: &[&str],
+) -> (String, serde_json::Value, String) {
+    let o = e
+        .seat("", &["team", "assign", seat, "write it", "--project"])
+        .arg(project)
+        .output()
+        .unwrap();
+    let id = task_id(&ok(&o));
+    let mut args = vec!["team", "work", seat, "--once"];
+    args.extend_from_slice(extra);
+    let said = text(&e.seat("", &args).output().unwrap());
+    let o = e
+        .seat("", &["team", "tasks", "--all", "--json"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let task = v["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    (id, task, said)
+}
+
+#[cfg(unix)]
+fn repo_at(dir: &Path) {
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    git(dir, &["init", "-q"]);
+    fs::write(dir.join("sub/a.txt"), "one\n").unwrap();
+    git(dir, &["add", "sub/a.txt"]);
+    git(dir, &["commit", "-qm", "first"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn team_work_gives_each_task_its_own_worktree_only_when_asked() {
+    let e = team_env();
+    let project = e.home.join("proj-b");
+    repo_at(&project);
+
+    let (_, _, said) = work_in(&e, "b", &project, &[]);
+    assert!(
+        said.contains(&format!("PWD={}", project.display())),
+        "{said}"
+    );
+    assert!(!project.join(".worktrees").exists(), "only when asked");
+
+    let (id, task, said) = work_in(&e, "b", &project, &["--worktree"]);
+    let tree = project.join(".worktrees").join(&id);
+    assert!(
+        said.contains(&format!("PWD={}\n", tree.display())),
+        "{said}"
+    );
+    assert_eq!(
+        git(&tree, &["branch", "--show-current"]).trim(),
+        format!("seat/{id}"),
+        "{said}"
+    );
+    assert!(said.contains(&format!("branch seat/{id}")), "{said}");
+    let result = task["result"].as_str().unwrap();
+    assert!(result.contains(&format!("branch seat/{id}")), "{result}");
+    // The project's own checkout stays as it was, and nothing is merged.
+    assert_eq!(git(&project, &["status", "--porcelain"]).trim(), "");
+
+    // A project below the repository's root is worked in at the same place in the worktree.
+    let (id, _, said) = work_in(&e, "b", &project.join("sub"), &["--worktree"]);
+    let sub = project.join(".worktrees").join(id).join("sub");
+    assert!(said.contains(&format!("PWD={}\n", sub.display())), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn team_work_fails_a_task_it_cannot_give_a_worktree() {
+    let e = team_env();
+    let plain = e.home.join("proj-b");
+    let (_, task, said) = work_in(&e, "b", &plain, &["--worktree"]);
+    assert_eq!(task["status"], "failed", "{task}");
+    assert!(said.contains("not a git repository"), "{said}");
+    assert!(
+        !said.contains("PWD="),
+        "no session in the plain folder: {said}"
+    );
+
+    // A link where the worktrees go could lead anywhere.
+    repo_at(&plain);
+    std::os::unix::fs::symlink(e.home.join("elsewhere"), plain.join(".worktrees")).unwrap();
+    let (_, task, said) = work_in(&e, "b", &plain, &["--worktree"]);
+    assert_eq!(task["status"], "failed", "{task}");
+    assert!(!said.contains("PWD="), "{said}");
+    assert_eq!(fs::read_dir(e.home.join("elsewhere")).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_task_worktree_never_copies_another_seats_folder_past_the_guard() {
+    let e = setup();
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    fs::write(&e.config, format!("{cfg}\n{TEAM}")).unwrap();
+    // proj-a is seat a's, proj-a/nested seat b's: a worktree of the repository would hand b's files to a.
+    let project = e.home.join("proj-a");
+    repo_at(&project);
+    let (_, task, said) = work_in(&e, "a", &project, &["--worktree"]);
+    assert_eq!(task["status"], "failed", "{task}");
+    assert!(said.contains("nested"), "{said}");
+    assert!(!project.join(".worktrees").exists(), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn making_a_task_worktree_runs_nothing_the_repository_configures() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = team_env();
+    let project = e.home.join("proj-b");
+    repo_at(&project);
+    fs::write(project.join(".gitattributes"), "*.txt filter=mark\n").unwrap();
+    git(&project, &["add", ".gitattributes"]);
+    git(&project, &["commit", "-qm", "attributes"]);
+    let ran = e.home.join("ran");
+    git(
+        &project,
+        &[
+            "config",
+            "filter.mark.smudge",
+            &format!("touch '{}'; cat", ran.display()),
+        ],
+    );
+    let hook = project.join(".git/hooks/post-checkout");
+    fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let (id, _, said) = work_in(&e, "b", &project, &["--worktree"]);
+    assert!(
+        project
+            .join(".worktrees")
+            .join(id)
+            .join("sub/a.txt")
+            .is_file(),
+        "{said}"
+    );
+    assert!(!ran.exists(), "the repository's hook or filter ran: {said}");
+}

@@ -1139,6 +1139,8 @@ pub struct WorkOptions {
     pub permission_mode: Option<String>,
     /// More arguments for the agent (a permission mode, a model).
     pub agent_args: Vec<String>,
+    /// Each task in a git worktree of its own.
+    pub worktree: bool,
 }
 
 /// Why a task nobody watches would not get to change anything, and what to do about it. None: nothing to say.
@@ -1357,11 +1359,32 @@ fn run_task(
         task.id,
         task.title
     );
+    let tree = match opts
+        .worktree
+        .then(|| crate::worktree::for_task(cfg, seat, &dir, &task.id))
+        .transpose()
+    {
+        Ok(tree) => tree,
+        Err(e) => {
+            let why = format!("no worktree: {e:#}");
+            task_finish(cfg, &Caller::Seat(seat.name.clone()), &task.id, &why, false)?;
+            crate::outln!("seat '{}': {} failed: {why}", seat.name, task.id);
+            return Ok(false);
+        }
+    };
+    let dir = tree.as_ref().map_or(dir, |t| t.dir.clone());
     let warning = unattended_warning(cfg, seat, &dir, opts);
     if let Some(w) = &warning {
         crate::errln!("warning: seat '{}': {w}", seat.name);
     }
-    let prompt = work_prompt(task, crate::sandbox::of(cfg, seat).map(|e| e.level));
+    let mut prompt = work_prompt(task, crate::sandbox::of(cfg, seat).map(|e| e.level));
+    if let Some(t) = &tree {
+        prompt.push_str(&format!(
+            "\n\nThis folder is a git worktree made for this task, on branch {}. Commit your work there and don't merge \
+             it: that is left to a person.",
+            t.branch
+        ));
+    }
     let mut args: Vec<String> = vec!["run".into(), seat.name.clone(), "--".into()];
     match seat.agent {
         crate::config::Agent::Claude => {
@@ -1404,10 +1427,45 @@ fn run_task(
             false,
         )?;
         crate::outln!("seat '{}': {} failed: {why}", seat.name, task.id);
+        if let Some(t) = &tree {
+            report_branch(cfg, seat, &task.id, t)?;
+        }
         return Ok(false);
     }
     crate::outln!("seat '{}': {} finished", seat.name, task.id);
+    if let Some(t) = &tree {
+        report_branch(cfg, seat, &task.id, t)?;
+    }
     Ok(after.is_some_and(|t| t.status == Status::Done))
+}
+
+/// Say where a task's work is: here, in the task's result, and to the seat that handed it over.
+fn report_branch(
+    cfg: &Config,
+    seat: &crate::config::Seat,
+    id: &str,
+    tree: &crate::worktree::Tree,
+) -> Result<()> {
+    let report = tree.report();
+    crate::outln!("seat '{}': {id}: its work is on {report}", seat.name);
+    let Some(mut task) = board::task(id) else {
+        return Ok(());
+    };
+    let note = format!("[{report}]");
+    task.result = Some(match task.result.take() {
+        Some(r) => format!("{r}\n{note}"),
+        None => note,
+    });
+    board::save_task(&task)?;
+    if cfg.seat(&task.from).is_some() && task.from != seat.name {
+        notify(
+            std::slice::from_ref(&task.from),
+            &seat.name,
+            format!("Task {id}'s work is on {report}"),
+            Some(id),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

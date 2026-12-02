@@ -166,6 +166,17 @@ What this gives you:
   `-- --sandbox workspace-write`. Without one, `work` warns that edits will be refused. seatwise adds no permission on
   its own. Other agent flags go after `--`. With [`[headroom] hint = true`](presets.md#a-seat-with-headroom), a seat
   near its limit that claims a task is told who else it is addressed to and has room. The claim stands.
+- **A worktree per task.** `seat team work <seat> --worktree` runs each task in a git worktree of its own,
+  `<repository>/.worktrees/<task>` on the branch `seat/<task>`, made from the commit the task's repository is on. The
+  session starts in the same subfolder as the task's folder and is asked to commit there. When it ends, the branch is
+  named in the worker's output, in the task's result and to the seat that handed the task over. A task whose folder is
+  no git repository fails instead of running in the folder itself.
+  - **Merging stays manual.** seatwise never merges or removes a worktree: `git merge seat/<task>`, then
+    `git worktree remove .worktrees/<task>`. A later step of a chain starts from the repository's own commit, so merge
+    first if it needs the earlier step's work.
+  - The worktree belongs to whoever owns its repository. A strict seat gets none of a repository that holds another
+    seat's folder (the checkout would copy it); a warned seat is told. Presets by folder go by the worktree's path.
+  - `/.worktrees/` is added to the repository's `.git/info/exclude`, so no tracked file changes.
 - **Early warning about folders.** `seat team assign` with `--project` warns when a seat that would get the task (or a
   later step) has strict enforcement and may not start in that folder. The task is still put on the board.
 

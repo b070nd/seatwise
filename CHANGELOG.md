@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
 
 ### Added
+- `seat team work --worktree`: each task runs in a git worktree of its own (`<repository>/.worktrees/<task>`, branch
+  `seat/<task>`), and the branch is reported when it ends. Merging and removing it stay manual.
 - `seat handoff`: hand work from a dialog to a terminal session on the same seat and read it back. `start` writes
   a brief and opens the session (its own git worktree by default); hooks given to that session only keep its status
   and write a summary from its last message, commits, changes and logged calls; `status`, `list`, `show`, `watch`,
