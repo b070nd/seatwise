@@ -44,13 +44,14 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   directory (a `.git` file can point anywhere) isn't in a folder it may start in, or links to or borrows objects from
   another seat's folder. Config changed while git is running isn't covered.
 - **Moving a session.** `seat session move` is the one command that carries a conversation from seat to seat. A person
-  runs it; it reads only the session's transcript and the folder beside it (plain files, no links), and goes across
-  orgs, or into a seat that may not work in the session's folders, only with `--force`. What a session worked in is
-  taken from its own transcript.
+  runs it. It copies only the session's transcript and the folder beside it (plain files with one name: no symlinks or
+  hard links), and goes across orgs, or into a seat that may not work in the session's folders, only with `--force`.
+  What a session worked in, and in which org, is taken from what its transcript records and from today's logins: files
+  it read elsewhere, or an account it used before, don't show.
 - **Logs.** The run logs and `hooks.log` in the data folder hold folder paths and seat names, redacted like all
   output, and never identifiers, credentials or a session's arguments.
   - `operations.log` is the exception, and only exists with `log_operations = true`, global, per preset or for
-    handoffs (all off by default). It keeps the
+    handoffs (all off by default). With the global one, `seat session move` is recorded there too. It keeps the
     commands a session ran as written, so it can hold whatever a command held. Known account identifiers, UUIDs and
     email addresses are replaced; other secrets typed into a command can't be recognized. Keep it private or leave it off.
 - **Tokens.** seatwise never prints, stores or refreshes a login token. `seat usage` sends a seat's token only to

@@ -259,16 +259,18 @@ seat doctor               # confirms the shim is the `claude` found first
 `seat session move <session> --to <seat> [--from <seat>] [--force]` copies one Claude Code session's transcript, and the
 folder of its subagents and tool results, into the other seat's config folder, so `claude --resume` finds it there. It
 is a copy: the original stays, nothing at the destination is written over, and no login or setting is touched. The id
-(the name of the `.jsonl` file under `<config folder>/projects/*/`) may be shortened as long as it names one session.
+(a UUID, the name of the `.jsonl` file under `<config folder>/projects/*/`) may be shortened as long as it names one
+session. The command to resume it, and the folder to run it in, are printed. With `log_operations = true` (the global
+one) the copy is recorded in `operations.log`.
 
 It is refused (exit 3) when:
 
 - the two seats aren't shown to be in the same org (the pinned one and the signed-in one of each, which must be known);
 - the target seat may not work in a folder the session worked in (as the guard sees it; a `strict` seat only where it
-  is assigned), or the transcript names no folder.
+  may start), or the transcript names no folder, or has a line that can't be read.
 
-`--force` goes past those two and says what it went past. Links in the way, on either side, are never followed. Run it
-in your own terminal: from inside a session it is refused, forced or not.
+`--force` goes past those and says what it went past. Symlinks on either side and hard-linked files are refused, forced
+or not. Run it in your own terminal: from inside a session it is refused.
 
 ## Turn on isolation
 

@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - `seat session move <session> --to <seat>`: copies a Claude Code session's transcript (with its subagents' files) to
   another seat to resume it there. Refused across orgs and into a seat that may not work in the session's folders
-  unless a person passes `--force`; never from a session, and no login is copied.
+  unless a person passes `--force`; never run from inside a session, and no login is copied.
 - `seat team work --worktree`: each task runs in a git worktree of its own (`<repository>/.worktrees/<task>`, branch
   `seat/<task>`), and the branch is reported when it ends. Merging and removing it stay manual.
 - `seat handoff`: hand work from a dialog to a terminal session on the same seat and read it back. `start` writes

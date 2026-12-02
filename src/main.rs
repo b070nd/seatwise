@@ -1398,11 +1398,8 @@ fn session_moved(cfg: &Config, m: &seatwise::session::Moved) {
     );
     outln!("{line}");
     if cfg.logs_operations(None) {
-        seatwise::runlog::operation(&format!(
-            "{} seat={}\n  title: {line}\n",
-            seatwise::runlog::stamp(),
-            m.to
-        ));
+        use seatwise::{oplog, runlog};
+        runlog::operation(&oplog::note(&runlog::stamp(), &m.to, &line));
     }
     let resume = format!("seat run {} -- --resume {}", m.to, m.id);
     match &m.cwd {
@@ -1410,7 +1407,8 @@ fn session_moved(cfg: &Config, m: &seatwise::session::Moved) {
         None => outln!("resume it in its folder: {resume}"),
     }
     outln!(
-        "the first turn there sends the whole conversation again, with no cache to read it from"
+        "the first turn there sends the whole conversation again, with no cache to read it from; earlier thinking may \
+         not carry over to another account"
     );
 }
 

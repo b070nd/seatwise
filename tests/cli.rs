@@ -6233,7 +6233,10 @@ fn a_task_worktree_keeps_what_was_there() {
     assert!(tree.join("b.txt").is_file(), "{said}");
 }
 
-const SID: &str = "aaaa1111-session-one";
+const SID: &str = concat!("aaaa1111", "-0000-4000-8000-", "000000000001");
+const TWO: &str = concat!("bbbb2222", "-0000-4000-8000-", "000000000002");
+const BLANK: &str = concat!("cccc3333", "-0000-4000-8000-", "000000000003");
+const NINE: &str = concat!("aaaa1111", "-0000-4000-8000-", "000000000009");
 
 /// Seats a and b of `setup_with("")`, and c in the same org as a; ~/start is shared, a transcript of a's works there.
 fn session_env() -> Env {
@@ -6344,7 +6347,7 @@ fn a_session_stays_out_of_another_org_unless_a_person_forces_it() {
 fn a_session_stays_out_of_a_seat_that_may_not_work_where_it_did() {
     let e = session_env();
     // It started in the shared folder and went on into a folder of a's.
-    let id = "bbbb2222-session-two";
+    let id = TWO;
     transcript(&e, "a", id, &["start", "proj-a"]);
     let t = refusal(
         &e.seat("", &["session", "move", id, "--to", "c"])
@@ -6354,7 +6357,7 @@ fn a_session_stays_out_of_a_seat_that_may_not_work_where_it_did() {
     assert!(t.contains("proj-a"), "{t}");
     assert!(!moved(&e, "c", id).exists());
     // Nor one that doesn't say where it was.
-    let blank = "cccc3333-session-three";
+    let blank = BLANK;
     transcript(&e, "a", blank, &[]);
     refusal(
         &e.seat("", &["session", "move", blank, "--to", "c"])
@@ -6375,7 +6378,7 @@ fn only_one_known_session_is_moved() {
     // Neither a path nor a pattern.
     assert_eq!(run("../x", "c").status.code(), Some(1));
     assert_eq!(run(SID, "a").status.code(), Some(4), "no other seat has it");
-    transcript(&e, "a", "aaaa1111-session-nine", &["start"]);
+    transcript(&e, "a", NINE, &["start"]);
     let o = run("aaaa1111", "c");
     assert!(text(&o).contains("more than one"), "{}", text(&o));
 }
@@ -6399,4 +6402,122 @@ fn a_session_with_a_link_in_it_is_not_copied() {
     std::os::unix::fs::symlink(&elsewhere, e.home.join(".seat-c/projects/-the-project")).unwrap();
     refusal(&e.seat("", &args).output().unwrap());
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+#[test]
+fn every_line_of_a_transcript_counts_toward_where_it_worked() {
+    let e = session_env();
+    let args = ["session", "move", SID, "--to", "c"];
+    let source = moved(&e, "a", SID);
+    let before = read(&source);
+    let secret = serde_json::json!(e.home.join("proj-a")).to_string();
+    // Half a character pair or very deep input must not hide the folder on the same line.
+    let half = format!("\"{}ud800\"", '\\');
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    for odd in [half, deep] {
+        let line = format!("{{\"cwd\":{secret},\"x\":{odd}}}\n");
+        fs::write(&source, format!("{before}{line}")).unwrap();
+        let t = refusal(&e.seat("", &args).output().unwrap());
+        assert!(t.contains("proj-a"), "{t}");
+    }
+    // A line that can't be read at all leaves it uncertain.
+    fs::write(&source, format!("{before}{{\"cwd\":\n")).unwrap();
+    let t = refusal(&e.seat("", &args).output().unwrap());
+    assert!(t.contains("can't be read"), "{t}");
+    // So does a folder that can't be checked.
+    fs::write(&source, format!("{before}{{\"cwd\":\"somewhere\"}}\n")).unwrap();
+    refusal(&e.seat("", &args).output().unwrap());
+    // A subagent's folders count too.
+    fs::write(&source, &before).unwrap();
+    let agent = source.with_extension("").join("subagents/agent-1.jsonl");
+    fs::write(agent, format!("{{\"cwd\":{secret}}}\n")).unwrap();
+    let t = refusal(&e.seat("", &args).output().unwrap());
+    assert!(t.contains("proj-a"), "{t}");
+    assert!(!moved(&e, "c", SID).exists());
+}
+
+#[test]
+fn only_a_session_id_names_something_to_copy() {
+    let e = session_env();
+    transcript(&e, "a", "memory", &["start"]);
+    let o = e
+        .seat("", &["session", "move", "memory", "--to", "c"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(4), "{}", text(&o));
+    assert!(!moved(&e, "c", "memory").exists());
+    // One id in two project folders: the message says where.
+    let other = e.home.join(".seat-a/projects/-another-project");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join(format!("{SID}.jsonl")), "{}\n").unwrap();
+    let o = e
+        .seat("", &["session", "move", SID, "--to", "c"])
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(
+        t.contains("-another-project") && t.contains("-the-project"),
+        "{t}"
+    );
+}
+
+#[test]
+fn a_move_says_where_to_resume_and_is_logged_when_asked() {
+    let e = session_env();
+    let config = format!("log_operations = true\n{}", read(&e.config));
+    fs::write(&e.config, config).unwrap();
+    // It started in the shared folder and went on into another.
+    fs::create_dir_all(e.home.join("start/deeper")).unwrap();
+    transcript(&e, "a", TWO, &["start", "start/deeper"]);
+    let t = ok(&e
+        .seat("", &["session", "move", TWO, "--to", "c"])
+        .output()
+        .unwrap());
+    assert!(t.contains("start: seat run c"), "{t}");
+    let log = ok(&e.seat("", &["log", "--operations"]).output().unwrap());
+    // The log keeps no ids.
+    assert!(
+        log.contains("seat=c") && log.contains("copied session") && !log.contains(TWO),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_strict_seat_takes_only_sessions_of_folders_it_may_start_in() {
+    let e = session_env();
+    let config =
+        read(&e.config).replace("name = \"c\"\n", "name = \"c\"\nenforcement = \"strict\"\n");
+    fs::write(&e.config, config).unwrap();
+    // `any` folders are open to it, an unassigned one is not.
+    transcript(&e, "a", TWO, &["loose"]);
+    let t = refusal(
+        &e.seat("", &["session", "move", TWO, "--to", "c"])
+            .output()
+            .unwrap(),
+    );
+    assert!(t.contains("loose"), "{t}");
+    ok(&e
+        .seat("", &["session", "move", SID, "--to", "c"])
+        .output()
+        .unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_linked_from_elsewhere_is_not_copied() {
+    let e = session_env();
+    let login = e.home.join(".seat-a/.credentials.json");
+    fs::write(&login, "{}").unwrap();
+    let beside = moved(&e, "a", SID).with_extension("");
+    fs::hard_link(&login, beside.join("x.json")).unwrap();
+    refusal(
+        &e.seat("", &["session", "move", SID, "--to", "c", "--force"])
+            .output()
+            .unwrap(),
+    );
+    assert!(!moved(&e, "c", SID).exists());
+    let left = fs::read_dir(e.home.join(".seat-c/projects/-the-project"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "nothing half-copied stays");
 }

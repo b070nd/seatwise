@@ -94,6 +94,11 @@ fn xdg(var: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute() && !session_scoped(p))
 }
 
+/// Whether `path` itself is a symlink.
+pub fn is_link(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+}
+
 /// Inside a temp folder or a per-session scratch workspace.
 pub fn session_scoped(p: &std::path::Path) -> bool {
     let temp = [

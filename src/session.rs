@@ -1,7 +1,7 @@
 //! `seat session move`: a copy of one Claude Code session's transcript in another seat, so it can be resumed there.
-//! The transcript and the folder of its subagents and tool results are all that is read and written; a seat's login
-//! stays where it is. A transcript carries what the session saw, so it crosses to another organization, or to a seat
-//! that may not work in the session's folders, only when a person says so.
+//! Only the transcript and the folder of its subagents and tool results are copied; a seat's login stays where it is.
+//! A transcript carries what the session saw, so it crosses to another organization, or to a seat that may not work in
+//! the session's folders, only when a person says so.
 
 use crate::config::{Agent, Config, Enforcement, Seat};
 use crate::error::{Code, UserError};
@@ -12,7 +12,7 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 /// How many files a session may bring with it.
-const MOST: usize = 20_000;
+const MAX_FILES: usize = 20_000;
 
 /// What was copied.
 #[derive(Debug)]
@@ -21,7 +21,7 @@ pub struct Moved {
     pub from: String,
     pub to: String,
     pub files: usize,
-    /// The folder the session last worked in.
+    /// The folder the session started in, which is where Claude Code looks for it again.
     pub cwd: Option<PathBuf>,
     /// What `force` went past.
     pub overridden: Vec<String>,
@@ -38,18 +38,61 @@ fn refused(message: String) -> anyhow::Error {
     UserError::new(message).code(Code::Refused).into()
 }
 
-fn linked(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+fn not_plain(path: &Path) -> anyhow::Error {
+    refused(format!(
+        "{} is a link or not a plain file; a session is copied only from plain files",
+        paths::contract(path)
+    ))
 }
 
 fn no_link(path: &Path) -> Result<()> {
-    if linked(path) {
+    if paths::is_link(path) {
         bail!(refused(format!(
             "{} is a link; copy the session yourself",
             paths::contract(path)
         )));
     }
     Ok(())
+}
+
+/// Whether a metadata is that of a file with one name: a hard link can be another name for a login.
+fn is_plain(m: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(m) != 1 {
+        return false;
+    }
+    m.is_file()
+}
+
+/// Open a plain file, and make sure that what was opened is what was looked at.
+fn open_plain(path: &Path) -> Result<std::fs::File> {
+    let reading = || format!("reading {}", path.display());
+    let seen = std::fs::symlink_metadata(path).with_context(reading)?;
+    if !is_plain(&seen) {
+        bail!(not_plain(path));
+    }
+    let file = std::fs::File::open(path).with_context(reading)?;
+    let opened = file.metadata().with_context(reading)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
+            bail!(not_plain(path));
+        }
+    }
+    if !is_plain(&opened) {
+        bail!(not_plain(path));
+    }
+    Ok(file)
+}
+
+/// The form of the ids Claude Code gives its sessions. Anything else beside them (`memory`, say) isn't one.
+fn is_session_id(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 /// The sessions of `seat` whose id starts with `id`.
@@ -67,7 +110,7 @@ fn matching<'a>(seat: &'a Seat, id: &str) -> Vec<Found<'a>> {
         {
             let name = file.file_name();
             let stem = name.to_str().and_then(|n| n.strip_suffix(".jsonl"));
-            if let Some(stem) = stem.filter(|s| s.starts_with(id)) {
+            if let Some(stem) = stem.filter(|s| s.starts_with(id) && is_session_id(s)) {
                 found.push(Found {
                     seat,
                     project: project.file_name(),
@@ -95,7 +138,10 @@ fn find<'a>(cfg: &'a Config, id: &str, from: Option<&'a Seat>, to: &Seat) -> Res
     if found.len() > 1 {
         let mut list: Vec<String> = found
             .iter()
-            .map(|f| format!("{} (seat {})", f.id, f.seat.name))
+            .map(|f| {
+                let project = f.project.to_string_lossy();
+                format!("{} (seat {}, project {project})", f.id, f.seat.name)
+            })
             .collect();
         list.sort();
         bail!(
@@ -103,7 +149,9 @@ fn find<'a>(cfg: &'a Config, id: &str, from: Option<&'a Seat>, to: &Seat) -> Res
                 "'{id}' names more than one session: {}",
                 list.join(", ")
             ))
-            .resolution("Give more of the id, or the seat with --from")
+            .resolution(
+                "Give more of the id, or the seat with --from; two copies in one seat need one moved away"
+            )
         );
     }
     found.pop().ok_or_else(|| {
@@ -122,40 +170,53 @@ fn same_org(a: &Seat, b: &Seat) -> bool {
     a.len() == 1 && a == b
 }
 
-/// The folders a transcript says its session worked in, and the last of them.
-fn worked_in(files: &[PathBuf]) -> Result<(BTreeSet<PathBuf>, Option<PathBuf>)> {
-    let mut all = BTreeSet::new();
-    let mut last = None;
-    // The session's own transcript comes first in the list, so read it last.
-    for file in files.iter().rev() {
-        if file.extension().is_none_or(|x| x != "jsonl") {
-            continue;
-        }
-        let reader = std::io::BufReader::new(
-            std::fs::File::open(file).with_context(|| format!("reading {}", file.display()))?,
-        );
+/// What a session's transcripts say about where it worked.
+#[derive(Default)]
+struct Worked {
+    folders: BTreeSet<PathBuf>,
+    /// The first folder its own transcript names.
+    started: Option<PathBuf>,
+    /// A line that couldn't be read: the folders may not be all of them.
+    unread: bool,
+}
+
+/// One line of a transcript. Everything else in it is skipped unread, so nothing in it can hide the folder.
+#[derive(serde::Deserialize)]
+struct Line {
+    cwd: Option<String>,
+}
+
+/// Read a session's own transcript and those beside it.
+fn worked_in(transcript: &Path, beside: &[PathBuf]) -> Result<Worked> {
+    let mut worked = Worked::default();
+    let others = beside
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "jsonl"));
+    for file in std::iter::once(transcript).chain(others.map(PathBuf::as_path)) {
+        let reader = std::io::BufReader::new(open_plain(file)?);
         for line in reader.split(b'\n') {
             let line = line.with_context(|| format!("reading {}", file.display()))?;
-            let Ok(entry) = serde_json::from_slice::<serde_json::Value>(&line) else {
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let Ok(entry) = serde_json::from_slice::<Line>(&line) else {
+                worked.unread = true;
                 continue;
             };
-            if let Some(cwd) = entry["cwd"].as_str() {
+            if let Some(cwd) = entry.cwd {
                 let cwd = PathBuf::from(cwd);
-                last = Some(cwd.clone());
-                all.insert(cwd);
+                if file == transcript {
+                    worked.started.get_or_insert_with(|| cwd.clone());
+                }
+                worked.folders.insert(cwd);
             }
         }
     }
-    Ok((all, last))
+    Ok(worked)
 }
 
 /// What keeps the session from `to`, unless a person says otherwise.
-fn objections(
-    cfg: &Config,
-    from: &Seat,
-    to: &Seat,
-    folders_seen: &BTreeSet<PathBuf>,
-) -> Vec<String> {
+fn objections(cfg: &Config, from: &Seat, to: &Seat, worked: &Worked) -> Vec<String> {
     let mut found = Vec::new();
     if !same_org(from, to) {
         found.push(format!(
@@ -163,11 +224,16 @@ fn objections(
             from.name, to.name
         ));
     }
-    if folders_seen.is_empty() {
+    if worked.unread {
+        found.push(
+            "a line of the transcript can't be read, so where it worked isn't certain".into(),
+        );
+    }
+    if worked.folders.is_empty() {
         found.push("the session doesn't say which folders it worked in".to_string());
     }
     let strict = cfg.enforcement_of(to) == Enforcement::Strict;
-    for dir in folders_seen {
+    for dir in &worked.folders {
         if dir.is_relative() {
             found.push(format!(
                 "'{}' is not a folder that can be checked",
@@ -207,12 +273,9 @@ fn sidecar(dir: &Path) -> Result<Vec<PathBuf>> {
             } else if kind.is_file() {
                 files.push(entry.path());
             } else {
-                bail!(refused(format!(
-                    "{} is a link or not a plain file; a session is copied only from plain files",
-                    paths::contract(&entry.path())
-                )));
+                bail!(not_plain(&entry.path()));
             }
-            if files.len() + todo.len() > MOST {
+            if files.len() + todo.len() > MAX_FILES {
                 bail!(refused(format!(
                     "{} holds too much to copy",
                     paths::contract(dir)
@@ -224,10 +287,16 @@ fn sidecar(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+fn there_already(path: &Path) -> anyhow::Error {
+    refused(format!(
+        "{} is there already; nothing is written over",
+        paths::contract(path)
+    ))
+}
+
 /// A new file only its owner can read, with the contents of `from`.
 fn copy_new(from: &Path, to: &Path) -> Result<()> {
-    let mut source =
-        std::fs::File::open(from).with_context(|| format!("reading {}", from.display()))?;
+    let mut source = open_plain(from)?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -266,68 +335,79 @@ pub fn move_to(cfg: &Config, id: &str, from: Option<&str>, to: &str, force: bool
     no_link(&target)?;
     let name = format!("{}.jsonl", found.id);
     let transcript = source.join(&name);
-    if !std::fs::symlink_metadata(&transcript).is_ok_and(|m| m.is_file()) {
-        bail!(refused(format!(
-            "{} is a link or not a plain file; a session is copied only from plain files",
-            paths::contract(&transcript)
-        )));
-    }
-    let extras = sidecar(&source.join(&found.id))?;
-    let mut all = vec![transcript.clone()];
-    all.extend(extras.iter().cloned());
-    let (seen, cwd) = worked_in(&all)?;
-    let overridden = objections(cfg, found.seat, to, &seen);
-    if !overridden.is_empty() && !force {
-        bail!(
-            UserError::new(format!("not moved: {}", overridden.join("; ").replace(".;", ";")))
-                .code(Code::Refused)
-                .resolution(format!(
-                    "A transcript carries what the session saw. To move it anyway: seat session move {} --from {} \
-                     --to {} --force",
-                    found.id, found.seat.name, to.name
-                ))
-        );
-    }
-    let (done, beside) = (target.join(&name), target.join(&found.id));
-    for path in [&done, &beside] {
+    let beside = source.join(&found.id);
+    let extras = sidecar(&beside)?;
+    let check = |worked: &Worked| -> Result<Vec<String>> {
+        let found_against = objections(cfg, found.seat, to, worked);
+        if found_against.is_empty() || force {
+            return Ok(found_against);
+        }
+        Err(UserError::new(format!(
+            "not moved: {}",
+            found_against.join("; ").replace(".;", ";")
+        ))
+        .code(Code::Refused)
+        .resolution(format!(
+            "A transcript carries what the session saw. To move it anyway: seat session move {} --from {} --to {} \
+             --force",
+            found.id, found.seat.name, to.name
+        ))
+        .into())
+    };
+    // Asked before anything is written, and again of the copy: a running session may have gone on in between.
+    check(&worked_in(&transcript, &extras)?)?;
+    let target_transcript = target.join(&name);
+    let target_beside = target.join(&found.id);
+    for path in [&target_transcript, &target_beside] {
         if std::fs::symlink_metadata(path).is_ok() {
-            bail!(refused(format!(
-                "{} is there already; nothing is written over",
-                paths::contract(path)
-            )));
+            bail!(there_already(path));
         }
     }
     std::fs::create_dir_all(&target).with_context(|| format!("creating {}", target.display()))?;
     // Everything is put together first, and the transcript, which makes the session resumable, comes last.
     let staging = target.join(format!(".seatwise-{}-{}", found.id, std::process::id()));
     std::fs::create_dir(&staging).with_context(|| format!("creating {}", staging.display()))?;
-    let result = (|| -> Result<()> {
-        let base = source.join(&found.id);
+    let result = (|| -> Result<(Worked, Vec<String>)> {
+        let staged_beside = staging.join("beside");
+        let mut copies = Vec::new();
         for file in &extras {
             let rest = file
-                .strip_prefix(&base)
+                .strip_prefix(&beside)
                 .context("a file outside the session")?;
-            let copy = staging.join("beside").join(rest);
+            let copy = staged_beside.join(rest);
             if let Some(parent) = copy.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             copy_new(file, &copy)?;
+            copies.push(copy);
         }
-        copy_new(&transcript, &staging.join(&name))?;
+        let staged = staging.join(&name);
+        copy_new(&transcript, &staged)?;
+        let worked = worked_in(&staged, &copies)?;
+        let overridden = check(&worked)?;
         if !extras.is_empty() {
-            std::fs::rename(staging.join("beside"), &beside)?;
+            std::fs::rename(&staged_beside, &target_beside)?;
         }
-        std::fs::rename(staging.join(&name), &done)?;
-        Ok(())
+        // A link, unlike a rename, never takes the place of a file that appeared meanwhile.
+        if let Err(e) = std::fs::hard_link(&staged, &target_transcript) {
+            if !extras.is_empty() {
+                let _ = std::fs::remove_dir_all(&target_beside);
+            }
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                bail!(there_already(&target_transcript));
+            }
+            return Err(e).with_context(|| format!("writing {}", target_transcript.display()));
+        }
+        Ok((worked, overridden))
     })();
     let _ = std::fs::remove_dir_all(&staging);
-    result?;
+    let (worked, overridden) = result?;
     Ok(Moved {
         id: found.id,
         from: found.seat.name.clone(),
         to: to.name.clone(),
         files: extras.len() + 1,
-        cwd,
+        cwd: worked.started,
         overridden,
     })
 }

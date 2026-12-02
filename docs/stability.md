@@ -11,7 +11,7 @@ From 1.0 on, these change only with a new major version:
 - **Commands.** The commands, flags and arguments listed in [Commands](commands.md). The human-readable output is not frozen: tools
   should read `--json`.
 - **JSON.** The documents in [docs/json.md](json.md) (`"schema": 1`): fields are only added.
-- **Exit codes.** 0 done, 1 failed, 2 usage error, 3 refused by the guard, 4 no such seat, preset or group.
+- **Exit codes.** 0 done, 1 failed, 2 usage error, 3 refused by the guard, 4 no such seat, preset, group or session.
 - **The hook contract** (contract 1): the `UserPromptSubmit` and `PreToolUse` hooks, the command
   `seat hook prompt|tool <seat> --contract 1`, exit 2 to block, JSON on stdout to warn or ask. A new contract can come
   with a minor release; `seat run` then puts the hooks back, and `seat doctor` names seats still on the old one.

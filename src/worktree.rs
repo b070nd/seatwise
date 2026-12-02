@@ -263,7 +263,7 @@ fn ignore_holder(common: &Path) -> Result<()> {
     let line = format!("/{HOLDER}/");
     // Writing through a link a session left there would change a file somewhere else.
     for p in [file.parent(), Some(file.as_path())].into_iter().flatten() {
-        if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()) {
+        if crate::paths::is_link(p) {
             return Ok(());
         }
     }

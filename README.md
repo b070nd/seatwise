@@ -54,6 +54,8 @@ seatwise fixes all three. If you only need to switch accounts, a shell alias is 
 - A `claude` shim for IDEs, so VS Code or JetBrains use the right account per project.
 - The Claude **desktop app** on any seat (macOS), with a terminal on the same seat and project next to it, and
   **handoffs**: a brief goes to a terminal session on the same seat, and its summary comes back.
+- `seat session move` copies one conversation to another seat to resume it there, and refuses to carry it across
+  organizations or folders unless you force it.
 - Codex seats too: ChatGPT plan or API key.
 
 **Same folder, same settings**

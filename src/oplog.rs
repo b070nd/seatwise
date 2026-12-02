@@ -68,6 +68,11 @@ pub fn entry(hook: &Value) -> Option<Entry> {
     })
 }
 
+/// An entry for something a person did to a seat, outside any session.
+pub fn note(when: &str, seat: &str, title: &str) -> String {
+    format!("{when} seat={seat}\n  title: {title}\n")
+}
+
 /// The log text for an entry: a header line (when, seat, folder) and the indented details.
 pub fn render(
     e: &Entry,
