@@ -266,9 +266,9 @@ enum Cmd {
         json: bool,
     },
     /// Look over a seat before working with it: folder, account, login, skills, hooks, settings and what doctor and
-    /// the sentinel say. Changes nothing; exits 1 when a check fails. `[check]` runs the same on every start
+    /// the sentinel say. Changes nothing in the seat; exits 1 when a check fails. `[check]` runs the same on every start
     Check {
-        /// The seat; default: the folder's owner, else this session's seat, else default_seat
+        /// The seat; default: this session's seat, else the folder's owner, else default_seat
         seat: Option<String>,
         /// Print JSON (schema in docs/json.md); the exit code is the same
         #[arg(long)]
@@ -2192,7 +2192,8 @@ fn run(cmd: Cmd) -> Result<i32> {
             let cwd = std::env::current_dir()?;
             let seat = match &seat {
                 Some(name) => cfg.seat_named(name)?,
-                None => seat_here(&cfg, &cwd)
+                None => link::current_seat(&cfg)
+                    .or_else(|| seat_here(&cfg, &cwd))
                     .context("no seat for this folder; name one: `seat check <seat>`")?,
             };
             let lines = seatwise::check::now_for(&cfg, seat, &cwd, &exe);

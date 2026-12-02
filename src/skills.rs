@@ -179,6 +179,15 @@ impl State {
     }
 }
 
+/// Whether seatwise has put skills there, so that being behind is worth saying. Codex seats may share their skills
+/// folder with other tools, so only a file of ours counts for them.
+pub fn installed(seat: &Seat, exe: &Path, state: &State) -> bool {
+    match seat.agent {
+        Agent::Claude => !state.legacy.is_empty() || state.listed || target(seat).exists(),
+        Agent::Codex => files(seat, exe).iter().any(|(path, _)| path.exists()),
+    }
+}
+
 pub fn state(seat: &Seat, exe: &Path) -> State {
     let wanted = files(seat, exe);
     let skills = target(seat);

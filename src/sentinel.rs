@@ -552,7 +552,7 @@ fn save_report(findings: &[Finding]) {
     let _ = std::fs::write(dir().join("report.txt"), text);
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Fixed
+- `seat doctor` no longer reports seatwise skills as outdated for a Codex seat that never had them, only because
+  other tools use the shared `~/.agents/skills`.
 - `strictPluginOnlyCustomization` accepts `true` or a list of surfaces, as Claude Code documents; both were reported
   as invalid.
 - `seat init` no longer proposes a seat for a folder that only holds a `settings.json`, or for other tools' folders

@@ -1134,6 +1134,90 @@ fn seat_check_runs_every_check_by_hand_and_changes_nothing() {
 }
 
 #[test]
+fn seat_check_prefers_the_sessions_seat_and_creates_nothing() {
+    let e = setup();
+    let out = e
+        .seat("proj-b", &["check"])
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    let t = text(&out);
+    assert!(t.contains("seat a"), "{t}");
+    let folder = t.lines().find(|l| l.contains("folder")).unwrap();
+    assert!(folder.contains("fail"), "{t}");
+
+    let config = read(&e.config) + "\n[[seat]]\nname = \"fresh\"\nconfig_dir = \"~/.seat-fresh\"\n";
+    fs::write(&e.config, config).unwrap();
+    let t = text(&e.seat("start", &["check", "fresh"]).output().unwrap());
+    assert!(t.contains("fresh"), "{t}");
+    assert!(!e.home.join(".seat-fresh").exists(), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checked_start_caches_slow_results_and_never_waits_for_a_hung_agent() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = setup_with(
+        "[check]\nenabled = true\noutput = \"full\"\nchecks = [\"version\", \"doctor\"]\n",
+    );
+    let calls = e.home.join("version-calls");
+    let agent = |on_version: &str| {
+        let path = e.home.join("agent.sh");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo x >> '{}'; {on_version}; exit 0; fi\necho STARTED\n",
+            calls.display()
+        );
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let run = |path: &Path| {
+        let out = e
+            .seat("proj-a", &["run", "a"])
+            .env("SEATWISE_CLAUDE", path)
+            .output()
+            .unwrap();
+        text(&out)
+    };
+
+    // Slower than the budget: the version runs, the next slow check waits for a later start.
+    let path = agent("sleep 0.2; echo 2.1.334");
+    let t = run(&path);
+    assert!(
+        t.contains("claude 2.1.334") && t.contains("left for a later start"),
+        "{t}"
+    );
+    assert!(
+        t.contains("project  "),
+        "full shows what the session gets: {t}"
+    );
+    let t = run(&path);
+    assert!(
+        t.contains("claude 2.1.334") && !t.contains("left for a later start"),
+        "{t}"
+    );
+    assert_eq!(
+        read(&calls).lines().count(),
+        1,
+        "the version is reused: {t}"
+    );
+
+    // A changed config makes old results stale; an agent that never answers is given up on.
+    fs::write(&e.config, read(&e.config) + "\n# changed\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let t = run(&agent("exec sleep 60"));
+    assert!(t.contains("did not answer") && t.contains("STARTED"), "{t}");
+}
+
+#[test]
+fn check_interval_is_validated() {
+    let e = setup_with("[check]\ninterval = \"soon\"\n");
+    let out = e.seat("proj-a", &["check", "a"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(text(&out).contains("check.interval"), "{}", text(&out));
+}
+
+#[test]
 fn doctor_points_at_cross_session_messaging_between_seats() {
     let setting = "crossSessionInbound";
     // Enforcement off: one line of advice for the seats that say nothing about it.

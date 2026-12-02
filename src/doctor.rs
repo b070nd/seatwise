@@ -200,10 +200,7 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             }
         }
         let skills = crate::skills::state(seat, exe);
-        let has_some = !skills.legacy.is_empty()
-            || (skills.listed && seat.agent == Agent::Claude)
-            || crate::skills::target(seat).exists();
-        if has_some && !skills.current() {
+        if crate::skills::installed(seat, exe, &skills) && !skills.current() {
             out.push(Finding {
                 level: Level::Info,
                 message: format!("seat '{n}': seatwise skills {}", skills.summary()),

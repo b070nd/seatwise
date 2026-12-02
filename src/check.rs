@@ -3,15 +3,23 @@
 use crate::config::{
     Agent, CheckKind, CheckOutput, Config, Enforcement, Owner, Seat, parse_interval,
 };
-use crate::{claude, doctor, errln, guard, launch, paths, preset, runlog, sentinel, skills, usage};
+use crate::{
+    catalog, claude, doctor, errln, guard, launch, machine, paths, preset, runlog, sentinel,
+    skills, usage,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// The time a start gives to checks that aren't cached: once it is used up, the slow ones wait for a later start.
 const BUDGET: Duration = Duration::from_millis(50);
+/// A result that isn't ok is looked at again after this, even within the interval: it may have been fixed since.
+const RECHECK: u64 = 5 * 60;
+/// An agent that hasn't printed its version by then is given up on.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -39,13 +47,35 @@ pub struct Line {
     pub kind: CheckKind,
     pub status: Status,
     pub detail: String,
+    /// Not run, because the start's time was used up.
+    pub deferred: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Cached {
     at: u64,
+    /// The seatwise version and config the result belongs to.
+    stamp: String,
     status: Status,
     detail: String,
+}
+
+impl Cached {
+    fn keep(&self, every: Duration) -> u64 {
+        match self.status {
+            Status::Ok | Status::Skipped => every.as_secs(),
+            Status::Warn | Status::Fail => every.as_secs().min(RECHECK),
+        }
+    }
+
+    fn line(&self, kind: CheckKind) -> Line {
+        Line {
+            kind,
+            status: self.status,
+            detail: self.detail.clone(),
+            deferred: false,
+        }
+    }
 }
 
 type Cache = BTreeMap<String, Cached>;
@@ -58,10 +88,13 @@ struct Context<'a> {
     exe: &'a Path,
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+fn stamp() -> String {
+    let changed = std::fs::metadata(paths::config_file())
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("{} {changed}", env!("CARGO_PKG_VERSION"))
 }
 
 fn cache_file(seat: &Seat) -> PathBuf {
@@ -102,11 +135,12 @@ fn key(kind: CheckKind, dir: &Path) -> String {
     }
 }
 
-/// Runs `kinds`, in that order. With `reuse` (a start), slow checks come from the cache while it is fresh, and stale
-/// ones run, the longest unchecked first, only while the budget lasts.
+/// Runs `kinds` and lists them in that order. With `reuse` (a start), slow checks come from the cache while it is
+/// fresh, and stale ones run, the longest unchecked first, only while the budget lasts.
 fn run(c: &Context, kinds: &[CheckKind], reuse: Option<Duration>) -> Vec<Line> {
-    let started = Instant::now();
     let mut cache = load(c.seat);
+    let stamp = stamp();
+    let now = sentinel::now();
     let mut done: Vec<Option<Line>> = kinds.iter().map(|_| None).collect();
     let mut stale = Vec::new();
     for (i, &kind) in kinds.iter().enumerate() {
@@ -114,44 +148,43 @@ fn run(c: &Context, kinds: &[CheckKind], reuse: Option<Duration>) -> Vec<Line> {
             done[i] = Some(one(c, kind));
             continue;
         }
-        let entry = cache.get(&key(kind, c.dir));
+        let entry = cache.get(&key(kind, c.dir)).filter(|e| e.stamp == stamp);
         match (reuse, entry) {
-            (Some(every), Some(e)) if now() < e.at + every.as_secs() => {
-                done[i] = Some(Line {
-                    kind,
-                    status: e.status,
-                    detail: e.detail.clone(),
-                });
-            }
+            (Some(every), Some(e)) if now < e.at + e.keep(every) => done[i] = Some(e.line(kind)),
             _ => stale.push((entry.map_or(0, |e| e.at), i)),
         }
     }
     stale.sort();
-    let mut ran = false;
+    let started = Instant::now();
     for (_, i) in stale {
         let kind = kinds[i];
+        let key = key(kind, c.dir);
         if reuse.is_some() && started.elapsed() >= BUDGET {
-            done[i] = Some(Line {
-                kind,
-                status: Status::Skipped,
-                detail: "left for a later start".into(),
+            // An old result beats none: what failed then likely still does.
+            done[i] = Some(match cache.get(&key).filter(|e| e.stamp == stamp) {
+                Some(e) => e.line(kind),
+                None => Line {
+                    kind,
+                    status: Status::Skipped,
+                    detail: "left for a later start".into(),
+                    deferred: true,
+                },
             });
             continue;
         }
         let line = one(c, kind);
         cache.insert(
-            key(kind, c.dir),
+            key,
             Cached {
-                at: now(),
+                at: now,
+                stamp: stamp.clone(),
                 status: line.status,
                 detail: line.detail.clone(),
             },
         );
-        ran = true;
-        done[i] = Some(line);
-    }
-    if ran {
+        // After each one, so that interrupting a later check doesn't lose this result.
         save(c.seat, &cache);
+        done[i] = Some(line);
     }
     done.into_iter().flatten().collect()
 }
@@ -173,6 +206,7 @@ fn one(c: &Context, kind: CheckKind) -> Line {
         kind,
         status,
         detail,
+        deferred: false,
     }
 }
 
@@ -227,6 +261,11 @@ fn login(c: &Context) -> (Status, String) {
     }
     if usage::has_login(c.seat) {
         (Status::Ok, "signed in".into())
+    } else if claude::read_account(c.seat).is_none() {
+        (
+            Status::Warn,
+            format!("never signed in (`seat login {}`)", c.seat.name),
+        )
     } else {
         (
             Status::Fail,
@@ -240,10 +279,7 @@ fn login(c: &Context) -> (Status, String) {
 
 fn skill_state(c: &Context) -> (Status, String) {
     let state = skills::state(c.seat, c.exe);
-    let installed = !state.legacy.is_empty()
-        || (state.listed && c.seat.agent == Agent::Claude)
-        || skills::target(c.seat).exists();
-    if !installed {
+    if !skills::installed(c.seat, c.exe, &state) {
         (Status::Skipped, "seatwise skills not installed".into())
     } else if state.current() {
         (Status::Ok, "up to date".into())
@@ -266,22 +302,77 @@ fn version_in(text: &str) -> Option<&str> {
         .find(|w| w.split('.').count() == 3 && w.split('.').all(|n| !n.is_empty()))
 }
 
+/// What `--version` prints; `None` when it failed. Run without the seat's environment, so nothing is created for it.
+fn agent_version(c: &Context) -> anyhow::Result<Option<String>> {
+    let mut child = Command::new(launch::agent_binary(c.seat.agent)?)
+        .arg("--version")
+        .env(c.seat.agent.home_var(), c.seat.config_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + VERSION_TIMEOUT;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!(
+                "`{} --version` did not answer within {} s",
+                c.seat.agent.binary(),
+                VERSION_TIMEOUT.as_secs()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let out = child.wait_with_output()?;
+    Ok(out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
+fn numbers(version: &str) -> Vec<u32> {
+    version.split('.').filter_map(|n| n.parse().ok()).collect()
+}
+
+/// The session's settings that came in with a Claude Code newer than `have`.
+fn too_new(c: &Context, have: &str) -> Vec<String> {
+    let doc = preset::explain_doc(c.cfg, c.seat, c.dir, c.with);
+    doc["effective"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["key"].as_str())
+        .filter_map(|key| catalog::lookup(key.strip_prefix("env.").unwrap_or(key)))
+        .filter_map(|e| {
+            let since = e.since.as_deref()?;
+            (numbers(since) > numbers(have)).then(|| format!("{} needs {since}", e.name))
+        })
+        .collect()
+}
+
 fn version(c: &Context) -> (Status, String) {
     let ours = format!("seatwise {}", env!("CARGO_PKG_VERSION"));
-    let output = launch::seat_command(c.seat).and_then(|mut cmd| {
-        Ok(cmd
-            .arg("--version")
-            .stdin(std::process::Stdio::null())
-            .output()?)
-    });
     let agent = c.seat.agent.binary();
-    match output {
-        Ok(o) if o.status.success() => match version_in(&String::from_utf8_lossy(&o.stdout)) {
-            Some(v) => (Status::Ok, format!("{ours}, {agent} {v}")),
-            None => (Status::Ok, format!("{ours}, {agent} version unknown")),
-        },
-        Ok(_) => (Status::Warn, format!("{ours}; `{agent} --version` failed")),
-        Err(e) => (Status::Fail, format!("{ours}; {e:#}")),
+    let printed = match agent_version(c) {
+        Ok(Some(text)) => text,
+        Ok(None) => return (Status::Warn, format!("{ours}; `{agent} --version` failed")),
+        Err(e) => return (Status::Fail, format!("{ours}; {e:#}")),
+    };
+    let Some(v) = version_in(&printed) else {
+        return (Status::Ok, format!("{ours}, {agent} version unknown"));
+    };
+    let newer = match c.seat.agent {
+        Agent::Claude => too_new(c, v),
+        Agent::Codex => Vec::new(),
+    };
+    if newer.is_empty() {
+        (Status::Ok, format!("{ours}, {agent} {v}"))
+    } else {
+        (
+            Status::Warn,
+            format!("{ours}, {agent} {v} is too old: {}", newer.join(", ")),
+        )
     }
 }
 
@@ -383,17 +474,14 @@ pub fn line(l: &Line) -> String {
 
 pub fn json_doc(seat: &Seat, dir: &Path, lines: &[Line]) -> Value {
     json!({
-        "schema": 1,
+        "schema": machine::SCHEMA,
         "seat": seat.name,
         "path": dir.display().to_string(),
         "checks": lines
             .iter()
             .map(|l| json!({
                 "name": l.kind.as_str(),
-                "status": match l.status {
-                    Status::Skipped => "skipped",
-                    s => s.as_str(),
-                },
+                "status": l.status,
                 "detail": l.detail,
             }))
             .collect::<Vec<_>>(),
@@ -418,10 +506,7 @@ fn report(seat: &Seat, output: CheckOutput, lines: &[Line]) -> Vec<String> {
                     parts.push(format!("{n} {what}"));
                 }
             }
-            let later = lines
-                .iter()
-                .filter(|l| l.status == Status::Skipped && l.detail.starts_with("left"))
-                .count();
+            let later = lines.iter().filter(|l| l.deferred).count();
             if later > 0 {
                 parts.push(format!("{later} left for a later start"));
             }
@@ -456,7 +541,16 @@ pub fn on_start(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) {
         exe: &exe,
     };
     let lines = run(&c, &options.checks, Some(every));
-    for l in report(seat, options.output, &lines) {
+    let mut shown = Vec::new();
+    if options.output == CheckOutput::Full {
+        shown.extend(
+            preset::explain(cfg, seat, dir, with)
+                .lines()
+                .map(str::to_owned),
+        );
+    }
+    shown.extend(report(seat, options.output, &lines));
+    for l in shown {
         errln!("seat: check: {l}");
     }
     runlog::line(&format!(

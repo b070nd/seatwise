@@ -406,8 +406,9 @@ warn  doctor    0 error(s), 1 warning(s) (`seat doctor`)
 ok    sentinel  no suggestions
 ```
 
-The seat is the one you name, else the folder's owner, else the session's seat, else `default_seat`. It only reads;
-every warning or failure names the command to look at or fix it.
+The seat is the one you name, else the session's seat, else the folder's owner, else `default_seat`. It changes
+nothing in the seat (it only refreshes its own cache of slow results); a warning or failure names the command to look
+at or fix it. `version` also warns when the session would use a setting your Claude Code is too old for.
 
 To have every `seat run` do the same, turn it on (it is off by default):
 
@@ -423,10 +424,12 @@ name = "personal"
 check = { output = "quiet" }   # a seat can override enabled, checks and output
 ```
 
-A start never waits for it or fails because of it: refusing stays the guard's job. Cached and cheap checks are always
-shown; slow ones run, the longest unchecked first, while a 50 ms budget lasts, so a start runs at most one that
-overruns it and leaves the others for later starts. The cache holds statuses and messages, in seatwise's data folder.
-It never runs from `seat shell-init`.
+It never fails a start: refusing stays the guard's job. Cheap checks run every time. Slow ones are reused for
+`interval` (5 minutes at most when they weren't ok, and until the config or seatwise changes); stale ones run, the
+longest unchecked first, while a 50 ms budget lasts, so a start adds at most one check that overruns it and leaves
+the others for later. An agent that doesn't print its version within 3 s is given up on. `full` also prints what
+`seat explain` would. The cache holds statuses and messages, in seatwise's data folder. Nothing runs from
+`seat shell-init`.
 
 ### Status line
 
