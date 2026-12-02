@@ -2380,7 +2380,8 @@ fn skills_install_into_the_seat_with_the_binary_path() {
     assert!(
         e.home
             .join(".seat-a/plugins/installed_plugins.json")
-            .is_file()
+            .is_file(),
+        "{out}"
     );
     assert!(
         !skill.contains("{{seat}}") && skill.contains(env!("CARGO_BIN_EXE_seat")),
