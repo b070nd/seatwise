@@ -11,6 +11,47 @@ struct Env {
     fake_claude: PathBuf,
 }
 
+// Executables are put in place by another process. Were this one to hold the file open for writing, a test thread
+// starting a program at that moment would keep it open a little longer, and on Linux running it then fails with
+// "Text file busy".
+
+/// A copy of the `seat` binary at `to`.
+fn copy_seat(to: &Path) {
+    let from = env!("CARGO_BIN_EXE_seat");
+    // Windows has no such failure, and no `cp`.
+    if cfg!(windows) {
+        fs::copy(from, to).unwrap();
+    } else {
+        assert!(
+            Command::new("cp")
+                .arg(from)
+                .arg(to)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+/// An executable script at `path`.
+#[cfg(unix)]
+fn executable(path: &Path, content: impl AsRef<[u8]>) {
+    use std::io::Write;
+    let mut child = Command::new("sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(content.as_ref())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 /// The air-gap setup: strict enforcement, snapshots on.
 fn setup() -> Env {
     setup_with(
@@ -78,7 +119,7 @@ fn setup_with(top: &str) -> Env {
     .unwrap();
     // The seat binary acts as a fake claude when named `fake-claude` (prints what it was given). Same on every OS.
     let fake_claude = home.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_seat"), &fake_claude).unwrap();
+    copy_seat(&fake_claude);
     Env {
         _tmp: tmp,
         home,
@@ -1160,7 +1201,6 @@ fn seat_check_prefers_the_sessions_seat_and_creates_nothing() {
 #[cfg(unix)]
 #[test]
 fn a_checked_start_caches_slow_results_and_never_waits_for_a_hung_agent() {
-    use std::os::unix::fs::PermissionsExt;
     let e = setup_with(
         "[check]\nenabled = true\noutput = \"full\"\nchecks = [\"version\", \"doctor\"]\n",
     );
@@ -1171,8 +1211,7 @@ fn a_checked_start_caches_slow_results_and_never_waits_for_a_hung_agent() {
             "#!/bin/sh\nif [ \"$1\" = --version ]; then echo x >> '{}'; {on_version}; exit 0; fi\necho STARTED\n",
             calls.display()
         );
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        executable(&path, script);
         path
     };
     let run = |path: &Path| {
@@ -1664,11 +1703,10 @@ fn usage_reads_the_seats_own_login_and_never_prints_it() {
 /// A folder with a fake `name` that notes the config folder and arguments it got, then answers like ccusage.
 #[cfg(unix)]
 fn fake_history_tool(e: &Env, dir: &str, name: &str, log: &std::path::Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let bin = e.home.join(dir);
     fs::create_dir_all(&bin).unwrap();
     let file = bin.join(name);
-    fs::write(
+    executable(
         &file,
         format!(
             "#!/bin/sh\necho \"$CLAUDE_CONFIG_DIR $DO_NOT_TRACK $*\" >> '{}'\n\
@@ -1676,9 +1714,7 @@ fn fake_history_tool(e: &Env, dir: &str, name: &str, log: &std::path::Path) -> P
              {{\"date\":\"2020-01-03\",\"inputTokens\":300,\"outputTokens\":200,\"totalCost\":0.25}}]}}'\n",
             log.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     bin
 }
 
@@ -2410,7 +2446,7 @@ fn codex_seats_get_their_own_home_hooks_and_guard() {
     let fake_codex = e
         .home
         .join(format!("fake-codex{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_seat"), &fake_codex).unwrap();
+    copy_seat(&fake_codex);
 
     let out = e
         .seat("proj-c", &["run", "auto"])
@@ -2685,22 +2721,19 @@ fn desktop_starts_each_seat_once_with_its_own_data_folder_and_environment() {
 #[cfg(unix)]
 #[test]
 fn desktop_quit_and_restart_ask_the_seats_window_to_quit_and_wait_for_it() {
-    use std::os::unix::fs::PermissionsExt;
     let e = setup_with("");
     let ps = e.home.join("ps.txt");
     let killed = e.home.join("killed.txt");
     // The stand-in for `kill`: records its arguments, and the window goes (the process list empties).
     let kill = e.home.join("fake-kill");
-    fs::write(
+    executable(
         &kill,
         format!(
             "#!/bin/sh\necho \"$@\" >> '{}'\n: > '{}'\n",
             killed.display(),
             ps.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&kill, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let support = e.home.join("Library/Application Support");
     let desktop = |args: &[&str], processes: &str| {
         fs::write(&ps, processes).unwrap();
@@ -3650,16 +3683,13 @@ fn config_from_a_newer_seatwise_is_refused() {
 #[cfg(unix)]
 #[test]
 fn sessions_keep_the_computer_awake_unless_turned_off() {
-    use std::os::unix::fs::PermissionsExt;
     let e = setup_with("");
     let log = e.home.join("caffeinate.txt");
     let stand_in = e.home.join("fake-caffeinate");
-    fs::write(
+    executable(
         &stand_in,
         format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display()),
-    )
-    .unwrap();
-    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let run = || {
         let out = e
             .seat("proj-a", &["run", "a"])
@@ -4039,11 +4069,9 @@ fn seats_hand_tasks_along_a_chain_ask_for_rules_and_pause() {
 #[cfg(unix)]
 #[test]
 fn vault_values_reach_connectors_and_never_the_config_or_the_seats_files() {
-    use std::os::unix::fs::PermissionsExt;
     let e = team_env();
     let server = e.home.join("fake-server");
-    fs::write(&server, "#!/bin/sh\necho \"T=$T ARGS=$*\"\n").unwrap();
-    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&server, "#!/bin/sh\necho \"T=$T ARGS=$*\"\n");
     let cfg = fs::read_to_string(&e.config).unwrap();
     fs::write(
         &e.config,
@@ -4963,9 +4991,8 @@ fn team_assign_warns_when_the_folder_guard_would_block_the_seat() {
 /// A claude that does the quickstart's task when asked to, and is the plain fake otherwise.
 #[cfg(unix)]
 fn working_claude(e: &Env) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let script = e.home.join("working-claude");
-    fs::write(
+    executable(
         &script,
         format!(
             r#"#!/bin/sh
@@ -4983,9 +5010,7 @@ exec '{fake}' "$@"
             seat = env!("CARGO_BIN_EXE_seat"),
             fake = e.fake_claude.display(),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     script
 }
 
@@ -5768,7 +5793,7 @@ fn handoff_on_a_codex_seat_gets_the_brief_as_its_first_prompt() {
     let fake_codex = e
         .home
         .join(format!("fake-codex{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_seat"), &fake_codex).unwrap();
+    copy_seat(&fake_codex);
     let t = ok(&e
         .seat("start", &["run", "--handoff", &id, "x"])
         .env("SEATWISE_CODEX", &fake_codex)
@@ -6140,7 +6165,6 @@ fn a_task_worktree_never_copies_another_seats_folder_past_the_guard() {
 #[cfg(unix)]
 #[test]
 fn making_a_task_worktree_runs_nothing_the_repository_configures() {
-    use std::os::unix::fs::PermissionsExt;
     let e = team_env();
     let project = e.home.join("proj-b");
     repo_at(&project);
@@ -6157,8 +6181,7 @@ fn making_a_task_worktree_runs_nothing_the_repository_configures() {
         ],
     );
     let hook = project.join(".git/hooks/post-checkout");
-    fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
     // Hooks named in the config, which newer git runs wherever core.hooksPath points.
     for event in ["post-checkout", "reference-transaction"] {
         let name = format!("hook.mark-{event}.command");
@@ -6784,9 +6807,8 @@ fn a_file_linked_from_elsewhere_is_not_copied() {
 /// A claude that runs `body` in the task's folder, then finishes the task (`done` unless the body ends first).
 #[cfg(unix)]
 fn task_claude(e: &Env, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let script = e.home.join("task-claude");
-    fs::write(
+    executable(
         &script,
         format!(
             r#"#!/bin/sh
@@ -6807,9 +6829,7 @@ exec '{fake}' "$@"
             seat = env!("CARGO_BIN_EXE_seat"),
             fake = e.fake_claude.display(),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     script
 }
 
@@ -6859,7 +6879,6 @@ fn commits_on(project: &Path, id: &str) -> String {
 #[cfg(unix)]
 #[test]
 fn team_work_commit_commits_what_a_finished_task_left() {
-    use std::os::unix::fs::PermissionsExt;
     let hooks = |project: &Path| {
         for name in [
             "pre-commit",
@@ -6869,15 +6888,13 @@ fn team_work_commit_commits_what_a_finished_task_left() {
         ] {
             let hook = project.join(".git/hooks").join(name);
             fs::create_dir_all(hook.parent().unwrap()).unwrap();
-            fs::write(
+            executable(
                 &hook,
                 format!(
                     "#!/bin/sh\ntouch '{}'\n",
                     project.join("../hook-ran").display()
                 ),
-            )
-            .unwrap();
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            );
         }
         fs::write(project.join("gone.txt"), "x\n").unwrap();
         git(
@@ -7488,7 +7505,7 @@ impl Env {
         let dir = self.home.join(AWKWARD);
         fs::create_dir_all(&dir).unwrap();
         let exe = dir.join(format!("seat{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(env!("CARGO_BIN_EXE_seat"), &exe).unwrap();
+        copy_seat(&exe);
         exe
     }
 
@@ -7927,11 +7944,9 @@ fn an_interval_too_large_to_count_is_refused() {
 #[cfg(unix)]
 #[test]
 fn the_version_check_does_not_wait_for_what_the_agent_leaves_behind() {
-    use std::os::unix::fs::PermissionsExt;
     let e = setup();
     let agent = e.home.join("agent.sh");
-    fs::write(&agent, "#!/bin/sh\necho 2.1.334\nsleep 30 &\n").unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&agent, "#!/bin/sh\necho 2.1.334\nsleep 30 &\n");
     let started = std::time::Instant::now();
     let t = text(
         &e.seat("proj-a", &["check", "a"])
