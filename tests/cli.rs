@@ -1061,6 +1061,79 @@ fn add_from_copies_setup_but_not_identity() {
 }
 
 #[test]
+fn check_is_off_until_enabled_and_then_reports_at_start() {
+    let e = setup_with("");
+    let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(!t.contains("check:"), "{t}");
+    assert!(!e.home.join("data/check").exists());
+
+    let e = setup_with("[check]\nenabled = true\n");
+    let out = e.seat("proj-a", &["run", "a"]).output().unwrap();
+    let t = text(&out);
+    assert!(out.status.success(), "{t}");
+    assert!(t.contains("seat: check: seat a") && t.contains("ok"), "{t}");
+    assert!(t.contains("ARGS="), "the agent still starts: {t}");
+    assert!(e.home.join("data/check/a.json").exists(), "{t}");
+
+    // A per-seat override: quiet says only what is wrong; seat b is signed into another org than pinned.
+    let config = read(&e.config).replace(
+        r#"link = "copy""#,
+        "link = \"copy\"\ncheck = { output = \"quiet\", checks = [\"folder\", \"identity\"] }",
+    );
+    fs::write(&e.config, config).unwrap();
+    let t = text(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    let lines: Vec<&str> = t.lines().filter(|l| l.contains("check:")).collect();
+    assert_eq!(lines.len(), 1, "{t}");
+    assert!(
+        lines[0].contains("identity") && lines[0].contains("another org"),
+        "{t}"
+    );
+
+    let config = read(&e.config).replace(r#"output = "quiet""#, "enabled = false");
+    fs::write(&e.config, config).unwrap();
+    let t = text(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    assert!(!t.contains("check:"), "{t}");
+}
+
+#[test]
+fn seat_check_runs_every_check_by_hand_and_changes_nothing() {
+    let e = setup();
+    let out = e
+        .seat("proj-a", &["check", "a", "--json"])
+        .output()
+        .unwrap();
+    let t = text(&out);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect(&t);
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["seat"], "a");
+    let checks = v["checks"].as_array().unwrap();
+    let names: Vec<&str> = checks.iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "seat", "folder", "identity", "login", "skills", "version", "hooks", "settings",
+            "doctor", "sentinel"
+        ]
+    );
+    let status = |name: &str| checks.iter().find(|c| c["name"] == name).unwrap()["status"].clone();
+    assert_eq!(status("folder"), "ok", "{t}");
+    assert_eq!(status("login"), "ok", "{t}");
+    assert_eq!(status("hooks"), "fail", "strict without hooks: {t}");
+    assert_eq!(out.status.code(), Some(1), "{t}");
+    assert!(!e.home.join(".seat-a/settings.json").exists(), "{t}");
+
+    // The seat comes from the folder when none is named, and another seat's folder fails.
+    let t = text(&e.seat("proj-b", &["check"]).output().unwrap());
+    assert!(t.contains("seat b"), "{t}");
+    let t = text(&e.seat("proj-b", &["check", "a"]).output().unwrap());
+    let folder = t.lines().find(|l| l.contains("folder")).unwrap();
+    assert!(
+        folder.contains("fail") && folder.contains("belongs to seat 'b'"),
+        "{t}"
+    );
+}
+
+#[test]
 fn doctor_points_at_cross_session_messaging_between_seats() {
     let setting = "crossSessionInbound";
     // Enforcement off: one line of advice for the seats that say nothing about it.

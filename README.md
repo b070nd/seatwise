@@ -64,6 +64,7 @@ seatwise fixes all three. If you only need to switch accounts, a shell alias is 
 
 **See everything**
 - `seat doctor` finds what is wrong and fixes most of it. `seat explain` shows why a session runs the way it does.
+- `seat check` looks one seat over before you work with it; `[check]` can run it on every start.
 - `seat usage` shows how much of each plan's limits is used, and `seat statusline install` puts the seat and its
   limits under the prompt.
 - `seat tui`: one full-screen app for all of it. Use the mouse or the keys: click, scroll, right-click for a menu, and

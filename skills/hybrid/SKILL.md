@@ -8,7 +8,16 @@ description: Set up the command-line workflow for the current project next to th
 The user works in the desktop app and wants the CLI for the same project on the same seat. `seat hybrid` does the
 setup and opens the terminal. It refuses to cross into another seat's folders.
 
-1. Get the plan; this changes nothing:
+1. Look the seat over; this changes nothing:
+
+   ```sh
+   "{{seat}}" check
+   ```
+
+   Pass on its `fail` and `warn` lines, with the command each one names. It exits 1 when a check fails; carry on to
+   the next step all the same, which refuses on its own what mustn't happen.
+
+2. Get the plan; this changes nothing either:
 
    ```sh
    "{{seat}}" hybrid --json
@@ -18,13 +27,13 @@ setup and opens the terminal. It refuses to cross into another seat's folders.
    each `ok`, `change` or `open`), and in `choices` only what is still up to the user. Steps marked `change` (the
    seat's skills, for one) happen without asking.
 
-2. Ask the user about each entry in `choices`, and nothing else. Offer its `options` with their `label`s; an option
+3. Ask the user about each entry in `choices`, and nothing else. Offer its `options` with their `label`s; an option
    with `"experimental": true` turns on experimental Claude Code features (`--with experimental` is Code Mode), so
    say so. Each option's `flag` is what to add to the command; an option without a flag leaves that step as it is.
    The options are already checked: only settings Claude Code takes for that kind of session are offered. If
    `choices` is empty, go straight on.
 
-3. Run it with the chosen flags:
+4. Run it with the chosen flags:
 
    ```sh
    "{{seat}}" hybrid [--link] [--preset <name>] [--with <profile>]
@@ -36,7 +45,7 @@ setup and opens the terminal. It refuses to cross into another seat's folders.
    terminal window the report's `terminal` step holds the command. Run that line with the tool, in a new tab in the
    project folder (a full absolute path), unchanged.
 
-4. Pass on the report. The terminal session starts fresh and doesn't see this conversation: offer a short summary
+5. Pass on the report. The terminal session starts fresh and doesn't see this conversation: offer a short summary
    of the current task that the user can paste there.
 
 Never pass `--seat` unless the user names a seat. If the command refuses (another seat's folder, a disabled seat),

@@ -89,6 +89,14 @@ preset_apply = "session"
 # sources = ["user", "local"]        # ignore the project's own .claude/settings.json here
 # apply = "project"
 
+# Look the seat over on every `seat run` (the same as `seat check`). It only reports, and never stops a start.
+# [check]
+# enabled = true                     # default false
+# output = "summary"                 # quiet (only problems) | summary | full
+# interval = "1h"                    # how long slow results (login, version, doctor, sentinel) are reused
+# checks = ["seat", "folder", "identity", "login", "skills", "version", "hooks", "settings", "doctor", "sentinel"]
+# A seat can override it in its [[seat]]: check = { enabled = false }
+
 # The sentinel looks for settings that cost more than they need to (`seat sentinel rules`). It only reports.
 [sentinel]
 enabled = false                      # check when a seat starts, at most once per interval

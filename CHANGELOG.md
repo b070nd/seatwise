@@ -14,6 +14,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
 
 ### Added
+- `seat check [seat] [--json]`: looks a seat over for the current folder (folder, account, login, skills, versions,
+  hooks, settings, doctor, sentinel). With `[check] enabled = true` (off by default; per-seat override) `seat run`
+  prints the same, within a small time budget and without ever stopping a start. The hybrid skill runs it first.
 - `seat statusline`: a status line for Claude Code showing the seat, its preset or profile, and the 5-hour, weekly and
   context use Claude Code passes in. `seat statusline install <seat>` sets it up for a seat and keeps a status line that
   was there running behind it (`--then`); `uninstall` puts it back.

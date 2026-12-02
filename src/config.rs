@@ -293,6 +293,104 @@ pub struct Group {
     pub enabled: bool,
 }
 
+fn is_default_check(o: &CheckOptions) -> bool {
+    *o == CheckOptions::default()
+}
+
+/// One thing `seat check` looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckKind {
+    Seat,
+    Folder,
+    Identity,
+    Login,
+    Skills,
+    Version,
+    Hooks,
+    Settings,
+    Doctor,
+    Sentinel,
+}
+
+impl CheckKind {
+    pub const ALL: [CheckKind; 10] = [
+        CheckKind::Seat,
+        CheckKind::Folder,
+        CheckKind::Identity,
+        CheckKind::Login,
+        CheckKind::Skills,
+        CheckKind::Version,
+        CheckKind::Hooks,
+        CheckKind::Settings,
+        CheckKind::Doctor,
+        CheckKind::Sentinel,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckKind::Seat => "seat",
+            CheckKind::Folder => "folder",
+            CheckKind::Identity => "identity",
+            CheckKind::Login => "login",
+            CheckKind::Skills => "skills",
+            CheckKind::Version => "version",
+            CheckKind::Hooks => "hooks",
+            CheckKind::Settings => "settings",
+            CheckKind::Doctor => "doctor",
+            CheckKind::Sentinel => "sentinel",
+        }
+    }
+}
+
+/// How much a checked start says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckOutput {
+    /// Only what is wrong.
+    Quiet,
+    /// One line, plus what is wrong.
+    #[default]
+    Summary,
+    /// Every check.
+    Full,
+}
+
+/// `[check]`: what a start looks at before the agent runs. It only reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CheckOptions {
+    /// Check on `seat run`. `seat check` works either way.
+    pub enabled: bool,
+    pub checks: Vec<CheckKind>,
+    pub output: CheckOutput,
+    /// How long the result of a slow check (login, version, doctor, sentinel) is reused: "30m", "1h", "1d".
+    pub interval: String,
+}
+
+impl Default for CheckOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            checks: CheckKind::ALL.to_vec(),
+            output: CheckOutput::Summary,
+            interval: "1h".into(),
+        }
+    }
+}
+
+/// A seat's own `check`: what it sets replaces the `[check]` value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeatCheck {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<CheckKind>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<CheckOutput>,
+}
+
 /// The sentinel: deterministic checks for settings that cost more than they should.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -414,6 +512,8 @@ pub struct Config {
     pub preset_apply: Apply,
     #[serde(default)]
     pub sentinel: SentinelOptions,
+    #[serde(default, skip_serializing_if = "is_default_check")]
+    pub check: CheckOptions,
     /// When Claude Code compacts the conversation, enforced on every Claude seat: a tier (`sharp`, `standard`,
     /// `lazy`) or a token count. A seat can override it. Unset: Claude Code's own setting stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -530,6 +630,9 @@ pub struct Seat {
     /// The desktop app for this seat (macOS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop: Option<Desktop>,
+    /// Overrides parts of `[check]` for this seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<SeatCheck>,
 }
 
 /// A compaction tier or token count: `compact = "sharp"`, `compact = "250k"` or `compact = 250000`.
@@ -595,6 +698,7 @@ impl Default for Seat {
             sandbox: None,
             link: None,
             desktop: None,
+            check: None,
         }
     }
 }
@@ -816,6 +920,12 @@ impl Config {
                 bail!("seat '{}': unknown profile '{p}'", seat.name);
             }
         }
+        if parse_interval(&self.check.interval).is_none() {
+            bail!(
+                "check.interval '{}' must look like 30m, 6h or 1d",
+                self.check.interval
+            );
+        }
         if parse_interval(&self.sentinel.interval).is_none() {
             bail!(
                 "sentinel.interval '{}' must look like 30m, 6h or 1d",
@@ -910,6 +1020,19 @@ impl Config {
                 .map(|p| p.join("shared"))
                 .unwrap_or_else(|| paths::home().join("seatwise-shared")),
         }
+    }
+
+    /// `[check]` as it applies to `seat`.
+    pub fn check_of(&self, seat: &Seat) -> CheckOptions {
+        let mut o = self.check.clone();
+        if let Some(s) = &seat.check {
+            o.enabled = s.enabled.unwrap_or(o.enabled);
+            o.output = s.output.unwrap_or(o.output);
+            if let Some(c) = &s.checks {
+                o.checks = c.clone();
+            }
+        }
+        o
     }
 
     /// The enforcement level that applies to `seat`.

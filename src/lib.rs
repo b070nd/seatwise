@@ -4,6 +4,7 @@
 pub mod blueprint;
 pub mod board;
 pub mod catalog;
+pub mod check;
 pub mod claude;
 pub mod compact;
 pub mod config;

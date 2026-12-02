@@ -38,6 +38,7 @@ One module per concern, in `src/`:
 | `privacy` | Redaction of account identifiers whenever an agent may read seatwise's output |
 | `init` | Finding existing config folders and proposing a config |
 | `status`, `doctor`, `ps` | `seat list`, `seat doctor`, `seat ps` |
+| `check` | `seat check` and the opt-in `[check]` report on start; slow results are cached per seat |
 | `statusline` | Claude Code's status line for a seat, and the opt-in `statusLine` entry in its settings |
 | `link` | Where a seat's links go |
 | `shell`, `shim` | The shell commands (generated per seat and alias, and your own `[command.*]`) that `seat shell-init` defines and `seat command` lists, and the optional `claude` command that runs `seat run auto` |

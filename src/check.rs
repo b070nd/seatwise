@@ -1,0 +1,479 @@
+//! `seat check`, and the opt-in report a start prints (`[check]`). It only reads and reports: refusing is the guard's job.
+
+use crate::config::{
+    Agent, CheckKind, CheckOutput, Config, Enforcement, Owner, Seat, parse_interval,
+};
+use crate::{claude, doctor, errln, guard, launch, paths, preset, runlog, sentinel, skills, usage};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The time a start gives to checks that aren't cached: once it is used up, the slow ones wait for a later start.
+const BUDGET: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Ok,
+    Warn,
+    Fail,
+    /// Not run this time, or not something this seat has.
+    Skipped,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Warn => "warn",
+            Status::Fail => "fail",
+            Status::Skipped => "skip",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Line {
+    pub kind: CheckKind,
+    pub status: Status,
+    pub detail: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cached {
+    at: u64,
+    status: Status,
+    detail: String,
+}
+
+type Cache = BTreeMap<String, Cached>;
+
+struct Context<'a> {
+    cfg: &'a Config,
+    seat: &'a Seat,
+    dir: &'a Path,
+    with: &'a [String],
+    exe: &'a Path,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn cache_file(seat: &Seat) -> PathBuf {
+    paths::data_dir()
+        .join("check")
+        .join(format!("{}.json", seat.name))
+}
+
+fn load(seat: &Seat) -> Cache {
+    std::fs::read_to_string(cache_file(seat))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save(seat: &Seat, cache: &Cache) {
+    let file = cache_file(seat);
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string(cache) {
+        let _ = std::fs::write(file, text);
+    }
+}
+
+fn slow(kind: CheckKind) -> bool {
+    matches!(
+        kind,
+        CheckKind::Login | CheckKind::Version | CheckKind::Doctor | CheckKind::Sentinel
+    )
+}
+
+/// The sentinel looks at the project too, so its result belongs to a folder.
+fn key(kind: CheckKind, dir: &Path) -> String {
+    match kind {
+        CheckKind::Sentinel => format!("{} {}", kind.as_str(), preset::project_root(dir).display()),
+        _ => kind.as_str().to_string(),
+    }
+}
+
+/// Runs `kinds`, in that order. With `reuse` (a start), slow checks come from the cache while it is fresh, and stale
+/// ones run, the longest unchecked first, only while the budget lasts.
+fn run(c: &Context, kinds: &[CheckKind], reuse: Option<Duration>) -> Vec<Line> {
+    let started = Instant::now();
+    let mut cache = load(c.seat);
+    let mut done: Vec<Option<Line>> = kinds.iter().map(|_| None).collect();
+    let mut stale = Vec::new();
+    for (i, &kind) in kinds.iter().enumerate() {
+        if !slow(kind) {
+            done[i] = Some(one(c, kind));
+            continue;
+        }
+        let entry = cache.get(&key(kind, c.dir));
+        match (reuse, entry) {
+            (Some(every), Some(e)) if now() < e.at + every.as_secs() => {
+                done[i] = Some(Line {
+                    kind,
+                    status: e.status,
+                    detail: e.detail.clone(),
+                });
+            }
+            _ => stale.push((entry.map_or(0, |e| e.at), i)),
+        }
+    }
+    stale.sort();
+    let mut ran = false;
+    for (_, i) in stale {
+        let kind = kinds[i];
+        if reuse.is_some() && started.elapsed() >= BUDGET {
+            done[i] = Some(Line {
+                kind,
+                status: Status::Skipped,
+                detail: "left for a later start".into(),
+            });
+            continue;
+        }
+        let line = one(c, kind);
+        cache.insert(
+            key(kind, c.dir),
+            Cached {
+                at: now(),
+                status: line.status,
+                detail: line.detail.clone(),
+            },
+        );
+        ran = true;
+        done[i] = Some(line);
+    }
+    if ran {
+        save(c.seat, &cache);
+    }
+    done.into_iter().flatten().collect()
+}
+
+fn one(c: &Context, kind: CheckKind) -> Line {
+    let (status, detail) = match kind {
+        CheckKind::Seat => seat_line(c),
+        CheckKind::Folder => folder(c),
+        CheckKind::Identity => identity(c),
+        CheckKind::Login => login(c),
+        CheckKind::Skills => skill_state(c),
+        CheckKind::Version => version(c),
+        CheckKind::Hooks => hooks(c),
+        CheckKind::Settings => settings(c),
+        CheckKind::Doctor => doctor_findings(c),
+        CheckKind::Sentinel => suggestions(c),
+    };
+    Line {
+        kind,
+        status,
+        detail,
+    }
+}
+
+fn seat_line(c: &Context) -> (Status, String) {
+    (
+        Status::Ok,
+        format!(
+            "{} ({}, enforcement {})",
+            c.seat.name,
+            c.seat.agent.as_str(),
+            c.cfg.enforcement_of(c.seat).as_str()
+        ),
+    )
+}
+
+fn folder(c: &Context) -> (Status, String) {
+    let here = paths::contract(c.dir);
+    let strict = c.cfg.enforcement_of(c.seat) == Enforcement::Strict;
+    let wrong = if strict { Status::Fail } else { Status::Warn };
+    match crate::folders::owner_of(c.cfg, c.dir) {
+        Some(Owner::Any) => (Status::Ok, format!("{here} is shared")),
+        Some(Owner::Seat(s)) if s == c.seat.name => (Status::Ok, format!("{here} is its own")),
+        None if c.cfg.enforcement_of(c.seat) == Enforcement::Off => {
+            (Status::Ok, format!("{here} is not assigned to a seat"))
+        }
+        _ => match guard::check_start(c.cfg, c.seat, c.dir) {
+            Ok(()) => (Status::Ok, here),
+            Err(r) => (wrong, r.to_string()),
+        },
+    }
+}
+
+fn identity(c: &Context) -> (Status, String) {
+    let Some(a) = claude::read_account(c.seat) else {
+        return (
+            Status::Warn,
+            format!("not signed in (`seat login {}`)", c.seat.name),
+        );
+    };
+    if c.seat.org_uuid.is_none() && c.seat.email.is_none() {
+        return (Status::Ok, "nothing pinned".into());
+    }
+    match guard::check_identity(c.seat, a.org_uuid.as_deref(), a.email.as_deref()) {
+        Ok(()) => (Status::Ok, "matches the pin".into()),
+        Err(r) => (Status::Fail, r.to_string()),
+    }
+}
+
+fn login(c: &Context) -> (Status, String) {
+    if c.seat.agent != Agent::Claude {
+        return (Status::Skipped, "Claude Code seats only".into());
+    }
+    if usage::has_login(c.seat) {
+        (Status::Ok, "signed in".into())
+    } else {
+        (
+            Status::Fail,
+            format!(
+                "no login for its config folder (`seat login {}`)",
+                c.seat.name
+            ),
+        )
+    }
+}
+
+fn skill_state(c: &Context) -> (Status, String) {
+    let state = skills::state(c.seat, c.exe);
+    let installed = !state.legacy.is_empty()
+        || (state.listed && c.seat.agent == Agent::Claude)
+        || skills::target(c.seat).exists();
+    if !installed {
+        (Status::Skipped, "seatwise skills not installed".into())
+    } else if state.current() {
+        (Status::Ok, "up to date".into())
+    } else {
+        (
+            Status::Warn,
+            format!(
+                "{} (`seat skills install {}`)",
+                state.summary(),
+                c.seat.name
+            ),
+        )
+    }
+}
+
+/// The first `1.2.3` in the agent's `--version`.
+fn version_in(text: &str) -> Option<&str> {
+    text.split(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
+        .map(|w| w.trim_matches('.'))
+        .find(|w| w.split('.').count() == 3 && w.split('.').all(|n| !n.is_empty()))
+}
+
+fn version(c: &Context) -> (Status, String) {
+    let ours = format!("seatwise {}", env!("CARGO_PKG_VERSION"));
+    let output = launch::seat_command(c.seat).and_then(|mut cmd| {
+        Ok(cmd
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .output()?)
+    });
+    let agent = c.seat.agent.binary();
+    match output {
+        Ok(o) if o.status.success() => match version_in(&String::from_utf8_lossy(&o.stdout)) {
+            Some(v) => (Status::Ok, format!("{ours}, {agent} {v}")),
+            None => (Status::Ok, format!("{ours}, {agent} version unknown")),
+        },
+        Ok(_) => (Status::Warn, format!("{ours}; `{agent} --version` failed")),
+        Err(e) => (Status::Fail, format!("{ours}; {e:#}")),
+    }
+}
+
+fn hooks(c: &Context) -> (Status, String) {
+    let level = c.cfg.enforcement_of(c.seat);
+    let state = claude::hook_state(c.seat, c.exe);
+    let fix = format!("`seat install-hooks {}`", c.seat.name);
+    match (level, state) {
+        (Enforcement::Off, claude::HookState::Missing) => {
+            (Status::Ok, "none, enforcement is off".into())
+        }
+        (Enforcement::Off, _) => (
+            Status::Warn,
+            "still installed though enforcement is off (`seat doctor --fix`)".into(),
+        ),
+        (_, claude::HookState::Current) => (Status::Ok, "installed".into()),
+        (Enforcement::Strict, claude::HookState::Missing) => (
+            Status::Fail,
+            format!("not installed, so nothing is checked ({fix})"),
+        ),
+        _ => (Status::Warn, format!("missing or outdated ({fix})")),
+    }
+}
+
+fn settings(c: &Context) -> (Status, String) {
+    if c.seat.agent != Agent::Claude {
+        return (
+            Status::Skipped,
+            "presets apply to Claude Code seats only".into(),
+        );
+    }
+    let file = c.seat.config_dir().join("settings.json");
+    if let Ok(text) = std::fs::read_to_string(&file)
+        && serde_json::from_str::<Value>(&text).is_err()
+    {
+        return (
+            Status::Fail,
+            format!("{} is not valid JSON", paths::contract(&file)),
+        );
+    }
+    let doc = preset::explain_doc(c.cfg, c.seat, c.dir, c.with);
+    let name = doc["preset"].as_str().unwrap_or("none");
+    let print = doc["fingerprint"].as_str().unwrap_or("-");
+    (Status::Ok, format!("preset {name}, fingerprint {print}"))
+}
+
+/// Doctor's errors and warnings about this seat, or about no seat in particular; counted, not repeated.
+fn doctor_findings(c: &Context) -> (Status, String) {
+    let mine = format!("'{}'", c.seat.name);
+    let (mut errors, mut warnings) = (0, 0);
+    for f in doctor::check(c.cfg, c.exe) {
+        if f.message.contains("seat '") && !f.message.contains(&mine) {
+            continue;
+        }
+        match f.level {
+            doctor::Level::Error => errors += 1,
+            doctor::Level::Warn => warnings += 1,
+            doctor::Level::Info => {}
+        }
+    }
+    let status = match (errors, warnings) {
+        (0, 0) => return (Status::Ok, "nothing to fix".into()),
+        (0, _) => Status::Warn,
+        _ => Status::Fail,
+    };
+    (
+        status,
+        format!("{errors} error(s), {warnings} warning(s) (`seat doctor`)"),
+    )
+}
+
+fn suggestions(c: &Context) -> (Status, String) {
+    match sentinel::check_here(c.cfg, c.seat, c.dir).len() {
+        0 => (Status::Ok, "no suggestions".into()),
+        n => (Status::Warn, format!("{n} suggestion(s) (`seat sentinel`)")),
+    }
+}
+
+/// `seat check`: every configured check of `seat` in `dir`, run now.
+pub fn now_for(cfg: &Config, seat: &Seat, dir: &Path, exe: &Path) -> Vec<Line> {
+    let c = Context {
+        cfg,
+        seat,
+        dir,
+        with: &[],
+        exe,
+    };
+    run(&c, &cfg.check_of(seat).checks, None)
+}
+
+pub fn line(l: &Line) -> String {
+    format!(
+        "{:<5} {:<9} {}",
+        l.status.as_str(),
+        l.kind.as_str(),
+        l.detail
+    )
+}
+
+pub fn json_doc(seat: &Seat, dir: &Path, lines: &[Line]) -> Value {
+    json!({
+        "schema": 1,
+        "seat": seat.name,
+        "path": dir.display().to_string(),
+        "checks": lines
+            .iter()
+            .map(|l| json!({
+                "name": l.kind.as_str(),
+                "status": match l.status {
+                    Status::Skipped => "skipped",
+                    s => s.as_str(),
+                },
+                "detail": l.detail,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn report(seat: &Seat, output: CheckOutput, lines: &[Line]) -> Vec<String> {
+    let wrong = |l: &&Line| matches!(l.status, Status::Warn | Status::Fail);
+    let mut out = Vec::new();
+    match output {
+        CheckOutput::Full => return lines.iter().map(line).collect(),
+        CheckOutput::Quiet => {}
+        CheckOutput::Summary => {
+            let count = |s: Status| lines.iter().filter(|l| l.status == s).count();
+            let mut parts = vec![format!("seat {}", seat.name)];
+            for (n, what) in [
+                (count(Status::Ok), "ok"),
+                (count(Status::Warn), "warn"),
+                (count(Status::Fail), "fail"),
+            ] {
+                if n > 0 {
+                    parts.push(format!("{n} {what}"));
+                }
+            }
+            let later = lines
+                .iter()
+                .filter(|l| l.status == Status::Skipped && l.detail.starts_with("left"))
+                .count();
+            if later > 0 {
+                parts.push(format!("{later} left for a later start"));
+            }
+            out.push(parts.join(" · "));
+        }
+    }
+    out.extend(
+        lines
+            .iter()
+            .filter(wrong)
+            .map(|l| format!("{} {}: {}", l.status.as_str(), l.kind.as_str(), l.detail)),
+    );
+    out
+}
+
+/// On `seat run`, when the seat's `[check]` is enabled. Never fails the start.
+pub fn on_start(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) {
+    let options = cfg.check_of(seat);
+    if !options.enabled {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let started = Instant::now();
+    let every = Duration::from_secs(parse_interval(&options.interval).unwrap_or(3600));
+    let c = Context {
+        cfg,
+        seat,
+        dir,
+        with,
+        exe: &exe,
+    };
+    let lines = run(&c, &options.checks, Some(every));
+    for l in report(seat, options.output, &lines) {
+        errln!("seat: check: {l}");
+    }
+    runlog::line(&format!(
+        "check seat={} took {}ms",
+        seat.name,
+        started.elapsed().as_millis()
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_version_is_found_in_what_it_prints() {
+        assert_eq!(version_in("2.1.334 (Claude Code)\n"), Some("2.1.334"));
+        assert_eq!(version_in("codex-cli 0.55.0"), Some("0.55.0"));
+        assert_eq!(version_in("no version here."), None);
+    }
+}

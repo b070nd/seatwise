@@ -131,6 +131,9 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     }
 
     crate::sentinel::on_start(cfg, seat, &cwd);
+    if !probe_only {
+        crate::check::on_start(cfg, seat, &cwd, &opts.with);
+    }
 
     let mut cmd = seat_command(seat)?;
     // Vault entries marked `export`: in this session's environment.

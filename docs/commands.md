@@ -24,7 +24,7 @@ How every command reads its arguments:
 | [Give folders to seats](#give-folders-to-seats) | `link`, `unlink`, `owner`, `import projects` |
 | [Start sessions](#start-sessions) | `run`, `shell-init`, `command`, `shim`, `completions` |
 | [Turn on isolation](#turn-on-isolation) | `install-hooks`, `sandbox`, `log`, `doctor` |
-| [See what's going on](#see-whats-going-on) | `list`, `show`, `projects`, `ps`, `explain`, `usage`, `statusline` |
+| [See what's going on](#see-whats-going-on) | `list`, `show`, `projects`, `ps`, `explain`, `check`, `usage`, `statusline` |
 | [Plans, usage and compaction](#plans-usage-and-compaction) | `profile`, `compact`, `run --with` |
 | [Share skills and agents](#share-skills-and-agents) | `share`, `skills`, `home` |
 | [Use-case presets](#use-case-presets) | `preset`, `group`, `settings` |
@@ -348,6 +348,7 @@ $ seat sandbox frontier write        # or read, full, off
 | `seat projects [--json]` | Every project folder: its seat, preset, sessions and when it was last used |
 | `seat ps [--json]` | The agent sessions running now, by seat, with each one's settings fingerprint |
 | `seat explain [path] [--seat s] [--with p] [--json]` | What a session in a folder would run with: group, preset, each settings layer, and which layer set each value |
+| `seat check [seat] [--json]` | Looks one seat over for the folder you are in; exits 1 when a check fails. See [Checks before a session](#checks-before-a-session) |
 | `seat usage [seats]...` | How much of each seat's 5-hour and weekly limits is used (see [Plans and usage](presets.md#plans-and-usage)) |
 | `seat statusline [--seat s] [--then cmd]` | Claude Code's status line: seat, preset or profile, 5-hour, weekly and context use, from what Claude Code passes in (no API calls). See [Status line](#status-line) |
 | `seat statusline install <seat>` / `uninstall <seat>` | Sets it in the seat's `settings.json`, or puts the previous status line back |
@@ -387,6 +388,45 @@ Before a long refactor, check how much of this week's limit is left:
 ```sh
 seat usage acme
 ```
+
+### Checks before a session
+
+```console
+$ seat check acme
+seat acme
+ok    seat      acme (claude, enforcement strict)
+ok    folder    ~/code/acme/billing is its own
+ok    identity  matches the pin
+ok    login     signed in
+skip  skills    seatwise skills not installed
+ok    version   seatwise 0.15.1, claude 2.1.334
+ok    hooks     installed
+ok    settings  preset build, fingerprint a1b2c3d4
+warn  doctor    0 error(s), 1 warning(s) (`seat doctor`)
+ok    sentinel  no suggestions
+```
+
+The seat is the one you name, else the folder's owner, else the session's seat, else `default_seat`. It only reads;
+every warning or failure names the command to look at or fix it.
+
+To have every `seat run` do the same, turn it on (it is off by default):
+
+```toml
+[check]
+enabled = true
+output = "summary"     # quiet: only what is wrong; summary: one line more; full: every check
+interval = "1h"        # how long slow results (login, version, doctor, sentinel) are reused
+# checks = ["seat", "folder", "identity", "login", "skills", "version", "hooks", "settings", "doctor", "sentinel"]
+
+[[seat]]
+name = "personal"
+check = { output = "quiet" }   # a seat can override enabled, checks and output
+```
+
+A start never waits for it or fails because of it: refusing stays the guard's job. Cached and cheap checks are always
+shown; slow ones run, the longest unchecked first, while a 50 ms budget lasts, so a start runs at most one that
+overruns it and leaves the others for later starts. The cache holds statuses and messages, in seatwise's data folder.
+It never runs from `seat shell-init`.
 
 ### Status line
 
@@ -567,7 +607,7 @@ seat sync restore acme                # changed your mind: swap again
 
 ## For tools and scripts
 
-`owner`, `list`, `ps`, `explain`, `doctor`, `team`, `team tasks`, `team requests`, `team chart` and `vault list` take `--json` for orchestrators and scripts that start agent sessions
+`owner`, `list`, `ps`, `explain`, `check`, `doctor`, `team`, `team tasks`, `team requests`, `team chart` and `vault list` take `--json` for orchestrators and scripts that start agent sessions
 themselves. The schema, the exit codes and how an orchestrator should start sessions are in [docs/json.md](json.md).
 
 ```sh

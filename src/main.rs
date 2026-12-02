@@ -265,6 +265,15 @@ enum Cmd {
         #[arg(long, conflicts_with = "desktop")]
         json: bool,
     },
+    /// Look over a seat before working with it: folder, account, login, skills, hooks, settings and what doctor and
+    /// the sentinel say. Changes nothing; exits 1 when a check fails. `[check]` runs the same on every start
+    Check {
+        /// The seat; default: the folder's owner, else this session's seat, else default_seat
+        seat: Option<String>,
+        /// Print JSON (schema in docs/json.md); the exit code is the same
+        #[arg(long)]
+        json: bool,
+    },
     /// What the guard blocked or warned about lately (hooks), and where the run logs are
     Log {
         /// How many of the latest hook events to show
@@ -2177,6 +2186,29 @@ fn run(cmd: Cmd) -> Result<i32> {
                 outln!("{line}");
             }
             Ok(0)
+        }
+        Cmd::Check { seat, json } => {
+            let cfg = Config::load()?;
+            let cwd = std::env::current_dir()?;
+            let seat = match &seat {
+                Some(name) => cfg.seat_named(name)?,
+                None => seat_here(&cfg, &cwd)
+                    .context("no seat for this folder; name one: `seat check <seat>`")?,
+            };
+            let lines = seatwise::check::now_for(&cfg, seat, &cwd, &exe);
+            if json {
+                outln!("{}", seatwise::check::json_doc(seat, &cwd, &lines));
+            } else {
+                outln!("seat {}", seat.name);
+                for l in &lines {
+                    outln!("{}", seatwise::check::line(l));
+                }
+            }
+            Ok(i32::from(
+                lines
+                    .iter()
+                    .any(|l| l.status == seatwise::check::Status::Fail),
+            ))
         }
         Cmd::Doctor { fix, json, .. } => {
             let cfg = Config::load()?;
