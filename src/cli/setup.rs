@@ -1,0 +1,505 @@
+//! Setting seats up and taking them down: `init`, `add`, `remove`, `clean`, sign-in, sharing, shell and skills.
+
+use super::*;
+
+pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
+    match cmd {
+        Cmd::Home(HomeCmd::Init { seat, path }) => {
+            let cfg = Config::load()?;
+            let seat = cfg.seat_named(&seat)?.clone();
+            let dir = match path {
+                Some(p) => here_or(Some(p))?,
+                None => seat
+                    .home()
+                    .unwrap_or_else(|| seatwise::home::default_path(&seat)),
+            };
+            if let Some(Owner::Seat(other)) = folders::owner_of(&cfg, &dir)
+                && other != seat.name
+            {
+                bail!("{} belongs to seat '{other}'", dir.display());
+            }
+            let made = seatwise::home::scaffold(&seat, &dir)?;
+            let cfg = write_config(|file| {
+                file.set_seat(&seat.name, "home", &paths::contract(&dir))?;
+                file.link(&dir, &seat.name);
+                file.config()
+            })?;
+            let seat = cfg.seat(&seat.name).expect("still there");
+            let agents = seatwise::home::sync(&cfg, seat)?;
+            if made.is_empty() {
+                outln!(
+                    "home repo of seat '{}': {} (adopted)",
+                    seat.name,
+                    dir.display()
+                );
+            } else {
+                outln!(
+                    "home repo of seat '{}': {} (created {})",
+                    seat.name,
+                    dir.display(),
+                    made.join(", ")
+                );
+            }
+            outln!("pointers written to {}", agents.display());
+            outln!("start there: seat run --home {}", seat.name);
+            Ok(0)
+        }
+        Cmd::Home(HomeCmd::Sync { seats }) => {
+            let cfg = Config::load()?;
+            let chosen: Vec<&Seat> = if seats.is_empty() {
+                cfg.seats.iter().filter(|s| s.home.is_some()).collect()
+            } else {
+                pick_seats(&cfg, &seats)?
+            };
+            for seat in chosen {
+                let f = seatwise::home::sync(&cfg, seat)?;
+                outln!(
+                    "seat '{}': {} repo(s) listed in {}",
+                    seat.name,
+                    seatwise::home::repos(&cfg, seat).len(),
+                    f.display()
+                );
+            }
+            Ok(0)
+        }
+        Cmd::Skills(SkillsCmd::Install { seats }) => {
+            let cfg = Config::load()?;
+            for seat in pick_seats(&cfg, &seats)? {
+                let done = seatwise::skills::install(&cfg, seat, &exe)?;
+                outln!(
+                    "seat '{}': skills installed in {}{}",
+                    seat.name,
+                    paths::contract(&done.dir),
+                    seatwise::hybrid::install_note(&done)
+                );
+                if seat.agent == seatwise::config::Agent::Claude {
+                    outln!(
+                        "  {} (/reload-plugins in a running session)",
+                        seatwise::skills::SKILLS
+                            .iter()
+                            .map(|(n, _)| seatwise::skills::invocation(seat.agent, n))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                }
+            }
+            Ok(0)
+        }
+        Cmd::Skills(SkillsCmd::Show { name }) => {
+            let name = name
+                .trim_start_matches('/')
+                .trim_start_matches("seatwise:")
+                .trim_start_matches("seat-");
+            let (n, text) = seatwise::skills::SKILLS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .with_context(|| {
+                    format!("unknown skill '{name}' (hybrid, terminal, status, home, handoff)")
+                })?;
+            out!(
+                "{}",
+                seatwise::skills::render(seatwise::config::Agent::Claude, n, text, &exe)
+            );
+            Ok(0)
+        }
+        Cmd::Init { print, force } => {
+            let found = init::discover();
+            if found.is_empty() {
+                bail!(
+                    "no Claude Code config folders found in your home folder; `seat add <name>` starts one"
+                );
+            }
+            let proposal = init::propose(&found);
+            let target = paths::config_file();
+            if print || (target.exists() && !force) {
+                out!("{proposal}");
+                if !print {
+                    errln!(
+                        "seat: {} already exists; this is the proposal (--force replaces it)",
+                        target.display()
+                    );
+                }
+                return Ok(0);
+            }
+            let cfg = Config::parse(&proposal)?;
+            if let Some(dir) = target.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&target, proposal)?;
+            outln!("wrote {}", target.display());
+            out!("{}", status::list(&cfg, &exe));
+            outln!(
+                "next: review it, choose enforcement (\"warn\" recommended), then `seat doctor`"
+            );
+            Ok(0)
+        }
+        Cmd::Add {
+            name,
+            config_dir,
+            aliases,
+            from,
+            agent,
+        } => {
+            let agent = match agent.as_str() {
+                "claude" => seatwise::config::Agent::Claude,
+                "codex" => seatwise::config::Agent::Codex,
+                a => bail!("unknown agent '{a}' (claude or codex)"),
+            };
+            let dir = config_dir.unwrap_or_else(|| format!("~/{}-{name}", agent.default_dir()));
+            let (cfg, source) = write_config(|file| {
+                file.add_seat(&name, &dir, &aliases)?;
+                if agent != seatwise::config::Agent::Claude {
+                    file.set_seat(&name, "agent", agent.as_str())?;
+                }
+                let cfg = file.config()?;
+                let source = match &from {
+                    Some(f) => Some(cfg.seat_named(f)?.clone()),
+                    None => None,
+                };
+                Ok((cfg, source))
+            })?;
+            let seat = cfg.seat(&name).expect("just added");
+            let existed = seat.config_dir().is_dir();
+            std::fs::create_dir_all(seat.config_dir())?;
+            outln!(
+                "seat '{name}' added ({} {})",
+                if existed { "adopted" } else { "created" },
+                seat.config_dir().display()
+            );
+            if let Some(src) = source {
+                let copied = share::copy_setup(&src, seat)?;
+                outln!("copied from '{}': {}", src.name, copied.join(", "));
+            }
+            if claude::install_hooks(&cfg, seat, &exe)? {
+                outln!(
+                    "hooks installed (enforcement: {})",
+                    cfg.enforcement_of(seat).as_str()
+                );
+            }
+            match seatwise::skills::install(&cfg, seat, &exe) {
+                Ok(done) => outln!(
+                    "skills installed in {}{}",
+                    paths::contract(&done.dir),
+                    seatwise::hybrid::install_note(&done)
+                ),
+                Err(e) => {
+                    outln!("skills not installed ({e:#}): `seat skills install {name}` tries again")
+                }
+            }
+            let names = command_names(&cfg, &seat.name);
+            if !names.is_empty() {
+                outln!("commands: {} ({})", names.join(", "), reload_hint());
+            }
+            if claude::read_account(seat).is_none() {
+                outln!("next: `seat login {name}`, then `seat link {name}` in its project folders");
+            }
+            Ok(0)
+        }
+        Cmd::Remove {
+            seat,
+            purge,
+            yes,
+            dry_run,
+        } => {
+            let cfg = Config::load()?;
+            let seat = cfg.seat_named(&seat)?.clone();
+            let plan = seatwise::remove::plan(&cfg, &seat);
+            for line in plan.lines(purge) {
+                outln!("{line}");
+            }
+            if dry_run {
+                return Ok(0);
+            }
+            by_a_person("removing a seat")?;
+            if purge {
+                seatwise::remove::check_purge(&plan)?;
+            }
+            let busy = seatwise::remove::in_use(&cfg, &seat);
+            if !busy.is_empty() {
+                bail!(
+                    seatwise::error::UserError::new(format!(
+                        "seat '{}' is in use: {}",
+                        seat.name,
+                        busy.join(", ")
+                    ))
+                    .resolution("Quit them, then remove it")
+                );
+            }
+            if !yes {
+                if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+                    bail!(
+                        seatwise::error::UserError::new("nothing removed")
+                            .resolution("Pass --yes to remove it")
+                    );
+                }
+                let q = if purge && !plan.default_location {
+                    "Remove it and delete its folder? [y/N]"
+                } else {
+                    "Remove it? [y/N]"
+                };
+                if !matches!(ask(q)?.as_str(), "y" | "Y" | "yes") {
+                    outln!("nothing removed");
+                    return Ok(0);
+                }
+            }
+            write_config(|file| plan.apply(file))?;
+            outln!("seat '{}' removed", seat.name);
+            if purge {
+                for note in seatwise::remove::purge(&plan, &seat)? {
+                    outln!("{note}");
+                }
+            }
+            if !plan.commands.is_empty() {
+                outln!("its commands are gone from new shells ({})", reload_hint());
+            }
+            Ok(0)
+        }
+        Cmd::Clean {
+            apply,
+            orphans,
+            stale,
+            yes,
+            keychain,
+            json,
+        } => {
+            let cfg = Config::load()?;
+            if keychain {
+                let logins = seatwise::clean::keychain(&cfg)?;
+                if json {
+                    outln!(
+                        "{}",
+                        serde_json::to_string_pretty(
+                            &serde_json::json!({"schema": seatwise::machine::SCHEMA, "logins": logins})
+                        )?
+                    );
+                } else if logins.is_empty() {
+                    outln!("no Claude Code login items in the keychain");
+                } else {
+                    for login in logins {
+                        outln!("{}", login.line());
+                    }
+                }
+                return Ok(0);
+            }
+            let report = seatwise::clean::report(&cfg);
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(0);
+            }
+            if !apply {
+                for line in report.lines() {
+                    outln!("{line}");
+                }
+                return Ok(0);
+            }
+            by_a_person("cleaning up")?;
+            let chosen = report.chosen(orphans, stale);
+            if chosen.is_empty() {
+                outln!("nothing to move");
+                return Ok(0);
+            }
+            outln!("To the trash:");
+            for item in &chosen {
+                outln!("{}", item.line());
+            }
+            if !yes && !confirmed("Move these to the trash?", "Pass --yes to move them")? {
+                outln!("nothing done");
+                return Ok(0);
+            }
+            // What was in use may have changed while the question waited.
+            let now = seatwise::clean::report(&cfg);
+            let still = now.chosen(orphans, stale);
+            let chosen: Vec<_> = chosen
+                .into_iter()
+                .filter(|i| still.iter().any(|s| s.path == i.path))
+                .collect();
+            let mut failed = 0;
+            for item in &chosen {
+                if let Err(e) = seatwise::clean::trash(&item.path) {
+                    errln!("{}: {e:#}", seatwise::paths::contract(&item.path));
+                    failed += 1;
+                }
+            }
+            outln!(
+                "moved {} to the trash; empty it to free the space",
+                chosen.len() - failed
+            );
+            Ok(i32::from(failed > 0))
+        }
+        Cmd::Login { seat } => {
+            let cfg = Config::load()?;
+            let seat = cfg.seat_named(&seat)?;
+            let code = launch::login(seat)?;
+            if code == 0
+                && seat.org_uuid.is_none()
+                && seat.email.is_none()
+                && let Ok(msg) = pin(seat)
+            {
+                outln!("{msg}");
+            }
+            if code == 0 && seat.profile.is_none() {
+                offer_profile(&cfg, seat)?;
+            }
+            Ok(code)
+        }
+        Cmd::Pin { seat } => {
+            let cfg = Config::load()?;
+            let seat = cfg.seat_named(&seat)?;
+            outln!("{}", pin(seat)?);
+            Ok(0)
+        }
+        Cmd::Import {
+            what: ImportCmd::Projects { file },
+        } => super::run(Cmd::Link {
+            owner: None,
+            path: None,
+            from: Some(file),
+        }),
+        Cmd::InstallHooks { seats } => {
+            let cfg = Config::load()?;
+            for seat in pick_seats(&cfg, &seats)? {
+                let file = seat.config_dir().join("settings.json");
+                if claude::install_hooks(&cfg, seat, &exe)? {
+                    outln!(
+                        "seat '{}': hooks installed in {} (enforcement: {})",
+                        seat.name,
+                        file.display(),
+                        cfg.enforcement_of(seat).as_str()
+                    );
+                } else {
+                    outln!(
+                        "seat '{}': enforcement is off, no seatwise hooks in {}",
+                        seat.name,
+                        file.display()
+                    );
+                }
+            }
+            Ok(0)
+        }
+        Cmd::Share { seats, adopt: true } => {
+            let cfg = Config::load()?;
+            let items = share::adopt(&cfg)?;
+            if items.is_empty() {
+                outln!("no skills in ~/.claude/skills or ~/.agents/skills");
+                return Ok(0);
+            }
+            write_config(|file| {
+                let named = pick_seats(&cfg, &seats)?;
+                for seat in named.iter().filter(|s| {
+                    s.agent == seatwise::config::Agent::Claude
+                        && (!seats.is_empty() || cfg.is_enabled(s))
+                }) {
+                    let mut list = seat.share.clone();
+                    for i in &items {
+                        if !list.contains(i) {
+                            list.push(i.clone());
+                        }
+                    }
+                    let array: toml_edit::Array = list.iter().map(String::as_str).collect();
+                    file.set_seat_value(&seat.name, "share", Some(array.into()))?;
+                    outln!("seat '{}': shares {}", seat.name, items.join(", "));
+                }
+                Ok(())
+            })?;
+            let cfg = Config::load()?;
+            for seat in pick_seats(&cfg, &seats)? {
+                for n in share::apply(&cfg, seat)? {
+                    outln!("{n}");
+                }
+            }
+            Ok(0)
+        }
+        Cmd::Share { seats, .. } => {
+            let cfg = Config::load()?;
+            for seat in pick_seats(&cfg, &seats)? {
+                let notes = share::apply(&cfg, seat)?;
+                if notes.is_empty() {
+                    outln!("seat '{}': shared items up to date", seat.name);
+                }
+                for n in notes {
+                    outln!("{n}");
+                }
+            }
+            Ok(0)
+        }
+        Cmd::ShellInit { shell } => {
+            out!("{}", shell::init(shell, &Config::load()?, &exe));
+            Ok(0)
+        }
+        Cmd::Shim(ShimCmd::Install) => {
+            let f = shim::install(&exe)?;
+            outln!("wrote {}", f.display());
+            if !shim::first_on_path() {
+                outln!(
+                    "put {} first on PATH, e.g. export PATH=\"{}:$PATH\"",
+                    shim::dir().display(),
+                    shim::dir().display()
+                );
+            }
+            Ok(0)
+        }
+        Cmd::Shim(ShimCmd::Uninstall) => {
+            outln!(
+                "{}",
+                if shim::uninstall()? {
+                    "shim removed"
+                } else {
+                    "no shim installed"
+                }
+            );
+            Ok(0)
+        }
+        Cmd::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "seat", &mut std::io::stdout());
+            Ok(0)
+        }
+        Cmd::Sync(SyncCmd::Restore { seat }) => {
+            let cfg = Config::load()?;
+            let seat = cfg.seat_named(&seat)?;
+            for note in sync::restore(seat, &cfg.track)? {
+                outln!("{note}");
+            }
+            Ok(0)
+        }
+        Cmd::ConfigPath => {
+            outln!("{}", paths::config_file().display());
+            Ok(0)
+        }
+        _ => unreachable!("not one of this module's commands"),
+    }
+}
+
+/// Pin `seat` to the account it is signed into. Returns a description of what was pinned.
+pub(crate) fn pin(seat: &Seat) -> Result<String> {
+    let account = claude::read_account(seat).with_context(|| {
+        format!(
+            "seat '{}' is not signed in (`seat login {}`)",
+            seat.name, seat.name
+        )
+    })?;
+    let plan = Plan::of(&account);
+    write_config(|file| {
+        file.pin(
+            &seat.name,
+            account.org_uuid.as_deref(),
+            account.org_name.as_deref(),
+            account.email.as_deref(),
+            plan.as_ref().map(Plan::key).as_deref(),
+        )?;
+        Ok(())
+    })?;
+    Ok(format!(
+        "seat '{}' pinned to {} in {}",
+        seat.name,
+        [
+            account.email,
+            account.org_name.or(account.org_uuid),
+            plan.map(|p| p.label()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", "),
+        paths::config_file().display()
+    ))
+}

@@ -18,7 +18,8 @@ flowchart LR
 
 ## Modules
 
-One module per concern, in `src/`:
+One module per concern, in `src/`. The command line is apart from them: `src/cli/` has the commands and flags (`args`) and
+one file per command area.
 
 | Module | What it owns |
 |---|---|

@@ -4827,11 +4827,21 @@ fn a_new_seat_is_added_and_settled_before_its_folder_exists() {
 #[test]
 fn main_only_changes_the_config_through_the_one_write_path() {
     // A command that opens the file itself would skip settling the seats.
-    let main = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).unwrap();
-    assert!(
-        !main.contains("ConfigFile::open"),
-        "write the config with write_config"
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("main.rs")];
+    files.extend(
+        fs::read_dir(src.join("cli"))
+            .unwrap()
+            .map(|f| f.unwrap().path()),
     );
+    for f in files {
+        let text = fs::read_to_string(&f).unwrap();
+        assert!(
+            !text.contains("ConfigFile::open"),
+            "write the config with write_config: {}",
+            f.display()
+        );
+    }
 }
 
 #[test]

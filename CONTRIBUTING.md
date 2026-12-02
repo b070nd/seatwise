@@ -26,7 +26,7 @@ run the `seat` binary against temporary folders with fake `claude` and `codex` b
 ## Repository layout
 
 - `src/` has one module per concern; [docs/architecture.md](docs/architecture.md) maps them.
-- `src/main.rs` is the command line; `src/lib.rs` lists the modules.
+- `src/main.rs` starts the program, `src/cli/` holds the commands by area; `src/lib.rs` lists the modules.
 - `skills/` holds the skills `seat skills install` puts into a seat. They are embedded in the binary.
 - `tests/cli.rs` has the end-to-end tests.
 - `config.example.toml` documents every option. Update it with the code.
