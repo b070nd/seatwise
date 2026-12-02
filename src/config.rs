@@ -429,6 +429,18 @@ fn is_default_headroom(o: &HeadroomOptions) -> bool {
     *o == HeadroomOptions::default()
 }
 
+/// What `seat sumup` may keep for itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SumupOptions {
+    /// Remember what `seat usage` reads, for sumup's usage line, without the headroom hint. It asks nothing by itself.
+    pub usage: bool,
+}
+
+fn is_default_sumup(o: &SumupOptions) -> bool {
+    *o == SumupOptions::default()
+}
+
 /// When the terminal side of a handoff works in a git worktree of its own.
 // Also `--worktree`: the variants stay in the order the help lists them, and a doc comment on one would show there.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
@@ -594,6 +606,8 @@ pub struct Config {
     pub check: CheckOptions,
     #[serde(default, skip_serializing_if = "is_default_headroom")]
     pub headroom: HeadroomOptions,
+    #[serde(default, skip_serializing_if = "is_default_sumup")]
+    pub sumup: SumupOptions,
     #[serde(default, skip_serializing_if = "is_default_handoff")]
     pub handoff: HandoffOptions,
     /// When Claude Code compacts the conversation, enforced on every Claude seat: a tier (`sharp`, `standard`,

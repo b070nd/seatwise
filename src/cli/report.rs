@@ -19,7 +19,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                         for line in usage::render(&u, usage::now()) {
                             outln!("  {line}");
                         }
-                        if cfg.headroom.hint {
+                        if cfg.headroom.hint || cfg.sumup.usage {
                             seatwise::headroom::remember(seat, &u);
                         }
                         read.insert(seat.name.clone(), u);

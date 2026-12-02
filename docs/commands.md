@@ -468,8 +468,15 @@ looks like a quiet one.
 It only reads what seatwise keeps itself: no logins, no transcripts, no network. So the doctor line holds the counts of
 the last `seat doctor` (or start-up check) until the config or seatwise changes, the sentinel line comes from the saved
 report, and usage is shown only for a seat near its limit by a reading that is still remembered. Readings are
-remembered for 10 minutes, and only with `[headroom] hint = true` (see
-[A seat with headroom](presets.md#a-seat-with-headroom)); without it there is no usage line.
+remembered for 10 minutes, and only if you opt in; without that there is no usage line. Either setting does:
+
+```toml
+[sumup]
+usage = true     # default false: remember what `seat usage` reads, for this line
+```
+
+`[headroom] hint = true` remembers readings too, and also asks about other seats
+(see [A seat with headroom](presets.md#a-seat-with-headroom)).
 
 Inside a seat's session it shows only what concerns that seat: its handoffs, the tasks it sent, took or is meant for,
 its own requests, sessions, findings and usage. An agent session that is no configured seat's is refused.

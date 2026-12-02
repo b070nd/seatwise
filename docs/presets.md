@@ -57,6 +57,9 @@ is near, for the others. Readings (percentages and reset times, nothing else) ar
 `<data dir>/usage/`. A task claimed by an agent through the team tools only ever uses those remembered readings, so
 an agent's call never makes seatwise read another seat's login.
 
+`[sumup] usage = true` keeps the same readings without the hint, so [`seat sumup`](commands.md#catching-up) can show a
+seat near its limit. It asks for nothing more; a later `seat usage` may then name a seat from a reading it still has.
+
 ### Compaction tiers
 
 How much context a session carries before Claude Code compacts it is its `autoCompactWindow` setting. Less old

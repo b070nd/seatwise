@@ -1911,6 +1911,29 @@ fn usage_uses_only_the_asked_seats_logins_unless_headroom_is_on() {
 }
 
 #[test]
+fn sumup_has_its_own_setting_for_the_usage_line() {
+    let line = |settings: &str| {
+        let e = setup_with(settings);
+        usage_logins(&e);
+        let (url, asked) = serve_usage(&[("a", 93), ("b", 20)]);
+        let out = e
+            .seat("start", &["usage", "a"])
+            .env("SEATWISE_USAGE_URL", &url)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let t = ok(&e.seat("start", &["sumup"]).output().unwrap());
+        // Sumup itself reads no login, and nothing reads another seat's.
+        assert_eq!(*asked.lock().unwrap(), ["a"]);
+        t
+    };
+    let t = line("");
+    assert!(!t.contains("93%"), "{t}");
+    let t = line("[sumup]\nusage = true");
+    assert!(t.contains("a is at 93% of its 5h limit"), "{t}");
+}
+
+#[test]
 fn a_start_asks_about_usage_only_when_turned_on() {
     let off = setup();
     usage_logins(&off);
