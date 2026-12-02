@@ -22,6 +22,8 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 | `seat team chart --json` | The org chart as a Markov chain: `team_on`, and `flow` with `tasks`, `nodes` (name, role, on, arrived, open, seats, done, failed, cancelled, p_done, p_failed, visits, mean_secs; in the order work reaches them), `edges` (from, to, count, p), `path` (the likeliest way: [step, p] pairs), `steps`, `p_done`, `suggestions` (text, does). Odds are null until some work has ended |
 | `seat team requests --json` | The seats' requests (`--all` includes decided ones): id, seat, kind, name, why, status, reason, times |
 | `seat command list --json` | The shell commands: `commands`, each with name, seat (its main name, or `auto`), source (`claude`, `seat`, `alias`, `desktop`, `custom`), desktop, with, home, args, description and enabled (off ones are listed but not defined) |
+| `seat handoff list --json`, `seat handoff status --json` | Every handoff (inside a seat's session: that seat's) |
+| `seat handoff status <id> --json` | One handoff |
 | `seat vault list --json` | The vault entries: name, kind, grant, export, and per granted seat whether it has its own value, the shared one or none (never a value) |
 
 `seat show <seat> --json` and `seat projects --json` exist too. They are older and carry no `schema` field yet.
@@ -87,6 +89,13 @@ and `detail` (text for people; don't parse it).
 `statsig`), `log_bytes`, and `items`, each with `kind` (`cache`, `update`, `state`, `config-folder`, `desktop-data`,
 `sessions`), `path`, `bytes`, `moved_by` (`apply`, `orphans`, `stale`, or null: left alone) and `note` (text for
 people). With `--keychain`: `logins`, each with `service`, `seat` and `folder` (both null when nothing matches).
+
+`seat handoff list --json`: `{"schema": 1, "handoffs": [...]}`; `seat handoff status <id> --json`:
+`{"schema": 1, "handoff": {...}}`. Each has `id`, `seat`, `agent`, `goal`, `state` (`open`, `working`, `idle`,
+`stopped`, `done`, `closed`), `reason` (why the session ended, or null), `live` (its process is running), `turns`,
+`created` and `last_turn_at` (seconds since 1970; the latter null before the first turn), `head` (the start of the
+last message), `project`, `folder` (where the session works: the worktree, if it has one), `worktree`, `brief` and
+`summary` (file paths; `summary` is null until written). No session ids.
 
 ## Exit codes
 

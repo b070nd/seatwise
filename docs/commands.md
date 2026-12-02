@@ -28,7 +28,7 @@ How every command reads its arguments:
 | [Plans, usage and compaction](#plans-usage-and-compaction) | `profile`, `compact`, `run --with` |
 | [Share skills and agents](#share-skills-and-agents) | `share`, `skills`, `home` |
 | [Use-case presets](#use-case-presets) | `preset`, `group`, `settings` |
-| [Desktop app and terminals](#desktop-app-and-terminals) | `desktop`, `term`, `hybrid`, `url` |
+| [Desktop app and terminals](#desktop-app-and-terminals) | `desktop`, `term`, `hybrid`, `handoff`, `url` |
 | [Keep settings in check](#keep-settings-in-check) | `sentinel`, `sync restore`, `tui` |
 | [Teams](teams.md) | `team` (`quickstart`, `init`, `on`, `off`, `chart`), `vault` |
 | [For tools and scripts](#for-tools-and-scripts) | `--json`, `hook` |
@@ -505,7 +505,7 @@ More in [Plans and usage](presets.md#plans-and-usage) and [Compaction tiers](pre
 |---|---|
 | `seat share [seats]...` | Copies each seat's `share` items (skills, agents, commands) from the shared folder now. Also done on every start |
 | `seat share --adopt [seats]...` | First moves the skills that tools leave in `~/.claude/skills` and `~/.agents/skills`, which no seat reads, into the shared folder, and adds them to the seats' `share` |
-| `seat skills install [seats]...` | Installs the seatwise skills as the `seatwise` plugin: `/seatwise:hybrid`, `/seatwise:terminal`, `/seatwise:status`, `/seatwise:home` |
+| `seat skills install [seats]...` | Installs the seatwise skills as the `seatwise` plugin: `/seatwise:hybrid`, `/seatwise:terminal`, `/seatwise:handoff`, `/seatwise:status`, `/seatwise:home` |
 | `seat skills show <name>` | Prints one of those skills as it would be installed |
 | `seat home init <seat> [path]` | Creates or adopts the seat's home repo (its skills, `AGENTS.md`, and pointers to its other repos) and gives it to the seat |
 | `seat home sync [seats]...` | Rewrites the home repo's "Other repos" pointers from the seat's folders |
@@ -613,6 +613,29 @@ seat term --print                     # just print the command, for your own ter
 
 Inside the desktop app, `/seatwise:terminal` or `/seatwise:hybrid` does the same. More in
 [Desktop app, terminal and home repos](desktop.md).
+
+### Handoffs
+
+Hand work from a dialog (the desktop app, or any session) to a terminal session on the **same seat**, and read the
+result back.
+
+| Command | What it does |
+|---|---|
+| `seat handoff start --goal <line> [--brief-file f] [--worktree auto\|always\|never] [--seat s] [--dir d] [--with p] [--print]` | Writes a brief (`-` reads standard input) and opens a terminal session that follows it. Notes go to standard error; `--print` prints the command instead |
+| `seat handoff status [id] [--json]` | Where one stands: state, last message, commits, latest calls. Without an id, all of them |
+| `seat handoff list [--json]` | All handoffs; inside a seat's session, that seat's |
+| `seat handoff show <id>` | The summary: report, commits, changes, commands run, open questions, how to continue |
+| `seat handoff watch <id> [--interval s]` | Prints new calls and turns until the session ends |
+| `seat handoff reply <id> [message] [--brief-file f] [--with p] [--print]` | Writes a follow-up. A session that ended is resumed with it; for one that still runs, prints the line to send it |
+| `seat handoff close <id> [--remove-worktree]` | Done with it. `--remove-worktree` removes its git worktree, unless it has uncommitted changes; the branch stays |
+
+```sh
+seat handoff start --goal "Fix the retry backoff" --brief-file brief.md
+seat handoff status
+seat handoff show h-1202-fix-the-retry-backoff
+```
+
+How it works, and what isn't covered: [Handoffs](desktop.md#hand-work-to-the-terminal-and-read-it-back).
 
 ## Keep settings in check
 

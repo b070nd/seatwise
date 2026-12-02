@@ -37,6 +37,19 @@ pub fn run_words(
     w
 }
 
+/// [`run_words`] for the terminal side of a handoff.
+pub fn handoff_words(
+    exe: &Path,
+    seat: &str,
+    profiles: &[String],
+    id: &str,
+    extra: &[String],
+) -> Vec<String> {
+    let mut w = run_words(exe, seat, profiles, false, extra);
+    w.splice(2..2, ["--handoff".to_string(), id.to_string()]);
+    w
+}
+
 /// A shell command line that enters `dir` and runs `words`.
 pub fn shell_line(dir: &Path, words: &[String]) -> String {
     if cfg!(windows) {

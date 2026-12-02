@@ -69,12 +69,27 @@ pub fn entry(hook: &Value) -> Option<Entry> {
 }
 
 /// The log text for an entry: a header line (when, seat, folder) and the indented details.
-pub fn render(e: &Entry, when: &str, seat: &str, cwd: Option<&str>) -> String {
+pub fn render(
+    e: &Entry,
+    when: &str,
+    seat: &str,
+    handoff: Option<&str>,
+    cwd: Option<&str>,
+) -> String {
+    // One line each: a description can't pass for another entry.
+    let one = |s: &str| s.replace(['\r', '\n'], " ");
     let mut out = format!("{when} seat={seat}");
+    if let Some(h) = handoff {
+        out += &format!(" handoff={h}");
+    }
     if let Some(c) = cwd {
         out += &format!(" cwd={c}");
     }
-    out += &format!("\n  title: {}\n  operation: {}\n", e.title, e.operation);
+    out += &format!(
+        "\n  title: {}\n  operation: {}\n",
+        one(&e.title),
+        one(&e.operation)
+    );
     if !e.commands.is_empty() {
         out += "  commands:\n";
         for c in &e.commands {
@@ -88,7 +103,17 @@ pub fn render(e: &Entry, when: &str, seat: &str, cwd: Option<&str>) -> String {
 pub fn record(hook: &Value, seat: &str) {
     if let Some(e) = entry(hook) {
         let cwd = hook["cwd"].as_str();
-        crate::runlog::operation(&render(&e, &crate::runlog::stamp(), seat, cwd));
+        // Set by `seat run --handoff`, so the handoff's summary finds its calls.
+        let handoff = std::env::var("SEATWISE_HANDOFF")
+            .ok()
+            .filter(|h| crate::handoff::valid_id(h));
+        crate::runlog::operation(&render(
+            &e,
+            &crate::runlog::stamp(),
+            seat,
+            handoff.as_deref(),
+            cwd,
+        ));
     }
 }
 
@@ -180,7 +205,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            render(&e, "2026-12-01 10:00:00", "work", Some("/tmp")),
+            render(&e, "2026-12-01 10:00:00", "work", None, Some("/tmp")),
             "2026-12-01 10:00:00 seat=work cwd=/tmp\n  title: Make a folder\n  operation: Bash\n  commands:\n    - mkdir x\n"
         );
     }

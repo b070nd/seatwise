@@ -414,6 +414,45 @@ fn is_default_headroom(o: &HeadroomOptions) -> bool {
     *o == HeadroomOptions::default()
 }
 
+/// When the terminal side of a handoff works in a git worktree of its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Worktree {
+    #[default]
+    Always,
+    /// Only when the project has uncommitted changes.
+    Auto,
+    Never,
+}
+
+/// `seat handoff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HandoffOptions {
+    pub worktree: Worktree,
+    /// Log the handoff session's tool calls, so its summary can list them.
+    pub log_operations: bool,
+    /// Seconds Claude Code gives the end-of-session hook to write the summary.
+    pub summary_timeout: u64,
+    /// Finished handoffs older than this are forgotten at the next start; 0 keeps them.
+    pub keep_days: u64,
+}
+
+impl Default for HandoffOptions {
+    fn default() -> Self {
+        Self {
+            worktree: Worktree::Always,
+            log_operations: true,
+            summary_timeout: 10,
+            keep_days: 30,
+        }
+    }
+}
+
+fn is_default_handoff(o: &HandoffOptions) -> bool {
+    *o == HandoffOptions::default()
+}
+
 /// The sentinel: deterministic checks for settings that cost more than they should.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -539,6 +578,8 @@ pub struct Config {
     pub check: CheckOptions,
     #[serde(default, skip_serializing_if = "is_default_headroom")]
     pub headroom: HeadroomOptions,
+    #[serde(default, skip_serializing_if = "is_default_handoff")]
+    pub handoff: HandoffOptions,
     /// When Claude Code compacts the conversation, enforced on every Claude seat: a tier (`sharp`, `standard`,
     /// `lazy`) or a token count. A seat can override it. Unset: Claude Code's own setting stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -949,6 +990,12 @@ impl Config {
             bail!(
                 "headroom.near {} must be a percentage from 1 to 100",
                 self.headroom.near
+            );
+        }
+        if !(1..=60).contains(&self.handoff.summary_timeout) {
+            bail!(
+                "handoff.summary_timeout {} must be from 1 to 60 seconds",
+                self.handoff.summary_timeout
             );
         }
         if parse_interval(&self.check.interval).is_none() {

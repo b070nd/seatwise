@@ -39,7 +39,8 @@ terminal window.
    - `--dir <path>`: another folder of the same seat.
    - anything after `--` goes to the CLI, e.g. `-- --continue`.
 3. Tell the user where the terminal opened and on which seat (`term` prints it; the printed line names it). The new session starts fresh:
-   it doesn't see this conversation, so offer a short summary they can paste if the work continues there.
+   it doesn't see this conversation. If the work continues there, hand it over with a brief instead (the `handoff`
+   skill: `"{{seat}}" handoff start`), so the result can be read back here.
 
 If the command refuses because the folder belongs to another seat, report that; don't work around it.
 

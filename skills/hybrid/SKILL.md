@@ -45,8 +45,8 @@ setup and opens the terminal. It refuses to cross into another seat's folders.
    terminal window the report's `terminal` step holds the command. Run that line with the tool, in a new tab in the
    project folder (a full absolute path), unchanged.
 
-5. Pass on the report. The terminal session starts fresh and doesn't see this conversation: offer a short summary
-   of the current task that the user can paste there.
+5. Pass on the report. The terminal session starts fresh and doesn't see this conversation: to continue the
+   current task there, hand it over with a brief (the `handoff` skill: `"{{seat}}" handoff start`).
 
 Never pass `--seat` unless the user names a seat. If the command refuses (another seat's folder, a disabled seat),
 report it and stop.

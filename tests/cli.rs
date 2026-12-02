@@ -5068,3 +5068,540 @@ fn team_quickstart_demo_needs_no_logins_and_touches_nothing() {
     assert!(!e.home.join("data/team").exists());
     assert!(!e.home.join("team-demo").exists());
 }
+
+/// A git command in a test repo, untouched by this machine's git config.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", dir.join("no-gitconfig"))
+        .output()
+        .unwrap();
+    ok(&out)
+}
+
+fn repo(e: &Env) -> PathBuf {
+    let dir = e.home.join("proj-a");
+    git(&dir, &["init", "-q"]);
+    fs::write(dir.join("a.txt"), "one\n").unwrap();
+    git(&dir, &["add", "a.txt"]);
+    git(&dir, &["commit", "-qm", "first"]);
+    dir
+}
+
+fn fed(mut cmd: Command, input: &str) -> Output {
+    use std::io::Write;
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// `seat handoff start --print` in proj-a on seat a: the id and the printed line.
+fn handoff(e: &Env, goal: &str, extra: &[&str]) -> (String, String) {
+    let mut args = vec!["handoff", "start", "--seat", "a", "--goal", goal, "--print"];
+    args.extend(extra);
+    let line = ok(&e.seat("proj-a", &args).output().unwrap());
+    let at = line.find("h-").expect("an id in the line");
+    let dir = e.home.join("data/handoff");
+    let id = fs::read_dir(&dir)
+        .unwrap()
+        .map(|d| d.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| line[at..].contains(n.as_str()) && line.contains(&format!("'--handoff' '{n}'")))
+        .unwrap_or_else(|| panic!("no record for the line: {line}"));
+    (id, line)
+}
+
+fn handoff_hook(e: &Env, id: &str, event: &str, input: serde_json::Value) -> String {
+    ok(&fed(
+        e.seat("proj-a", &["hook", "handoff", id, event]),
+        &input.to_string(),
+    ))
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_start_writes_a_brief_and_prints_the_terminal_line() {
+    let e = setup();
+    repo(&e);
+    let mut cmd = e.seat(
+        "proj-a",
+        &[
+            "handoff",
+            "start",
+            "--seat",
+            "a",
+            "--goal",
+            "Auth retry: back off!",
+            "--brief-file",
+            "-",
+            "--print",
+        ],
+    );
+    cmd.env_remove("SEATWISE_REVEAL");
+    let line = ok(&fed(cmd, "## Plan\n1. ask someone@example.com\n"));
+    let id = fs::read_dir(e.home.join("data/handoff"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .into_owned();
+    // h-MMDD-slug, from the goal.
+    assert!(
+        id.starts_with("h-") && id.ends_with("-auth-retry-back-off"),
+        "{id}"
+    );
+    assert_eq!(id.split('-').nth(1).unwrap().len(), 4, "{id}");
+    for part in [
+        format!(
+            "'run' '--handoff' '{id}' 'a' '-n' '{id}' '-w' '{id}' '--append-system-prompt-file'"
+        ),
+        format!("'Handoff {id}:"),
+    ] {
+        assert!(line.contains(&part), "{part} in {line}");
+    }
+    let brief = read(&e.home.join(format!("data/handoff/{id}/brief.md")));
+    assert!(brief.contains("## Goal\nAuth retry: back off!"), "{brief}");
+    assert!(
+        brief.contains("## Plan\n1. ask") && brief.contains("## Report format"),
+        "{brief}"
+    );
+    assert!(brief.contains("## Open questions"), "{brief}");
+    // Scrubbed as it is written.
+    assert!(!brief.contains("someone@example.com"), "{brief}");
+    // The same goal again gets its own id, and no brief file means the whole template.
+    let (second, _) = handoff(&e, "Auth retry: back off!", &[]);
+    assert_ne!(second, id);
+    let brief = read(&e.home.join(format!("data/handoff/{second}/brief.md")));
+    for h in [
+        "Findings",
+        "Plan",
+        "Files in scope",
+        "Constraints",
+        "Done when",
+        "Out of scope",
+    ] {
+        assert!(brief.contains(&format!("## {h}")), "{h}: {brief}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_worktree_follows_the_setting() {
+    let e = setup();
+    // Not a repository: nothing to branch from.
+    let (_, line) = handoff(&e, "plain folder", &[]);
+    assert!(!line.contains("'-w'"), "{line}");
+    repo(&e);
+    let (_, line) = handoff(&e, "clean", &["--worktree", "auto"]);
+    assert!(!line.contains("'-w'"), "{line}");
+    fs::write(e.home.join("proj-a/a.txt"), "two\n").unwrap();
+    let (_, line) = handoff(&e, "dirty", &["--worktree", "auto"]);
+    assert!(line.contains("'-w'"), "{line}");
+    let (_, line) = handoff(&e, "no thanks", &["--worktree", "never"]);
+    assert!(!line.contains("'-w'"), "{line}");
+}
+
+#[test]
+fn handoff_stays_on_its_seat_and_out_of_foreign_folders() {
+    let e = setup();
+    let out = e
+        .seat(
+            "proj-b",
+            &["handoff", "start", "--seat", "a", "--goal", "x", "--print"],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("belongs to seat 'b'"),
+        "{}",
+        text(&out)
+    );
+    // From a session of one seat, no handoff for another.
+    let out = e
+        .seat(
+            "proj-b",
+            &["handoff", "start", "--seat", "b", "--goal", "x", "--print"],
+        )
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("one seat"),
+        "{}",
+        text(&out)
+    );
+    ok(&e
+        .seat(
+            "proj-a",
+            &[
+                "handoff", "start", "--seat", "a", "--goal", "mine", "--print",
+            ],
+        )
+        .output()
+        .unwrap());
+    let id = fs::read_dir(e.home.join("data/handoff"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .into_owned();
+    let other = |args: &[&str]| {
+        e.seat("proj-b", args)
+            .env("SEATWISE_SEAT", "b")
+            .output()
+            .unwrap()
+    };
+    let out = other(&["handoff", "show", &id]);
+    assert!(
+        !out.status.success() && !text(&out).contains("mine\n"),
+        "{}",
+        text(&out)
+    );
+    assert!(!ok(&other(&["handoff", "list"])).contains(&id));
+    // Another seat can't start a session on it either, and an id is never a path.
+    let out = e
+        .seat("proj-b", &["run", "--handoff", &id, "b"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let out = e
+        .seat("proj-a", &["handoff", "show", "../../config"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+}
+
+#[test]
+fn handoff_hooks_go_into_that_session_only() {
+    let e = setup();
+    ok(&e
+        .seat(
+            "proj-a",
+            &[
+                "handoff", "start", "--seat", "a", "--goal", "hooks", "--print",
+            ],
+        )
+        .output()
+        .unwrap());
+    let id = fs::read_dir(e.home.join("data/handoff"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .into_owned();
+    let t = ok(&e
+        .seat("proj-a", &["run", "--handoff", &id, "a"])
+        .output()
+        .unwrap());
+    for event in ["start", "stop", "end"] {
+        assert!(t.contains(&format!("hook handoff {id} {event}")), "{t}");
+    }
+    assert!(
+        t.contains("hook log a") && t.contains("\"timeout\":10"),
+        "{t}"
+    );
+    assert!(t.contains(&format!("HANDOFF={id}")), "{t}");
+    // An ordinary start has none of it, even from inside a handoff session.
+    let t = ok(&e
+        .seat("proj-a", &["run", "a"])
+        .env("SEATWISE_HANDOFF", &id)
+        .output()
+        .unwrap());
+    assert!(
+        !t.contains("hook handoff") && t.contains("HANDOFF=\n"),
+        "{t}"
+    );
+    assert!(!read(&e.home.join(".seat-a/settings.json")).contains("handoff"));
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_sessions_report_back_through_their_hooks() {
+    let e = setup();
+    let project = repo(&e);
+    let (id, _) = handoff(&e, "report back", &[]);
+    let tree = project.join(".claude/worktrees").join(&id);
+    git(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &format!("worktree-{id}"),
+            &p(&tree),
+        ],
+    );
+    let session = "123e4567-e89b-12d3-a456-426614174000";
+    let here = p(&tree);
+    let t = handoff_hook(
+        &e,
+        &id,
+        "start",
+        serde_json::json!({"session_id": session, "source": "startup", "cwd": here}),
+    );
+    assert!(!t.contains("additionalContext"), "{t}");
+    // After compaction the brief comes back.
+    let t = handoff_hook(
+        &e,
+        &id,
+        "start",
+        serde_json::json!({"session_id": session, "source": "compact", "cwd": here}),
+    );
+    assert!(
+        t.contains("additionalContext") && t.contains("report back"),
+        "{t}"
+    );
+    fs::write(tree.join("b.txt"), "new\n").unwrap();
+    git(&tree, &["add", "b.txt"]);
+    git(&tree, &["commit", "-qm", "add the retry"]);
+    fs::write(tree.join("loose.txt"), "x\n").unwrap();
+    let log = fed(
+        {
+            let mut c = e.seat("proj-a", &["hook", "log", "a"]);
+            c.env("SEATWISE_HANDOFF", &id);
+            c
+        },
+        &serde_json::json!({"cwd": here, "tool_name": "Bash", "tool_input": {"command": "make", "description": "Build it"}}).to_string(),
+    );
+    ok(&log);
+    e.hook("log", "a", serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "x", "description": "Someone else's"}}));
+    handoff_hook(
+        &e,
+        &id,
+        "stop",
+        serde_json::json!({"session_id": session, "cwd": here,
+        "last_assistant_message": "## What I did\nRetry added for someone@example.com\n\n## Open questions\n- how long to wait?\n"}),
+    );
+    let t = ok(&e
+        .seat("proj-a", &["handoff", "status", &id, "--json"])
+        .output()
+        .unwrap());
+    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["handoff"]["turns"], 1, "{t}");
+    handoff_hook(
+        &e,
+        &id,
+        "end",
+        serde_json::json!({"session_id": session, "reason": "prompt_input_exit", "cwd": here}),
+    );
+    let t = ok(&e
+        .seat("proj-a", &["handoff", "show", &id])
+        .output()
+        .unwrap());
+    for part in [
+        &format!("# {id} — done (prompt_input_exit) · seat a") as &str,
+        "1 turns",
+        "## Report",
+        "Retry added",
+        "## Commits",
+        "add the retry",
+        "## Changes",
+        "b.txt",
+        "loose.txt",
+        "## Commands run",
+        "- Build it",
+        "## Open questions\n- how long to wait?",
+        "## Continue",
+        &format!("worktree-{id}"),
+    ] {
+        assert!(t.contains(part), "{part} in {t}");
+    }
+    assert!(
+        !t.contains("Someone else's")
+            && !t.contains("someone@example.com")
+            && !t.contains("123e4567"),
+        "{t}"
+    );
+    // A second round keeps the first summary.
+    handoff_hook(
+        &e,
+        &id,
+        "start",
+        serde_json::json!({"session_id": session, "source": "resume", "cwd": here}),
+    );
+    handoff_hook(
+        &e,
+        &id,
+        "end",
+        serde_json::json!({"reason": "other", "cwd": here}),
+    );
+    assert!(
+        e.home
+            .join(format!("data/handoff/{id}/summary-1.md"))
+            .is_file()
+    );
+    // Closing keeps a worktree with loose files, and removes a clean one only when asked.
+    let out = e
+        .seat("proj-a", &["handoff", "close", &id, "--remove-worktree"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && tree.join("loose.txt").is_file(),
+        "{}",
+        text(&out)
+    );
+    fs::remove_file(tree.join("loose.txt")).unwrap();
+    ok(&e
+        .seat("proj-a", &["handoff", "close", &id])
+        .output()
+        .unwrap());
+    assert!(tree.is_dir());
+    ok(&e
+        .seat("proj-a", &["handoff", "close", &id, "--remove-worktree"])
+        .output()
+        .unwrap());
+    assert!(!tree.exists());
+    assert!(ok(&e.seat("proj-a", &["handoff", "list"]).output().unwrap()).contains("closed"));
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_status_rebuilds_a_summary_the_session_never_wrote() {
+    let e = setup();
+    let project = repo(&e);
+    let (id, _) = handoff(&e, "killed", &["--worktree", "never"]);
+    // The fake claude exits at once, so the recorded session is gone.
+    ok(&e
+        .seat("proj-a", &["run", "--handoff", &id, "a"])
+        .output()
+        .unwrap());
+    handoff_hook(
+        &e,
+        &id,
+        "start",
+        serde_json::json!({"source": "startup", "cwd": p(&project)}),
+    );
+    git(
+        &project,
+        &["commit", "-qm", "work before the crash", "--allow-empty"],
+    );
+    let t = ok(&e
+        .seat("proj-a", &["handoff", "status", &id])
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("stopped") && t.contains("work before the crash"),
+        "{t}"
+    );
+    let t = ok(&e
+        .seat("proj-a", &["handoff", "show", &id])
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("no end recorded") && t.contains("none stated"),
+        "{t}"
+    );
+    let t = ok(&e
+        .seat("proj-a", &["handoff", "watch", &id])
+        .output()
+        .unwrap());
+    assert!(t.contains("stopped"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_reply_writes_a_follow_up_and_resumes_by_name() {
+    let e = setup();
+    repo(&e);
+    let (id, _) = handoff(&e, "round trip", &[]);
+    let t = ok(&e
+        .seat(
+            "proj-a",
+            &["handoff", "reply", &id, "wait ten seconds", "--print"],
+        )
+        .output()
+        .unwrap());
+    assert!(
+        t.contains(&format!("'run' '--handoff' '{id}' 'a' '--resume' '{id}'")),
+        "{t}"
+    );
+    assert!(
+        t.contains("brief-2.md") && !t.contains("--append-system-prompt"),
+        "{t}"
+    );
+    assert!(
+        read(&e.home.join(format!("data/handoff/{id}/brief-2.md"))).contains("wait ten seconds")
+    );
+    ok(&e
+        .seat("proj-a", &["handoff", "close", &id])
+        .output()
+        .unwrap());
+    let out = e
+        .seat("proj-a", &["handoff", "reply", &id, "more", "--print"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_on_a_codex_seat_gets_the_brief_as_its_first_prompt() {
+    let e = setup();
+    let mut cfg = read(&e.config);
+    cfg += "\n[[seat]]\nname = \"x\"\nagent = \"codex\"\nconfig_dir = \"~/.seat-x\"\n";
+    fs::write(&e.config, cfg).unwrap();
+    fs::create_dir_all(e.home.join(".seat-x")).unwrap();
+    let t = ok(&e
+        .seat(
+            "start",
+            &[
+                "handoff", "start", "--seat", "x", "--goal", "port it", "--print",
+            ],
+        )
+        .output()
+        .unwrap());
+    assert!(
+        !t.contains("'-n'") && !t.contains("--append-system-prompt-file"),
+        "{t}"
+    );
+    assert!(
+        !t.contains("## Goal"),
+        "the brief isn't in the shell line: {t}"
+    );
+    let id = t
+        .split("'--handoff' '")
+        .nth(1)
+        .unwrap()
+        .split('\'')
+        .next()
+        .unwrap()
+        .to_string();
+    let fake_codex = e
+        .home
+        .join(format!("fake-codex{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_seat"), &fake_codex).unwrap();
+    let t = ok(&e
+        .seat("start", &["run", "--handoff", &id, "x"])
+        .env("SEATWISE_CODEX", &fake_codex)
+        .output()
+        .unwrap());
+    assert!(t.contains("## Goal\nport it"), "{t}");
+}

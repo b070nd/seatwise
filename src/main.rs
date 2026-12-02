@@ -35,10 +35,16 @@ enum Cmd {
         /// Start in the seat's home repo
         #[arg(long)]
         home: bool,
+        /// The terminal side of a handoff (`seat handoff start` writes this)
+        #[arg(long, hide = true)]
+        handoff: Option<String>,
         seat: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Hand work to a terminal session on the same seat, and read its result back
+    #[command(subcommand)]
+    Handoff(HandoffCmd),
     /// Propose a config from the Claude Code folders on this machine (and write it, if there is none yet)
     Init {
         /// Only print the proposal
@@ -763,6 +769,91 @@ enum HookCmd {
     },
     /// PostToolUse: writes the call to the operation log (only passed to sessions when `log_operations` is on)
     Log { seat: String },
+    /// SessionStart, Stop and SessionEnd of a handoff session (only passed to that session)
+    Handoff { id: String, event: HandoffEvent },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum HandoffEvent {
+    Start,
+    Stop,
+    End,
+}
+
+#[derive(Subcommand)]
+enum HandoffCmd {
+    /// Write a brief and open a terminal session that follows it
+    Start {
+        /// What to do, in one line
+        #[arg(long)]
+        goal: String,
+        /// The brief (findings, plan, constraints, ...); `-` reads standard input
+        #[arg(long)]
+        brief_file: Option<PathBuf>,
+        /// Work in a git worktree of its own (default: handoff.worktree in the config, "always")
+        #[arg(long)]
+        worktree: Option<WorktreeArg>,
+        /// The seat (default: the seat of the session this runs in, else the folder's owner)
+        #[arg(long)]
+        seat: Option<String>,
+        /// The project folder (default: $CLAUDE_PROJECT_DIR, else this folder)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Usage profile for that session only (default: terminal.profile in the config)
+        #[arg(long = "with")]
+        with: Vec<String>,
+        /// Only print the command
+        #[arg(long)]
+        print: bool,
+    },
+    /// The summary: report, commits, changes, commands, open questions
+    Show { id: String },
+    /// Where a handoff stands (without an id: all of them)
+    Status {
+        id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// All handoffs (inside a seat's session: that seat's)
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Follow a handoff until its session ends
+    Watch {
+        id: String,
+        /// Seconds between looks
+        #[arg(long, default_value_t = 5)]
+        interval: u64,
+    },
+    /// Write a follow-up, and continue the session with it
+    Reply {
+        id: String,
+        message: Option<String>,
+        /// The follow-up from a file; `-` reads standard input
+        #[arg(long, conflicts_with = "message")]
+        brief_file: Option<PathBuf>,
+        /// Usage profile for that session only (default: terminal.profile in the config)
+        #[arg(long = "with")]
+        with: Vec<String>,
+        /// Only print the command
+        #[arg(long)]
+        print: bool,
+    },
+    /// Done with a handoff
+    Close {
+        id: String,
+        /// Also remove its git worktree (kept while it has uncommitted changes; the branch stays)
+        #[arg(long)]
+        remove_worktree: bool,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum WorktreeArg {
+    Auto,
+    Always,
+    Never,
 }
 
 #[derive(Subcommand)]
@@ -1058,6 +1149,7 @@ fn real_main() -> ExitCode {
         println!("IDS={}", if ids { "set" } else { "none" });
         let key = std::env::var_os("ANTHROPIC_API_KEY").is_some();
         println!("KEY={}", if key { "set" } else { "none" });
+        println!("HANDOFF={}", var("SEATWISE_HANDOFF"));
         println!("ARGS={}", argv[1..].join(" "));
         // An agent's answer, for tests that read one (`seat team init "<description>"`).
         if let Ok(a) = std::env::var("SEATWISE_FAKE_ANSWER") {
@@ -1173,6 +1265,10 @@ fn hook(h: HookCmd) -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
+        HookCmd::Handoff { id, event } => {
+            handoff_hook(&id, event, &raw);
+            return ExitCode::SUCCESS;
+        }
     };
     let verdict = (|| -> Result<Verdict, String> {
         let cfg = Config::load().map_err(|e| format!("{e:#}"))?;
@@ -1219,6 +1315,221 @@ fn hook(h: HookCmd) -> ExitCode {
             ));
             errln!("seatwise: {msg}");
             ExitCode::from(2)
+        }
+    }
+}
+
+/// A handoff's hooks only keep its record: nothing here may hold up or stop the session.
+fn handoff_hook(id: &str, event: HandoffEvent, raw: &str) {
+    let event = match event {
+        HandoffEvent::Start => seatwise::handoff::Event::Start,
+        HandoffEvent::Stop => seatwise::handoff::Event::Stop,
+        HandoffEvent::End => seatwise::handoff::Event::End,
+    };
+    let input = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    match seatwise::handoff::hook(id, event, &input) {
+        // For Claude Code, not for reading: the brief goes back as it was written (it is already redacted).
+        Ok(Some(out)) => outln!("{out}"),
+        Ok(None) => {}
+        Err(e) => seatwise::runlog::hook_event(&format!("handoff {id}: {e:#}")),
+    }
+}
+
+/// The text of `--brief-file`; `-` is standard input.
+fn read_brief(file: &std::path::Path) -> Result<String> {
+    if file.as_os_str() == "-" {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("reading the brief from standard input")?;
+        return Ok(text);
+    }
+    std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))
+}
+
+/// Print the line that starts a handoff session, or open a terminal with it.
+fn open_handoff(cfg: &Config, dir: &std::path::Path, words: &[String], print: bool) -> Result<()> {
+    let line = seatwise::term::shell_line(dir, words);
+    if print {
+        outln!("{line}");
+    } else {
+        seatwise::term::open(cfg, dir, &line)?;
+        outln!("opened a terminal in {}", paths::contract(dir));
+    }
+    Ok(())
+}
+
+fn run_handoff(cmd: HandoffCmd, exe: &std::path::Path) -> Result<()> {
+    use seatwise::handoff;
+    let cfg = Config::load()?;
+    let profiles = |with: Vec<String>| {
+        if with.is_empty() {
+            cfg.terminal.profile.iter().cloned().collect()
+        } else {
+            with
+        }
+    };
+    let json = |value: serde_json::Value| -> Result<()> {
+        outln!("{}", serde_json::to_string_pretty(&value)?);
+        Ok(())
+    };
+    let listed = |as_json: bool| -> Result<()> {
+        let all = handoff::visible(&cfg)
+            .into_iter()
+            .map(handoff::refresh)
+            .collect::<Result<Vec<_>>>()?;
+        if as_json {
+            let all: Vec<_> = all.iter().map(handoff::to_json).collect();
+            return json(serde_json::json!({
+                "schema": seatwise::machine::SCHEMA, "handoffs": all
+            }));
+        }
+        if all.is_empty() {
+            outln!("no handoffs");
+        }
+        for h in &all {
+            outln!("{}", handoff::line(h));
+        }
+        Ok(())
+    };
+    let current = |id: &str| handoff::refresh(handoff::open_for(&cfg, id)?);
+    match cmd {
+        HandoffCmd::Start {
+            goal,
+            brief_file,
+            worktree,
+            seat,
+            dir,
+            with,
+            print,
+        } => {
+            let brief = brief_file.as_deref().map(read_brief).transpose()?;
+            let dir = match dir {
+                Some(d) => d,
+                None => std::env::var_os("CLAUDE_PROJECT_DIR")
+                    .map(PathBuf::from)
+                    .map_or_else(std::env::current_dir, Ok)?,
+            };
+            let (h, note) = handoff::start(
+                &cfg,
+                &handoff::Start {
+                    seat: seat.as_deref(),
+                    goal: &goal,
+                    brief: brief.as_deref(),
+                    worktree: worktree.map(|w| match w {
+                        WorktreeArg::Auto => seatwise::config::Worktree::Auto,
+                        WorktreeArg::Always => seatwise::config::Worktree::Always,
+                        WorktreeArg::Never => seatwise::config::Worktree::Never,
+                    }),
+                    dir: &dir,
+                },
+            )?;
+            // Notes go to standard error: with --print, standard output is the command and the id.
+            errln!(
+                "handoff {} on seat {} (brief: {})",
+                h.meta.id,
+                h.meta.seat,
+                paths::contract(&handoff::brief_file(&h.meta.id))
+            );
+            if let Some(note) = note {
+                errln!("{note}");
+            }
+            let words = seatwise::term::handoff_words(
+                exe,
+                &h.meta.seat,
+                &profiles(with),
+                &h.meta.id,
+                &handoff::agent_args(&h),
+            );
+            open_handoff(&cfg, &h.meta.project, &words, print)
+        }
+        HandoffCmd::Show { id } => {
+            out!("{}", handoff::show(&current(&id)?));
+            Ok(())
+        }
+        HandoffCmd::Status { id: None, json } => listed(json),
+        HandoffCmd::List { json } => listed(json),
+        HandoffCmd::Status {
+            id: Some(id),
+            json: as_json,
+        } => {
+            let h = current(&id)?;
+            if as_json {
+                json(serde_json::json!({
+                    "schema": seatwise::machine::SCHEMA, "handoff": handoff::to_json(&h)
+                }))
+            } else {
+                out!("{}", handoff::status_text(&h));
+                Ok(())
+            }
+        }
+        HandoffCmd::Watch { id, interval } => {
+            let mut seen = None;
+            let mut calls: Vec<String> = Vec::new();
+            loop {
+                let h = current(&id)?;
+                let titles = handoff::titles(&id);
+                for t in titles.iter().filter(|t| !calls.contains(t)) {
+                    outln!("  {t}");
+                }
+                calls = titles;
+                let now = (h.status.state, h.status.turns);
+                if seen != Some(now) {
+                    seen = Some(now);
+                    outln!(
+                        "{}  {}  turns {}  {}",
+                        h.meta.id,
+                        h.status.state.label(),
+                        h.status.turns,
+                        h.status.head
+                    );
+                }
+                if h.status.state.ended() {
+                    outln!("summary: `seat handoff show {id}`");
+                    return Ok(());
+                }
+                std::thread::sleep(std::time::Duration::from_secs(interval.max(1)));
+            }
+        }
+        HandoffCmd::Reply {
+            id,
+            message,
+            brief_file,
+            with,
+            print,
+        } => {
+            let h = current(&id)?;
+            let text = match (message, brief_file) {
+                (Some(m), _) => m,
+                (None, Some(f)) => read_brief(&f)?,
+                (None, None) => bail!("say what to add: a message, or --brief-file"),
+            };
+            let file = handoff::reply(&h, &text)?;
+            if handoff::live(&h) {
+                outln!(
+                    "the session still runs: send it (SendMessage to \"{id}\", or type it there):\n\
+                     Read {} and continue the handoff.",
+                    file.display()
+                );
+                return Ok(());
+            }
+            let words = seatwise::term::handoff_words(
+                exe,
+                &h.meta.seat,
+                &profiles(with),
+                &id,
+                &handoff::resume_args(&h, &file),
+            );
+            open_handoff(&cfg, &handoff::work_dir(&h), &words, print)
+        }
+        HandoffCmd::Close {
+            id,
+            remove_worktree,
+        } => {
+            for l in handoff::close(current(&id)?, remove_worktree)? {
+                outln!("{l}");
+            }
+            Ok(())
         }
     }
 }
@@ -1610,14 +1921,23 @@ fn run(cmd: Cmd) -> Result<i32> {
         Cmd::Run {
             with,
             home,
+            handoff,
             seat,
             args,
         } => launch::run(
             &Config::load()?,
             &seat,
-            &launch::RunOptions { with, home },
+            &launch::RunOptions {
+                with,
+                home,
+                handoff,
+            },
             &args,
         ),
+        Cmd::Handoff(cmd) => {
+            run_handoff(cmd, &exe)?;
+            Ok(0)
+        }
         Cmd::Desktop {
             seat,
             own_folder,
@@ -1800,7 +2120,7 @@ fn run(cmd: Cmd) -> Result<i32> {
                 .iter()
                 .find(|(n, _)| *n == name)
                 .with_context(|| {
-                    format!("unknown skill '{name}' (hybrid, terminal, status, home)")
+                    format!("unknown skill '{name}' (hybrid, terminal, status, home, handoff)")
                 })?;
             out!(
                 "{}",

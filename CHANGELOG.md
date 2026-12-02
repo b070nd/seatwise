@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
 
 ### Added
+- `seat handoff`: hand work from a dialog to a terminal session on the same seat and read it back. `start` writes
+  a brief and opens the session (its own git worktree by default); hooks given to that session only keep its status
+  and write a summary from its last message, commits, changes and logged calls; `status`, `list`, `show`, `watch`,
+  `reply` and `close` read and continue it. New skill `/seatwise:handoff` (run `seat skills install`) and
+  `[handoff]` config. Codex seats get the brief as their first prompt only.
 - `seat clean`: reports caches, leftovers of removed seats, config and desktop data folders no seat uses, sessions of
   projects that are gone, and what each seat takes up. `--apply` (with `--orphans`, `--stale`) moves them to the trash
   and never deletes; `--keychain` lists whose each Claude Code login item in the macOS keychain is, by name only.

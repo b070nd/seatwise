@@ -23,11 +23,12 @@ pub const MARKETPLACE: &str = "seatwise";
 /// Plugins earlier versions shipped the skills as (0.4.0: `b070nd`); [`install`] removes them.
 const RETIRED: [&str; 1] = ["b070nd"];
 
-pub const SKILLS: [(&str, &str); 4] = [
+pub const SKILLS: [(&str, &str); 5] = [
     ("hybrid", include_str!("../skills/hybrid/SKILL.md")),
     ("terminal", include_str!("../skills/terminal/SKILL.md")),
     ("status", include_str!("../skills/status/SKILL.md")),
     ("home", include_str!("../skills/home/SKILL.md")),
+    ("handoff", include_str!("../skills/handoff/SKILL.md")),
 ];
 
 /// `seatwise@seatwise`: how Claude Code names the installed plugin.
@@ -500,7 +501,7 @@ mod tests {
         std::fs::write(t.path().join("settings.json"), "{\"model\": \"opus\"}").unwrap();
 
         let before = state(&s, exe);
-        assert_eq!(before.outdated.len(), 5, "{before:?}"); // four skills and the manifests
+        assert_eq!(before.outdated.len(), 6, "{before:?}"); // five skills and the manifests
         assert!(!before.listed && before.legacy == vec![old.clone()]);
 
         // Registering fails (no claude here); the settings still enable it for the next start.

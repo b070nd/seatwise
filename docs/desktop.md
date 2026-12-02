@@ -6,7 +6,7 @@ In the desktop app, chat as usual; when a task needs the CLI (a long-running com
 shell), ask for a terminal. `/seatwise:terminal` runs `seat term`, which opens one on the same seat and project:
 
 ```sh
-seat skills install            # every seat: /seatwise:hybrid, /seatwise:terminal, /seatwise:status, /seatwise:home
+seat skills install            # every seat: /seatwise:hybrid, /seatwise:terminal, /seatwise:handoff, ...
 seat hybrid --check            # what is set up for this project, changing nothing
 seat hybrid --link --preset build --with experimental
 seat term --with experimental  # just the terminal, from any shell
@@ -29,10 +29,74 @@ seat's settings.json (`extraKnownMarketplaces` and `enabledPlugins`) and registe
 that seat. Claude Code reads it in place: after an upgrade, `seat skills install` updates it for the next session, or
 `/reload-plugins` in a running one. The loose `seat-*` skills of seatwise 0.3 and earlier are removed (folders you
 changed are left alone), and `seat doctor` notices outdated skills. Codex has no plugins: its seats keep loose
-`seat-hybrid`, `seat-terminal`, `seat-status` and `seat-home` skills.
+`seat-hybrid`, `seat-terminal`, `seat-handoff`, `seat-status` and `seat-home` skills.
 
 `seat term` takes the seat from the session's config folder (or the org the desktop app exports, when exactly one seat
 is pinned to it) and the project from `CLAUDE_PROJECT_DIR`. `terminal.profile` sets the profile it uses by default.
+
+## Hand work to the terminal and read it back
+
+A dialog is good at finding out what to do; a terminal session is good at doing it for a long while. `seat handoff`
+passes the work across on the **same seat**, with a written brief, and brings the result back as a summary. It only
+pulls: the dialog reads when it wants to, and nothing depends on sessions messaging each other.
+
+In the desktop app, ask to "hand this to the terminal" (`/seatwise:handoff`): the skill drafts the brief, shows it to
+you, and opens the session. From any shell:
+
+```sh
+seat handoff start --goal "Fix the retry backoff" --brief-file brief.md   # opens a terminal that follows it
+seat handoff status                       # open, working, idle, stopped, done, closed
+seat handoff watch h-1202-fix-the-retry-backoff    # calls and turns as they happen
+seat handoff show h-1202-fix-the-retry-backoff     # the summary
+seat handoff reply h-1202-fix-the-retry-backoff "Also cover the timeout case"
+seat handoff close h-1202-fix-the-retry-backoff --remove-worktree
+```
+
+**The record** is a folder, `<data dir>/handoff/<id>/`, with `brief.md` (replies are `brief-2.md`, ...), `meta.json`,
+`status.json`, `last.md` (the terminal session's last message) and `summary.md`. Ids look like `h-1202-fix-the-retry-backoff`.
+A brief gets a goal and a report format (*What I did*, *Commits*, *Open questions*) if it has none; it is at most
+64 KiB. Everything written there passes through the redactor.
+
+**The session** is started by `seat run`, so the folder and organization checks are the ones of any start, and a
+handoff never changes seat: from inside a session, only that session's seat. A Claude seat gets
+`-n <id>`, a git worktree of its own (`-w <id>`, in a repository with a commit) and the brief appended to its
+instructions. Only that session gets three more hooks, next to the operation log's:
+
+- on start, the brief is put back after a compaction (the first 9500 characters; the rest it reads from the file);
+- after each turn, the status is updated;
+- at the end, the summary is written: the last message, commits since the start, diff stat and uncommitted files, the
+  last logged calls, and the open questions. If the end is never recorded, `status` and `show` notice that the process is
+  gone and build the summary then.
+
+```toml
+[handoff]
+worktree = "always"        # auto (only when the checkout has uncommitted changes), always, never
+log_operations = true      # keep that session's calls in operations.log, tagged handoff=<id>
+summary_timeout = 10       # seconds the end hook may take (1 to 60)
+keep_days = 30             # finished handoffs older than this are forgotten at the next start; 0 keeps them
+```
+
+**Codex seats** get the brief as the first prompt, and nothing more: no hooks, session name or worktree, so no status
+updates or last message. `seat handoff show` builds the summary from what git can tell.
+
+### Known limits
+
+- **The dialog's own conversation isn't carried over.** Resuming a desktop session in the CLI
+  (`claude --resume <id> --fork-session`) has not been verified across the two, so there is no option for it. The
+  brief is what the terminal side knows.
+- **Messaging is not used.** Whether a desktop Code session can be addressed from a terminal session depends on the
+  Claude Code version the app bundles, and is unverified. A handoff session in a mode that asks for permission, or one
+  that never asks, may hold messages from the other side: type the line `reply` prints into the terminal then.
+- **Session messaging is not bound to a seat.** Claude Code scopes it to the operating-system user; see the
+  [security model](security.md#what-it-does-not-protect-against). A handoff doesn't change a session's
+  `crossSessionInbound`.
+- **The end hook may not run**, for one when the terminal window is closed. Then the summary is built on the next
+  `status` or `show`, from the last turn that ended.
+- **The start commit** is the one checked out in the session's folder when it first starts. If Claude Code bases the
+  new worktree on another commit, the list of commits starts there.
+- **A worktree costs a checkout** (and often a dependency install). `--worktree never` or `auto` avoids it; the
+  session then shares your checkout.
+- **Codex** has no handoff hooks, as above.
 
 ## The desktop app on a seat (macOS)
 

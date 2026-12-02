@@ -45,6 +45,28 @@ fn seat_for<'a>(cfg: &'a Config, env: &[(String, String)]) -> Result<&'a Seat, S
         .ok_or_else(|| format!("({})", paths::contract(&dir)))
 }
 
+/// Whether process `pid` still runs an agent session started with `argument`: it names the argument, or it is
+/// Claude Code (which may rename its process).
+pub fn runs(pid: u32, argument: &str) -> bool {
+    let Ok(mut sys) = System::new() else {
+        return false;
+    };
+    let pid = Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    sys.process(pid).is_some_and(|p| {
+        let cmd: Vec<String> = p
+            .cmd()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        cmd.iter().any(|a| a == argument) || is_claude_code(&p.name().to_string_lossy(), &cmd)
+    })
+}
+
 pub fn sessions(cfg: &Config) -> anyhow::Result<Vec<Session>> {
     let mut sys = System::new().map_err(|e| anyhow::anyhow!("reading the process list: {e:?}"))?;
     sys.refresh_processes_specifics(

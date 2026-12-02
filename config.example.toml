@@ -103,6 +103,13 @@ preset_apply = "session"
 # hint = true                        # default false: also on `seat run` and for team work
 # near = 90                          # percent
 
+# `seat handoff` hands work from a dialog to a terminal session on the same seat and reads the summary back.
+# [handoff]
+# worktree = "always"                # the terminal session's own git worktree: auto (dirty checkout), always, never
+# log_operations = true              # keep that session's calls in operations.log, for the summary
+# summary_timeout = 10               # seconds its end hook may take (1 to 60)
+# keep_days = 30                     # finished handoffs are forgotten after this; 0 keeps them
+
 # The sentinel looks for settings that cost more than they need to (`seat sentinel rules`). It only reports.
 [sentinel]
 enabled = false                      # check when a seat starts, at most once per interval

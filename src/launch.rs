@@ -17,6 +17,8 @@ pub struct RunOptions {
     pub with: Vec<String>,
     /// Start in the seat's home repo.
     pub home: bool,
+    /// The terminal side of this handoff: its hooks go into this session only.
+    pub handoff: Option<String>,
 }
 
 pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> Result<i32> {
@@ -142,7 +144,17 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         }
     }
 
+    // Checked before anything starts: a handoff is one seat's.
+    let handoff = opts
+        .handoff
+        .as_deref()
+        .map(|id| crate::handoff::for_run(seat, id))
+        .transpose()?;
     let mut cmd = seat_command(seat)?;
+    match &handoff {
+        Some(h) => cmd.env("SEATWISE_HANDOFF", &h.meta.id),
+        None => cmd.env_remove("SEATWISE_HANDOFF"),
+    };
     // Vault entries marked `export`: in this session's environment.
     for (k, v) in crate::vault::session_env(cfg, &seat.name) {
         cmd.env(k, v);
@@ -204,8 +216,20 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     }
     // Opt-in: every tool call of this session is written to the operation log. Presets never carry hooks, so it's
     // added here, to this session only.
-    if seat.agent == Agent::Claude && cfg.logs_operations(resolved.preset.as_deref()) {
+    let logged = cfg.logs_operations(resolved.preset.as_deref())
+        || handoff.is_some() && cfg.handoff.log_operations;
+    if seat.agent == Agent::Claude && logged {
         crate::oplog::add_to_session(&mut session, &std::env::current_exe()?, &seat.name);
+    }
+    if seat.agent == Agent::Claude
+        && let Some(h) = &handoff
+    {
+        crate::handoff::add_to_session(
+            &mut session,
+            &std::env::current_exe()?,
+            &h.meta.id,
+            cfg.handoff.summary_timeout,
+        );
     }
     // Variables Claude Code reads only from the launch environment can't travel in `--settings`: export them.
     if let Some(env) = session["env"].as_object() {
@@ -225,6 +249,16 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         cmd.env("SEATWISE_PRESET", format!("{name}@{print}"));
     }
     cmd.args(args);
+    if args.is_empty()
+        && let Some(h) = &handoff
+        && let Some(prompt) = crate::handoff::first_prompt(h)?
+    {
+        cmd.arg(prompt);
+    }
+    // This process becomes the session, so its id tells whether the session still runs.
+    if let Some(h) = handoff {
+        crate::handoff::started(h, std::process::id())?;
+    }
     // The count only: a session's arguments can be a prompt.
     if !probe_only && cfg.keeps_awake() {
         keep_awake();
@@ -308,7 +342,10 @@ pub fn env_passes(name: &str, agent: Agent, inside_session: bool) -> bool {
     let upper = name.to_ascii_uppercase();
     let parts: Vec<&str> = upper.split('_').collect();
     let family = FAMILY.contains(&parts[0]);
-    if upper == "SEATWISE_FORCE" || upper == "SEATWISE_PRESET" {
+    if matches!(
+        upper.as_str(),
+        "SEATWISE_FORCE" | "SEATWISE_PRESET" | "SEATWISE_HANDOFF"
+    ) {
         return false;
     }
     if upper == other_home_var(agent) {
