@@ -2534,7 +2534,8 @@ fn run(cmd: Cmd) -> Result<i32> {
                     }
                 }
             }
-            // Who else could do work in this folder, for each seat near its limit.
+            // Who else could do work in this folder, for each seat near its limit. Another seat's login is only read
+            // with `[headroom] hint = true`; without it, only what this call or a recent one already read is used.
             let cwd = std::env::current_dir()?;
             let near: Vec<_> = pick_seats(&cfg, &seats)?
                 .into_iter()
@@ -2543,7 +2544,11 @@ fn run(cmd: Cmd) -> Result<i32> {
             for seat in near {
                 let hint = seatwise::headroom::for_folder(&cfg, seat, &cwd, &mut |s| {
                     if !read.contains_key(&s.name) {
-                        let u = usage::fetch(s).ok()?;
+                        let u = if cfg.headroom.hint {
+                            usage::fetch(s).ok()?
+                        } else {
+                            seatwise::headroom::reading(s, seatwise::headroom::Source::Remembered)?
+                        };
                         read.insert(s.name.clone(), u);
                     }
                     read.get(&s.name).cloned()

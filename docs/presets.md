@@ -39,12 +39,15 @@ work is at 93% of its 5h limit (resets 2026-12-02 14:10 UTC); with room and allo
 
 A seat is named only when it may work in the current folder (its own, a shared one, or one nobody owns if that seat's
 enforcement is off) and isn't signed into another account than its pinned one. It is advice: seatwise never switches
-seats. To know who has room, it asks about the usage of the other seats allowed here too, each with its own login, also
-when you named one seat. To get the advice elsewhere too, opt in:
+seats.
+
+By default `seat usage` reads only the logins of the seats you asked about: ask for all of them (`seat usage`) to
+compare, or name one and it can only name others it already has a reading of. To let it ask about the other seats
+allowed here too, each with its own login, and to get the advice elsewhere, opt in:
 
 ```toml
 [headroom]
-hint = true      # default false: also on seat run and for team work
+hint = true      # default false: ask about other seats too; also on seat run and for team work
 near = 90        # percent from which a seat counts as near its limit
 ```
 

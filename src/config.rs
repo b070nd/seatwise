@@ -395,7 +395,8 @@ pub struct SeatCheck {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HeadroomOptions {
-    /// Ask about usage when seatwise starts a session or a team worker claims a task. `seat usage` hints either way.
+    /// Ask about other seats' usage, each with its own login: on `seat usage`, on `seat run` and when a team worker
+    /// claims a task. Off, `seat usage` only names seats it already has a reading of.
     pub hint: bool,
     /// Percent of the 5-hour or weekly limit from which a seat counts as near it.
     pub near: u8,

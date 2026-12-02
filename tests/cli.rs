@@ -1810,7 +1810,7 @@ fn usage_logins(e: &Env) {
 
 #[test]
 fn usage_near_the_limit_names_other_seats_that_may_work_here() {
-    let e = setup();
+    let e = setup_with("[headroom]\nhint = true");
     usage_logins(&e);
     let (url, _) = serve_usage(&[("a", 93), ("b", 20)]);
     let run = |dir: &str| {
@@ -1839,6 +1839,32 @@ fn usage_near_the_limit_names_other_seats_that_may_work_here() {
     .unwrap();
     let t = run("start");
     assert!(!t.contains("seat run"), "{t}");
+}
+
+#[test]
+fn usage_uses_only_the_asked_seats_logins_unless_headroom_is_on() {
+    let e = setup();
+    usage_logins(&e);
+    let (url, asked) = serve_usage(&[("a", 93), ("b", 20)]);
+    let run = |args: &[&str]| {
+        let out = e
+            .seat("start", args)
+            .env("SEATWISE_USAGE_URL", &url)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let t = run(&["usage", "a"]);
+    assert!(t.contains("93%") && !t.contains("seat run"), "{t}");
+    assert_eq!(*asked.lock().unwrap(), ["a"]);
+    // Both asked for: the hint comes from this call's own readings.
+    let t = run(&["usage"]);
+    assert!(
+        t.contains("b (80% left)") && t.contains("seat run b"),
+        "{t}"
+    );
+    assert_eq!(*asked.lock().unwrap(), ["a", "a", "b"]);
 }
 
 #[test]

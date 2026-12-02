@@ -99,9 +99,9 @@ preset_apply = "session"
 # A seat can override it in its [[seat]]: check = { enabled = false }
 
 # When a seat is near its 5-hour or weekly limit, name other seats that may do the same work and have room
-# (`seat usage` always does). Advice only: seatwise never switches seats.
+# (`seat usage` does among the seats you asked about). Advice only: seatwise never switches seats.
 # [headroom]
-# hint = true                        # default false: also on `seat run` and for team work
+# hint = true                        # default false: ask with other seats' logins too, also on `seat run` and for team work
 # near = 90                          # percent
 
 # `seat handoff` hands work from a dialog to a terminal session on the same seat and reads the summary back.
