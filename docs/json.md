@@ -10,6 +10,7 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 | Command | Answers |
 |---|---|
 | `seat owner [path] --json` | Who owns a folder, and which seat `seat run auto` would start there |
+| `seat sumup --json` | Where things stand: what waits, what runs, and what doctor, the sentinel and usage last found |
 | `seat list --json` | Every seat: agent, config folder, sign-in and identity state, enforcement, hooks, folders |
 | `seat ps --json` | The agent sessions running now, by seat |
 | `seat explain [path] --json` | What a session in a folder would run with: group, preset, settings layers, effective values |
@@ -59,6 +60,19 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 - `run_seat` is the seat `seat run auto` starts here without asking. It is `null` when seatwise would ask on a
   terminal or refuse: a shared folder, a disabled owner, or an unassigned folder without `default_seat` or under
   `strict`.
+
+`seat sumup --json`: `{"schema": 1, ...}` with
+
+- `seat`: the seat whose view this is, inside its session; `null` for a person, who sees everything.
+- `handoffs`: those still open, each as in `seat handoff list --json`.
+- `tasks`: `waiting`, `running` and `failed`, each a list of tasks as in `seat team tasks --json`.
+- `requests`: the pending ones, as in `seat team requests --json`.
+- `sessions`: `seat` and `count` per seat with a running session; `null` when the process list couldn't be read.
+- `doctor`: `errors`, `warnings` and `at` (seconds since 1970) of the last look; `null` when there was none since the
+  config or seatwise changed.
+- `sentinel`: `findings` (suggestions in the saved report) and `at`; `null` when no report was saved.
+- `usage`: seats near a limit by a remembered reading: `seat`, `window` (`five_hour`, `seven_day`, ...), `percent`
+  and `resets_at` (or `null`).
 
 `seat list --json`: `{"schema": 1, "seats": [...]}`. Each seat has:
 

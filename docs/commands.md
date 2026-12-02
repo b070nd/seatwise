@@ -24,7 +24,7 @@ How every command reads its arguments:
 | [Give folders to seats](#give-folders-to-seats) | `link`, `unlink`, `owner`, `import projects` |
 | [Start sessions](#start-sessions) | `run`, `session`, `sessions`, `shell-init`, `command`, `shim`, `completions` |
 | [Turn on isolation](#turn-on-isolation) | `install-hooks`, `sandbox`, `log`, `doctor` |
-| [See what's going on](#see-whats-going-on) | `list`, `show`, `projects`, `ps`, `explain`, `check`, `usage`, `statusline` |
+| [See what's going on](#see-whats-going-on) | `sumup`, `list`, `show`, `projects`, `ps`, `explain`, `check`, `usage`, `statusline` |
 | [Plans, usage and compaction](#plans-usage-and-compaction) | `profile`, `compact`, `run --with` |
 | [Share skills and agents](#share-skills-and-agents) | `share`, `skills`, `home` |
 | [Use-case presets](#use-case-presets) | `preset`, `group`, `settings` |
@@ -397,6 +397,7 @@ $ seat sandbox frontier write        # or read, full, off
 
 | Command | What it does |
 |---|---|
+| `seat sumup [--json]` | Where things stand, on one screen. See [Catching up](#catching-up) |
 | `seat list [--json]` | Every seat: config folder, account, plan, identity check, enforcement, hooks, link mode, profile, folders |
 | `seat show <seat> [--json]` | One seat in full: account, plan, identity, isolation, links, desktop app, and its projects |
 | `seat projects [--json]` | Every project folder: its seat, preset, sessions and when it was last used |
@@ -443,6 +444,33 @@ Before a long refactor, check how much of this week's limit is left:
 ```sh
 seat usage acme
 ```
+
+### Catching up
+
+```console
+$ seat sumup
+tasks      1 waiting, 0 running, 1 failed (`seat team tasks --all`)
+             t-6b10366b338193  failed   backend  plan the release
+             t-6b10366b341194  open     frontend  fix the build
+requests   1 waits for you (`seat team requests`)
+             r-6b10366b34b195  backend  role dev
+sessions   3 running: acme 2, personal 1 (`seat ps`)
+doctor     0 error(s), 2 warning(s) 3h ago (`seat doctor`)
+sentinel   3 suggestion(s) in the report from 5h ago (`seat sentinel`)
+usage      acme is at 95% of its 5h limit (`seat usage acme`)
+```
+
+Handoffs that are still open, team tasks that wait, run or failed, pending requests and running sessions, then what
+`seat doctor`, the sentinel and the usage readings last found. Each heading lists three entries at most and names the
+command with the rest.
+
+It only reads what seatwise keeps itself: no logins, no transcripts, no network. So the doctor line holds the counts of
+the last `seat doctor` (or start-up check) until the config or seatwise changes, the sentinel line comes from the saved
+report, and usage is shown only for a seat near its limit by a reading that is still remembered (see
+[A seat with headroom](presets.md#a-seat-with-headroom)).
+
+Inside a seat's session it shows only what concerns that seat: its handoffs, the tasks it sent, took or is meant for,
+its own requests, sessions, findings and usage. An agent session that is no configured seat's is refused.
 
 ### Checks before a session
 
@@ -688,7 +716,7 @@ seat sync restore acme                # changed your mind: swap again
 
 ## For tools and scripts
 
-`owner`, `list`, `ps`, `explain`, `check`, `clean`, `doctor`, `handoff list`, `handoff status`, `team`, `team tasks`, `team requests`, `team chart` and `vault list` take `--json` for orchestrators and scripts that start agent sessions
+`owner`, `sumup`, `list`, `ps`, `explain`, `check`, `clean`, `doctor`, `handoff list`, `handoff status`, `team`, `team tasks`, `team requests`, `team chart` and `vault list` take `--json` for orchestrators and scripts that start agent sessions
 themselves. The schema, the exit codes and how an orchestrator should start sessions are in [docs/json.md](json.md).
 
 ```sh

@@ -51,6 +51,7 @@ pub mod skills;
 pub mod status;
 pub mod statusline;
 pub mod suggest;
+pub mod sumup;
 pub mod sync;
 pub mod team;
 pub mod term;

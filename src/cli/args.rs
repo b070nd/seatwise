@@ -264,6 +264,13 @@ pub(crate) enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Where things stand: open handoffs, team tasks and requests, running sessions, and what doctor, the sentinel
+    /// and usage last found. From what seatwise itself keeps; reads no logins or transcripts, and asks no one
+    Sumup {
+        /// Print JSON (schema in docs/json.md)
+        #[arg(long)]
+        json: bool,
+    },
     /// Check for anything that weakens the isolation between seats or stops one from working
     Doctor {
         /// Apply the fixes doctor knows (hooks, shim)

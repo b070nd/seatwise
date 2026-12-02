@@ -76,6 +76,7 @@ pub(crate) fn run(cmd: Cmd) -> Result<i32> {
         | Cmd::Show { .. }
         | Cmd::Projects { .. }
         | Cmd::Ps { .. }
+        | Cmd::Sumup { .. }
         | Cmd::Doctor { .. }
         | Cmd::Check { .. }
         | Cmd::Log { .. }

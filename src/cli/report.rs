@@ -101,6 +101,15 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             }
             Ok(0)
         }
+        Cmd::Sumup { json } => {
+            let s = seatwise::sumup::gather(&Config::load()?)?;
+            if json {
+                outln!("{}", seatwise::sumup::json_doc(&s));
+            } else {
+                out!("{}", seatwise::sumup::text(&s));
+            }
+            Ok(0)
+        }
         Cmd::Doctor { desktop: true, .. } => {
             let cfg = Config::load()?;
             for line in seatwise::desktop::log_report(&cfg) {
@@ -146,6 +155,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 }
                 findings = doctor::check(&cfg, &exe);
             }
+            doctor::remember(&cfg, &findings);
             if json {
                 outln!("{}", seatwise::machine::doctor(&findings));
             } else {

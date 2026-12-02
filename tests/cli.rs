@@ -7093,3 +7093,183 @@ fn team_work_commit_allows_deleting_a_filtered_file_and_an_empty_submodule() {
         "{result} {said}"
     );
 }
+
+/// What seatwise itself keeps that `seat sumup` reads, besides handoffs and the board.
+fn remembered(e: &Env) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (seat, percent) in [("a", 95.0), ("b", 97.0)] {
+        let dir = e.home.join("data/usage");
+        fs::create_dir_all(&dir).unwrap();
+        let window =
+            serde_json::json!({"name": "five_hour", "utilization": percent, "resets_at": null});
+        let kept = serde_json::json!({"at": now, "usage": {"windows": [window]}});
+        fs::write(dir.join(format!("{seat}.json")), kept.to_string()).unwrap();
+    }
+    fs::create_dir_all(e.home.join("data/sentinel")).unwrap();
+    fs::write(
+        e.home.join("data/sentinel/report.txt"),
+        "[effort] seat a: high\n    → lower it\n[effort] seat b: high\n    → lower it\n[files] ~/proj-a: big\n    → trim it\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn sumup_says_where_things_stand() {
+    let e = team_env();
+    let t = ok(&e.seat("", &["sumup"]).output().unwrap());
+    assert!(t.contains("nothing waits"), "{t}");
+    assert!(
+        t.contains("not looked at") && t.contains("`seat doctor`"),
+        "{t}"
+    );
+
+    for (to, title) in [("a", "plan the release"), ("b", "fix the build")] {
+        ok(&e.seat("", &["team", "assign", to, title]).output().unwrap());
+    }
+    let (said, err) = e.tool(
+        "a",
+        "request",
+        serde_json::json!({"kind": "role", "name": "dev", "why": "docker"}),
+    );
+    assert!(!err, "{said}");
+    remembered(&e);
+    e.seat("", &["doctor"]).output().unwrap();
+
+    let t = ok(&e.seat("", &["sumup"]).output().unwrap());
+    for want in [
+        "2 waiting",
+        "plan the release",
+        "fix the build",
+        "`seat team tasks`",
+        "1 waits for you",
+        "`seat team requests`",
+        "error(s)",
+        "3 suggestion(s)",
+        "`seat sentinel`",
+        "a is at 95% of its 5h limit",
+        "b is at 97% of its 5h limit",
+        "`seat usage b`",
+    ] {
+        assert!(t.contains(want), "{want}: {t}");
+    }
+    assert!(!t.contains("nothing waits"), "{t}");
+
+    let j: serde_json::Value =
+        serde_json::from_slice(&e.seat("", &["sumup", "--json"]).output().unwrap().stdout).unwrap();
+    assert_eq!(j["schema"], 1);
+    assert!(j["seat"].is_null(), "{j}");
+    assert_eq!(j["tasks"]["waiting"].as_array().unwrap().len(), 2);
+    assert_eq!(j["requests"][0]["seat"], "a");
+    assert_eq!(j["sentinel"]["findings"], 3);
+    assert!(j["doctor"]["errors"].as_u64().unwrap() > 0, "{j}");
+    assert_eq!(j["usage"].as_array().unwrap().len(), 2);
+
+    // A task someone took, and one that failed.
+    let (claimed, err) = e.tool("b", "task", serde_json::json!({"action": "next"}));
+    assert!(!err, "{claimed}");
+    let t = ok(&e.seat("", &["sumup"]).output().unwrap());
+    assert!(t.contains("1 waiting, 1 running"), "{t}");
+    let id = j["tasks"]["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["to"] == "b")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(&e
+        .seat("", &["team", "fail", &id, "no network"])
+        .env("SEATWISE_SEAT", "b")
+        .output()
+        .unwrap());
+    let t = ok(&e.seat("", &["sumup"]).output().unwrap());
+    assert!(
+        t.contains("1 failed") && t.contains("`seat team tasks --all`"),
+        "{t}"
+    );
+
+    // The config changed since doctor looked: its counts no longer stand.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&e.config, read(&e.config)).unwrap();
+    let t = ok(&e.seat("", &["sumup"]).output().unwrap());
+    assert!(t.contains("not looked at"), "{t}");
+}
+
+#[test]
+fn sumup_in_a_session_shows_only_that_seats_matters() {
+    let e = team_env();
+    for (to, title) in [("a", "plan the release"), ("b", "fix the build")] {
+        ok(&e.seat("", &["team", "assign", to, title]).output().unwrap());
+    }
+    let (said, err) = e.tool(
+        "a",
+        "request",
+        serde_json::json!({"kind": "role", "name": "dev", "why": "docker"}),
+    );
+    assert!(!err, "{said}");
+    remembered(&e);
+    e.seat("", &["doctor"]).output().unwrap();
+
+    let inside = |seat: &str, args: &[&str]| {
+        let mut c = e.seat("", args);
+        c.env("CLAUDECODE", "1").env("SEATWISE_SEAT", seat);
+        c.output().unwrap()
+    };
+    let t = ok(&inside("b", &["sumup"]));
+    assert!(
+        t.contains("fix the build") && t.contains("b is at 97%"),
+        "{t}"
+    );
+    for hidden in ["plan the release", "waits for you", "a is at", "docker"] {
+        assert!(!t.contains(hidden), "{hidden}: {t}");
+    }
+    assert!(t.contains("1 suggestion(s)"), "{t}");
+    let j: serde_json::Value =
+        serde_json::from_slice(&inside("b", &["sumup", "--json"]).stdout).unwrap();
+    assert_eq!(j["seat"], "b");
+    assert!(j["requests"].as_array().unwrap().is_empty(), "{j}");
+    assert!(
+        j["sessions"]
+            .as_array()
+            .is_none_or(|s| s.iter().all(|s| s["seat"] == "b")),
+        "{j}"
+    );
+
+    // A session that is no configured seat's learns nothing.
+    let o = e
+        .seat("", &["sumup"])
+        .env("CLAUDECODE", "1")
+        .env("SEATWISE_SEAT", "zz")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(!text(&o).contains("fix the build"), "{}", text(&o));
+}
+
+#[cfg(unix)]
+#[test]
+fn sumup_lists_handoffs_still_open_for_the_seat_that_asks() {
+    let e = setup_with("");
+    let (id, _) = handoff(&e, "port the parser", &[]);
+    let t = ok(&e.seat("", &["sumup"]).output().unwrap());
+    assert!(
+        t.contains("1 open") && t.contains(&id) && t.contains("`seat handoff list`"),
+        "{t}"
+    );
+    let t = ok(&e
+        .seat("", &["sumup"])
+        .env("SEATWISE_SEAT", "b")
+        .output()
+        .unwrap());
+    assert!(!t.contains(&id), "{t}");
+    ok(&e
+        .seat("proj-a", &["handoff", "close", &id])
+        .output()
+        .unwrap());
+    let t = ok(&e.seat("", &["sumup"]).output().unwrap());
+    assert!(!t.contains(&id), "{t}");
+}

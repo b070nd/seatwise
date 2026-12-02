@@ -89,7 +89,8 @@ struct Context<'a> {
     exe: &'a Path,
 }
 
-fn stamp() -> String {
+/// What a remembered result stands for: this version looking at the config as it is.
+pub(crate) fn stamp() -> String {
     let changed = std::fs::metadata(paths::config_file())
         .and_then(|m| m.modified())
         .ok()
@@ -421,18 +422,9 @@ fn settings(c: &Context) -> (Status, String) {
 
 /// Doctor's errors and warnings about this seat, or about no seat in particular; counted, not repeated.
 fn doctor_findings(c: &Context) -> (Status, String) {
-    let mine = format!("'{}'", c.seat.name);
-    let (mut errors, mut warnings) = (0, 0);
-    for f in doctor::check(c.cfg, c.exe) {
-        if f.message.contains("seat '") && !f.message.contains(&mine) {
-            continue;
-        }
-        match f.level {
-            doctor::Level::Error => errors += 1,
-            doctor::Level::Warn => warnings += 1,
-            doctor::Level::Info => {}
-        }
-    }
+    let findings = doctor::check(c.cfg, c.exe);
+    doctor::remember(c.cfg, &findings);
+    let (errors, warnings) = doctor::counts(&findings, Some(&c.seat.name));
     let status = match (errors, warnings) {
         (0, 0) => return (Status::Ok, "nothing to fix".into()),
         (0, _) => Status::Warn,

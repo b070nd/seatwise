@@ -4,6 +4,7 @@ use crate::claude::HookState;
 use crate::config::{Agent, Config, Enforcement, Link, Owner};
 use crate::status::{Identity, SeatStatus};
 use crate::{claude, folders, home, launch, paths, shim};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -45,6 +46,80 @@ fn finding(level: Level, message: impl Into<String>) -> Finding {
         message: message.into(),
         fix: None,
     }
+}
+
+/// Errors and warnings among `findings`: all of them, or those about `seat` or about no seat in particular.
+pub fn counts(findings: &[Finding], seat: Option<&str>) -> (usize, usize) {
+    let mine = seat.map(|s| format!("'{s}'"));
+    let (mut errors, mut warnings) = (0, 0);
+    for f in findings {
+        if let Some(mine) = &mine
+            && f.message.contains("seat '")
+            && !f.message.contains(mine)
+        {
+            continue;
+        }
+        match f.level {
+            Level::Error => errors += 1,
+            Level::Warn => warnings += 1,
+            Level::Info => {}
+        }
+    }
+    (errors, warnings)
+}
+
+/// How many errors and warnings the last look found, kept for `seat sumup`: counts only, no messages.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    at: u64,
+    stamp: String,
+    all: (usize, usize),
+    seats: BTreeMap<String, (usize, usize)>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Remembered {
+    pub errors: usize,
+    pub warnings: usize,
+    pub at: u64,
+}
+
+fn kept_file() -> PathBuf {
+    paths::data_dir().join("doctor.json")
+}
+
+pub fn remember(cfg: &Config, findings: &[Finding]) {
+    let kept = Kept {
+        at: crate::board::now(),
+        stamp: crate::check::stamp(),
+        all: counts(findings, None),
+        seats: cfg
+            .seats
+            .iter()
+            .map(|s| (s.name.clone(), counts(findings, Some(&s.name))))
+            .collect(),
+    };
+    let _ = std::fs::create_dir_all(paths::data_dir());
+    if let Ok(text) = serde_json::to_string(&kept) {
+        let _ = std::fs::write(kept_file(), text);
+    }
+}
+
+/// The last look's counts, for everything or one seat. None once the config or seatwise changed since.
+pub fn remembered(seat: Option<&str>) -> Option<Remembered> {
+    let kept: Kept = serde_json::from_str(&std::fs::read_to_string(kept_file()).ok()?).ok()?;
+    if kept.stamp != crate::check::stamp() {
+        return None;
+    }
+    let (errors, warnings) = match seat {
+        Some(s) => *kept.seats.get(s)?,
+        None => kept.all,
+    };
+    Some(Remembered {
+        errors,
+        warnings,
+        at: kept.at,
+    })
 }
 
 pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {

@@ -546,6 +546,29 @@ pub fn last_report() -> Option<String> {
     std::fs::read_to_string(dir().join("report.txt")).ok()
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct Counted {
+    pub findings: usize,
+    pub at: u64,
+}
+
+/// How many suggestions the saved report holds, and when it was written: all, or those about `seat` itself.
+pub fn counted(seat: Option<&str>) -> Option<Counted> {
+    let at = std::fs::metadata(dir().join("report.txt"))
+        .and_then(|m| m.modified())
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let mine = seat.map(|s| format!("] seat {s}: "));
+    let findings = last_report()?
+        .lines()
+        .filter(|l| l.starts_with('['))
+        .filter(|l| mine.as_ref().is_none_or(|m| l.contains(m)))
+        .count();
+    Some(Counted { findings, at })
+}
+
 fn save_report(findings: &[Finding]) {
     let _ = std::fs::create_dir_all(dir());
     let text: String = findings.iter().map(|f| f.line() + "\n").collect();

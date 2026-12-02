@@ -172,7 +172,7 @@ pub fn all() -> Vec<Handoff> {
 
 /// The seat of the session asking. A plain terminal is no seat's, even when one lives in Claude Code's default
 /// folder; inside a session that names none, that folder's seat is meant.
-fn here(cfg: &Config) -> Option<&Seat> {
+pub(crate) fn here(cfg: &Config) -> Option<&Seat> {
     if std::env::var_os("CLAUDECODE").is_some() {
         link::current_seat(cfg)
     } else {

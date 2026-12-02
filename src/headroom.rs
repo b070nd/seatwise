@@ -73,6 +73,14 @@ fn fullest(usage: &Usage, now: i64) -> Option<&usage::Window> {
         .max_by(|a, b| a.utilization.total_cmp(&b.utilization))
 }
 
+/// The window that puts `seat` near its limit, from a reading seatwise still remembers. Reads no login.
+pub fn remembered_near(cfg: &Config, seat: &Seat) -> Option<usage::Window> {
+    let usage = reading(seat, Source::Remembered)?;
+    fullest(&usage, usage::now())
+        .filter(|w| w.utilization >= f64::from(cfg.headroom.near))
+        .cloned()
+}
+
 /// Whether `seat` may work in `dir`: the folder is its own or shared, or nobody's and the seat isn't held to folders.
 fn may_work(cfg: &Config, seat: &Seat, dir: &Path) -> bool {
     let dir = folders::normalize(dir, &paths::home());

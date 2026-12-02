@@ -212,6 +212,7 @@ seat remove client --purge       # also signs it out and deletes its folder
 ### See what's going on
 
 ```sh
+seat sumup               # what waits for you and what runs, on one screen
 seat ps                  # sessions running now, by seat
 seat explain             # what a session here runs with, and why
 seat usage               # how much of each plan's limits is used, and where that is heading

@@ -39,6 +39,7 @@ one file per command area.
 | `privacy` | Redaction of account identifiers whenever an agent may read seatwise's output |
 | `init` | Finding existing config folders and proposing a config |
 | `status`, `doctor`, `ps` | `seat list`, `seat doctor`, `seat ps` |
+| `sumup` | `seat sumup`: one read-only view over handoffs, the board, running sessions and the last results of doctor, the sentinel and usage |
 | `check` | `seat check` and the opt-in `[check]` report on start; slow results are cached per seat |
 | `statusline` | Claude Code's status line for a seat, and the opt-in `statusLine` entry in its settings |
 | `link` | Where a seat's links go |
