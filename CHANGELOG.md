@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Documentation
+- New [comparison page](docs/comparison.md): seatwise next to claude-swap, claude-squad, ccusage and
+  claude-code-account-switcher, with recipes for using ccusage and (untested) claude-squad together with it. The
+  README opens with keeping accounts from leaking into each other.
+
 ### Fixed
 - `seat team work` warns when nobody could approve the session's edits (no permission mode, a read sandbox, or a
   Codex seat without a sandbox mode), and a task that fails then says so.

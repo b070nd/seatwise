@@ -1,14 +1,21 @@
 # seatwise
 
-**One computer. Many Claude Code and Codex accounts. No mix-ups.**
+**Many Claude Code and Codex accounts on one computer, without leaks between them.**
 
 [![ci](https://github.com/b070nd/seatwise/actions/workflows/ci.yml/badge.svg)](https://github.com/b070nd/seatwise/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/seatwise.svg)](https://crates.io/crates/seatwise)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+<!-- demo recording goes here -->
+
 Do you have a work seat and a personal plan? Two clients? seatwise gives every account (a **seat**) its own login,
-settings and folders. It starts the right seat in each project. If you want, it stops a session on one seat from
-reading, editing or prompting in another seat's folders.
+settings and folders, and starts the right seat in each project. Turn the guard on, and a session on one seat that
+reaches into another seat's folders is stopped:
+
+```text
+# A work session asks to read a file in a personal project, with enforcement = "strict":
+~/code/oss/notes.md belongs to seat 'personal'; the 'work' seat can't access it.
+```
 
 ```text
 $ seat list
@@ -23,10 +30,10 @@ codex         ~/.codex            API key                         pay per use   
 > **Status:** early (0.x) and looking for testers. Works on macOS, Linux and Windows. Seats, folders, the guard and
 > presets are the core; teams of seats are **experimental**. Not affiliated with Anthropic or OpenAI.
 
-## Why you might want it
+## Multi-account without leaks
 
 Switching accounts is easy. One `CLAUDE_CONFIG_DIR` per account does it, and many tools wrap that. Switching alone
-leaves three problems:
+leaves three ways to leak:
 
 - **A session wanders into the wrong folder.** A work session can read your personal projects (or another client's) as
   easily as its own. Nothing warns you, and the content goes to the wrong organization.
@@ -34,8 +41,9 @@ leaves three problems:
   later.
 - **Links open in the wrong browser.** A login link from the work seat opens in your personal browser profile.
 
-seatwise fixes all three. If you only need to switch accounts, a shell alias is enough:
-`alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'`.
+seatwise addresses all three. It guards against mistakes; it [is not a sandbox](docs/security.md). If you only need to
+switch accounts, a shell alias is enough: `alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'`. For how
+seatwise relates to other tools, see [the comparison](docs/comparison.md).
 
 ## What you get
 
@@ -326,6 +334,7 @@ roles, rules, vault, commands) and keeps its folder, so `seat add` brings it bac
 | [Desktop app, terminals and home repos](docs/desktop.md) | the desktop app on a seat, hybrid mode, home repos |
 | [Teams](docs/teams.md) | roles, rules, tasks, the vault, setup by prompt, the org chart |
 | [Security model](docs/security.md) | what is protected, and what isn't |
+| [Comparison](docs/comparison.md) | seatwise next to claude-swap, claude-squad, ccusage and claude-acc, and using them together |
 | [Good to know](docs/limits.md) | limits, privacy, and what is left out on purpose |
 | [JSON output](docs/json.md) · [Stability](docs/stability.md) · [Architecture](docs/architecture.md) | for tools, promises and contributors |
 
