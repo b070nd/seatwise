@@ -1928,6 +1928,76 @@ fn desktop_quit_and_restart_ask_the_seats_window_to_quit_and_wait_for_it() {
     assert!(t.contains("cannot be used with"), "{t}");
 }
 
+#[cfg(unix)]
+#[test]
+fn several_seat_desktops_get_a_doctor_note_and_an_update_that_only_plans_without_yes() {
+    let e = setup_with("");
+    let app = e.home.join("Claude.app");
+    fs::create_dir_all(app.join("Contents")).unwrap();
+    fs::write(
+        app.join("Contents/Info.plist"),
+        "<dict><key>CFBundleShortVersionString</key><string>1.2.3</string></dict>",
+    )
+    .unwrap();
+    let shown = app.display().to_string().replace('\\', "/");
+    let config = fs::read_to_string(&e.config).unwrap().replace(
+        "[[folder]]\n        path = \"~/proj-a\"\n",
+        &format!("[seat.desktop]\n        app = \"{shown}\"\n        [[folder]]\n        path = \"~/proj-a\"\n"),
+    );
+    // Seat a (the first one) runs the same bundle.
+    let config = config.replace(
+        "org_uuid = \"org-a\"\n",
+        &format!("org_uuid = \"org-a\"\n        [seat.desktop]\n        app = \"{shown}\"\n"),
+    );
+    fs::write(&e.config, config).unwrap();
+    let support = e.home.join("Library/Application Support");
+    let ps = e.home.join("ps.txt");
+    let window = |pid: u32, seat: &str| {
+        format!(
+            "{pid}\tSun Nov 22 23:00:00 2026\t{}/Contents/MacOS/Claude --user-data-dir={}\tSEATWISE_SEAT={seat}\n",
+            app.display(),
+            support.join(format!("Claude-{seat}")).display()
+        )
+    };
+    let run = |args: &[&str], processes: &str| {
+        fs::write(&ps, processes).unwrap();
+        e.seat("", args)
+            .env("SEATWISE_DESKTOP_PS", &ps)
+            .env("SEATWISE_OPEN", &e.fake_claude)
+            .env("SEATWISE_KILL", &e.fake_claude)
+            .output()
+            .unwrap()
+    };
+    let one = window(300, "a");
+    let two = window(300, "a") + &window(301, "b");
+
+    let t = text(&run(&["doctor"], &one));
+    assert!(!t.contains("seat desktop --update"), "{t}");
+    let t = text(&run(&["doctor"], &two));
+    assert!(
+        t.contains("share one updater cache") && t.contains("seat desktop --update"),
+        "{t}"
+    );
+
+    let t = ok(&run(&["desktop", "--update"], &two));
+    assert!(t.contains("would quit the desktop app of: a, b"), "{t}");
+    assert!(t.contains("version 1.2.3"), "{t}");
+    assert!(t.contains("nothing done"), "{t}");
+    assert!(!t.contains("ARGS="), "nothing was started: {t}");
+
+    // From inside a session it could close the window it runs in.
+    fs::write(&ps, &two).unwrap();
+    let out = e
+        .seat("", &["desktop", "--update", "--yes"])
+        .env("SEATWISE_DESKTOP_PS", &ps)
+        .env("SEATWISE_OPEN", &e.fake_claude)
+        .env("SEATWISE_KILL", &e.fake_claude)
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    assert!(text(&out).contains("done by a person"), "{}", text(&out));
+}
+
 #[test]
 fn a_seat_whose_desktop_runs_in_the_default_folder_is_told_to_keep_it() {
     // Set up before seatwise (or by hand): the app runs in its default data folder, with the seat's config folder.

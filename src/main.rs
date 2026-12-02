@@ -115,6 +115,21 @@ enum Cmd {
         /// one with an older setup)
         #[arg(long, requires = "seat")]
         restart: bool,
+        /// Update the app while several seats run it: quit every seat's window, let one update alone, start the
+        /// others again. Only says what it would do, unless --yes
+        #[arg(long, conflicts_with_all = ["seat", "own_folder", "quit", "restart"])]
+        update: bool,
+        /// With --update: do it
+        #[arg(long, requires = "update")]
+        yes: bool,
+        /// With --update: how many minutes to wait for the new version
+        #[arg(
+            long,
+            requires = "update",
+            default_value_t = 10,
+            value_name = "MINUTES"
+        )]
+        timeout: u64,
     },
     /// Set up the command line for this project next to the desktop app (seat, folder, skills, preset), then
     /// open a terminal on the same seat and project
@@ -1543,8 +1558,28 @@ fn run(cmd: Cmd) -> Result<i32> {
             own_folder,
             quit,
             restart,
+            update,
+            yes,
+            timeout,
         } => {
             let cfg = Config::load()?;
+            if update {
+                // From a session inside the app, quitting it would end this command with every window closed.
+                if yes {
+                    by_a_person("quitting and restarting the desktop apps")?;
+                }
+                seatwise::desktop::update(
+                    &cfg,
+                    &mut seatwise::desktop::Local {
+                        cfg: &cfg,
+                        exe: &exe,
+                    },
+                    yes,
+                    std::time::Duration::from_secs(timeout.saturating_mul(60)),
+                    &mut |line| outln!("{line}"),
+                )?;
+                return Ok(0);
+            }
             let lines = match seat {
                 None => seatwise::desktop::status(&cfg, &exe),
                 Some(s) => {

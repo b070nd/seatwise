@@ -353,6 +353,7 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         }
     }
     let desktop = crate::desktop::findings(cfg, exe);
+    out.extend(desktop.notes.into_iter().map(|m| finding(Level::Info, m)));
     for (n, m) in desktop.warnings.into_iter().enumerate() {
         out.push(Finding {
             level: Level::Warn,

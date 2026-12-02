@@ -13,6 +13,7 @@
 use crate::config::{Config, Link, Seat};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const DEFAULT_APP: &str = "/Applications/Claude.app";
 
@@ -759,6 +760,252 @@ fn repoint(dir: &Path, old: &Path, new: &Path) -> usize {
     changed
 }
 
+/// How long [`update`] waits between looks at the app's version.
+const POLL: Duration = Duration::from_secs(2);
+/// How long the updater gets to relaunch the app after it swapped the bundle.
+const SETTLE: Duration = Duration::from_secs(10);
+
+/// What [`update`] needs from the machine; tests stand in for it.
+pub trait Machine {
+    fn running(&mut self) -> Vec<Instance>;
+    fn quit(&mut self, seat: &Seat) -> Result<Vec<String>>;
+    fn open(&mut self, seat: &Seat) -> Result<Vec<String>>;
+    /// The version of the app bundle now on disk.
+    fn version(&mut self, app: &Path) -> Option<String>;
+    fn wait(&mut self, time: Duration);
+}
+
+/// This machine's desktop apps.
+pub struct Local<'a> {
+    pub cfg: &'a Config,
+    pub exe: &'a Path,
+}
+
+impl Machine for Local<'_> {
+    fn running(&mut self) -> Vec<Instance> {
+        running(self.cfg)
+    }
+
+    fn quit(&mut self, seat: &Seat) -> Result<Vec<String>> {
+        quit(self.cfg, seat)
+    }
+
+    fn open(&mut self, seat: &Seat) -> Result<Vec<String>> {
+        open(self.cfg, seat, self.exe)
+    }
+
+    fn version(&mut self, app: &Path) -> Option<String> {
+        let plist = app.join("Contents/Info.plist");
+        if let Some(v) = std::fs::read_to_string(&plist)
+            .ok()
+            .as_deref()
+            .and_then(plist_version)
+        {
+            return Some(v);
+        }
+        // A binary property list: macOS reads it for us.
+        let out = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+            .arg(&plist)
+            .output()
+            .ok()?;
+        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !v.is_empty()).then_some(v)
+    }
+
+    fn wait(&mut self, time: Duration) {
+        std::thread::sleep(time);
+    }
+}
+
+/// `CFBundleShortVersionString` of an XML property list.
+fn plist_version(text: &str) -> Option<String> {
+    let (_, after) = text.split_once("<key>CFBundleShortVersionString</key>")?;
+    let (v, _) = after
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split_once("</string>")?;
+    Some(v.trim().to_string())
+}
+
+/// The seats whose desktop app runs, in config order, and the instances that are no seat's.
+fn by_seat<'a>(cfg: &'a Config, running: &[Instance]) -> (Vec<&'a Seat>, Vec<Instance>) {
+    let mut seats = Vec::new();
+    let mut pids = Vec::new();
+    for s in cfg
+        .seats
+        .iter()
+        .filter(|s| s.agent == crate::config::Agent::Claude)
+    {
+        if let Some(i) = instance_of(s, running)
+            && !pids.contains(&i.pid)
+        {
+            pids.push(i.pid);
+            seats.push(s);
+        }
+    }
+    let others = running
+        .iter()
+        .filter(|i| !pids.contains(&i.pid))
+        .cloned()
+        .collect();
+    (seats, others)
+}
+
+fn names(seats: &[&Seat]) -> String {
+    let names: Vec<&str> = seats.iter().map(|s| s.name.as_str()).collect();
+    names.join(", ")
+}
+
+fn labels(instances: &[Instance]) -> String {
+    let labels: Vec<String> = instances.iter().map(Instance::label).collect();
+    labels.join("; ")
+}
+
+/// `seat desktop --update`: every seat instance shares one updater cache, and updates fail while several run. So quit
+/// them all, let one instance update alone, then start the others again. Without `yes` it only says what it would do.
+pub fn update(
+    cfg: &Config,
+    machine: &mut dyn Machine,
+    yes: bool,
+    timeout: Duration,
+    say: &mut dyn FnMut(String),
+) -> Result<()> {
+    let (seats, others) = by_seat(cfg, &machine.running());
+    let Some((&leader, rest)) = seats.split_first() else {
+        say("no seat's desktop app is running, so there is nothing to take turns with: start one with `seat desktop <seat>` and let it update".into());
+        if !others.is_empty() {
+            say(format!("running without a seat: {}", labels(&others)));
+        }
+        return Ok(());
+    };
+    if let Some(s) = seats.iter().find(|s| !cfg.is_enabled(s)) {
+        bail!(
+            "seat '{}' is disabled, so its desktop app couldn't be started again: quit it yourself, or `seat enable {}`",
+            s.name,
+            s.name
+        );
+    }
+    let app = app(leader);
+    let Some(before) = machine.version(&app) else {
+        bail!("can't read the version of {}", app.display());
+    };
+    let minutes = timeout.as_secs() / 60;
+    if !yes {
+        say(format!("would quit the desktop app of: {}", names(&seats)));
+        say(format!(
+            "would start '{}' alone and wait up to {minutes} min for {} to move on from version {before}",
+            leader.name,
+            app.display()
+        ));
+        if !rest.is_empty() {
+            say(format!("would then start again: {}", names(rest)));
+        }
+        if !others.is_empty() {
+            say(format!(
+                "first quit these yourself (Cmd-Q), they run without a seat: {}",
+                labels(&others)
+            ));
+        }
+        say("nothing done; `seat desktop --update --yes` does it".into());
+        return Ok(());
+    }
+    if !others.is_empty() {
+        bail!(
+            "Claude desktop instances without a seat share the updater cache too: quit them (Cmd-Q) and run this \
+             again ({})",
+            labels(&others)
+        );
+    }
+    for (n, s) in seats.iter().enumerate() {
+        match machine.quit(s) {
+            Ok(lines) => lines.into_iter().for_each(&mut *say),
+            Err(e) => {
+                start_all(machine, &seats[..n], say)?;
+                return Err(e.context(
+                    "nothing was updated; the instances already quit were started again",
+                ));
+            }
+        }
+    }
+    match machine.open(leader) {
+        Ok(lines) => lines.into_iter().for_each(&mut *say),
+        Err(e) => {
+            start_all(machine, rest, say)?;
+            return Err(e.context(format!("couldn't start '{}' to update", leader.name)));
+        }
+    }
+    say(format!(
+        "only '{}' runs now, on version {before}. Waiting up to {minutes} min for the update; if the app offers to \
+         relaunch to update, accept",
+        leader.name
+    ));
+    let mut updated = None;
+    for _ in 0..timeout.as_secs().div_ceil(POLL.as_secs()) {
+        machine.wait(POLL);
+        // Unreadable while the updater swaps the bundle: look again.
+        if let Some(v) = machine.version(&app).filter(|v| *v != before) {
+            updated = Some(v);
+            break;
+        }
+    }
+    let mut again = rest.to_vec();
+    match &updated {
+        Some(v) => {
+            say(format!("updated from {before} to {v}"));
+            // The updater relaunches the app without the seat's environment.
+            machine.wait(SETTLE);
+            match machine.quit(leader) {
+                Ok(lines) => {
+                    lines.into_iter().for_each(&mut *say);
+                    again.insert(0, leader);
+                }
+                Err(e) => say(format!(
+                    "'{}' not restarted on its seat: {e:#}",
+                    leader.name
+                )),
+            }
+        }
+        None => say(format!(
+            "no new version after {minutes} min (still {before}): either it is up to date, or the update didn't apply"
+        )),
+    }
+    start_all(machine, &again, say)?;
+    let (_, others) = by_seat(cfg, &machine.running());
+    if !others.is_empty() {
+        say(format!(
+            "a Claude window without a seat is open, probably relaunched by the updater; quit it: {}",
+            labels(&others)
+        ));
+    }
+    Ok(())
+}
+
+/// Start each seat's desktop app; one that fails doesn't keep the others closed.
+fn start_all(
+    machine: &mut dyn Machine,
+    seats: &[&Seat],
+    say: &mut dyn FnMut(String),
+) -> Result<()> {
+    let mut failed = Vec::new();
+    for s in seats {
+        match machine.open(s) {
+            Ok(lines) => lines.into_iter().for_each(&mut *say),
+            Err(e) => {
+                say(format!("couldn't start '{}' again: {e:#}", s.name));
+                failed.push(s.name.as_str());
+            }
+        }
+    }
+    if !failed.is_empty() {
+        bail!(
+            "not started again: {} (`seat desktop <seat>`)",
+            failed.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// How a running instance's setup differs from what `seat desktop` would start now, if it does.
 fn stale(cfg: &Config, i: &Instance, exe: &Path) -> Option<String> {
     let seat = cfg.seat(i.seat.as_deref()?)?;
@@ -789,6 +1036,8 @@ fn stale(cfg: &Config, i: &Instance, exe: &Path) -> Option<String> {
 /// Problems with the running instances, for `seat doctor`.
 pub struct Findings {
     pub warnings: Vec<String>,
+    /// Worth knowing, nothing broken yet.
+    pub notes: Vec<String>,
     /// A seat that should get `user_data_dir = "default"` (see [`default_folder_seat`]); its warning is the first.
     pub default_folder_seat: Option<String>,
 }
@@ -862,7 +1111,19 @@ pub fn findings(cfg: &Config, exe: &Path) -> Findings {
             s.name, s.name
         ));
     }
+    let mut notes = Vec::new();
+    let (seats, _) = by_seat(cfg, &running);
+    if seats.len() > 1 {
+        notes.push(format!(
+            "{} seats' desktop apps run at once ({}). They share one updater cache \
+             (~/Library/Caches/com.anthropic.claudefordesktop.ShipIt), so app updates fail: `seat desktop --update` \
+             lets one update alone, then starts the others again",
+            seats.len(),
+            names(&seats)
+        ));
+    }
     Findings {
+        notes,
         warnings: out,
         default_folder_seat: adopt,
     }
@@ -916,6 +1177,150 @@ pub fn status(cfg: &Config, exe: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seats whose windows are up, in a list; the version on disk moves on after `updates_after` looks.
+    struct Fake {
+        up: Vec<String>,
+        looks: u32,
+        updates_after: u32,
+        stuck: Option<&'static str>,
+        did: Vec<String>,
+    }
+
+    impl Fake {
+        fn new(up: &[&str], updates_after: u32) -> Self {
+            Fake {
+                up: up.iter().map(|s| s.to_string()).collect(),
+                looks: 0,
+                updates_after,
+                stuck: None,
+                did: Vec::new(),
+            }
+        }
+    }
+
+    fn data(seat: &str) -> PathBuf {
+        app_support().join(format!("Claude-{seat}"))
+    }
+
+    impl Machine for Fake {
+        fn running(&mut self) -> Vec<Instance> {
+            self.up
+                .iter()
+                .enumerate()
+                .map(|(n, s)| Instance {
+                    pid: 100 + n as u32,
+                    started: "then".into(),
+                    app: PathBuf::from(DEFAULT_APP),
+                    data_dir: Some(data(s)),
+                    seat: Some(s.clone()),
+                    config_dir: None,
+                    browser: None,
+                })
+                .collect()
+        }
+
+        fn quit(&mut self, seat: &Seat) -> Result<Vec<String>> {
+            if self.stuck == Some(seat.name.as_str()) {
+                bail!("it is asking something");
+            }
+            self.did.push(format!("quit {}", seat.name));
+            self.up.retain(|s| *s != seat.name);
+            Ok(Vec::new())
+        }
+
+        fn open(&mut self, seat: &Seat) -> Result<Vec<String>> {
+            self.did.push(format!("open {}", seat.name));
+            self.up.push(seat.name.clone());
+            Ok(Vec::new())
+        }
+
+        fn version(&mut self, _: &Path) -> Option<String> {
+            self.looks += 1;
+            Some(
+                if self.looks > self.updates_after {
+                    "2.0"
+                } else {
+                    "1.0"
+                }
+                .into(),
+            )
+        }
+
+        fn wait(&mut self, _: Duration) {}
+    }
+
+    fn three_seats() -> Config {
+        Config::parse(
+            "[[seat]]\nname = \"a\"\nconfig_dir = \"~/.a\"\n\
+             [[seat]]\nname = \"b\"\nconfig_dir = \"~/.b\"\n\
+             [[seat]]\nname = \"c\"\nconfig_dir = \"~/.c\"\n",
+        )
+        .unwrap()
+    }
+
+    fn run(fake: &mut Fake, yes: bool) -> (Result<()>, String) {
+        let mut said = Vec::new();
+        let r = update(
+            &three_seats(),
+            fake,
+            yes,
+            Duration::from_secs(60),
+            &mut |l| said.push(l),
+        );
+        (r, said.join("\n"))
+    }
+
+    #[test]
+    fn an_update_lets_one_instance_run_alone_then_starts_the_others() {
+        let mut fake = Fake::new(&["b", "a"], 3);
+        let (r, said) = run(&mut fake, true);
+        r.unwrap();
+        assert_eq!(
+            fake.did,
+            ["quit a", "quit b", "open a", "quit a", "open a", "open b"],
+            "{said}"
+        );
+        assert!(said.contains("updated from 1.0 to 2.0"), "{said}");
+    }
+
+    #[test]
+    fn an_update_that_never_comes_still_starts_the_others() {
+        let mut fake = Fake::new(&["a", "b"], u32::MAX);
+        let (r, said) = run(&mut fake, true);
+        r.unwrap();
+        assert_eq!(fake.did, ["quit a", "quit b", "open a", "open b"]);
+        assert!(said.contains("no new version after 1 min"), "{said}");
+    }
+
+    #[test]
+    fn without_yes_an_update_only_says_what_it_would_do() {
+        let mut fake = Fake::new(&["a", "b"], 0);
+        let (r, said) = run(&mut fake, false);
+        r.unwrap();
+        assert!(fake.did.is_empty());
+        assert!(
+            said.contains("would quit the desktop app of: a, b") && said.contains("nothing done"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_window_that_wont_quit_stops_the_update_and_the_others_come_back() {
+        let mut fake = Fake::new(&["a", "b"], 0);
+        fake.stuck = Some("b");
+        let (r, _) = run(&mut fake, true);
+        assert!(format!("{:#}", r.unwrap_err()).contains("it is asking something"));
+        assert_eq!(fake.did, ["quit a", "open a"]);
+    }
+
+    #[test]
+    fn the_version_is_read_from_the_bundles_property_list() {
+        let plist =
+            "<dict>\n\t<key>CFBundleShortVersionString</key>\n\t<string>1.2.3</string>\n</dict>";
+        assert_eq!(plist_version(plist).as_deref(), Some("1.2.3"));
+        assert_eq!(plist_version("bplist00"), None);
+    }
 
     #[test]
     fn log_lines_are_matched_to_the_instances_running_at_the_time() {

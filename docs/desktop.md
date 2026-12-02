@@ -67,6 +67,12 @@ After that, a Dock launch opens a new, signed-out window that can't hide anythin
 seat still uses the usual folder, and `seat desktop <seat>` refuses to call a Dock-opened window on its folder
 "already running".
 
+- **App updates need turns.** All instances share one updater cache
+  (`~/Library/Caches/com.anthropic.claudefordesktop.ShipIt`), so an update fails while several run, and `seat doctor`
+  says so. `seat desktop --update` shows the plan; with `--yes`, from your own terminal, it quits every seat's window,
+  starts the first one alone, waits up to 10 minutes (`--timeout`) for the version on disk to change (accept
+  "Relaunch to update" if the app offers it), restarts that window on its seat and starts the others again. Quit
+  windows that run without a seat first. If no new version arrives, everything is started again anyway.
 - **One instance per seat.** If the seat's instance already runs, `seat desktop` says so instead of starting a second
   one on the same data folder.
 - **Signing in while other instances run.** A Google sign-in answers through a `claude://` link, which macOS hands to
