@@ -55,22 +55,43 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Every `*.json` in `dir`, by file name (so by id, so by time).
+/// Whether a name in the board's folders is an entry: a `*.json` file that is not one still being written.
+fn entry(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "json")
+        && !path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+}
+
+/// Every entry in `dir` that can be read, by file name (so by id, so by time).
 fn list<T: DeserializeOwned>(dir: &Path) -> Vec<T> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.extension().is_some_and(|e| e == "json")
-                && !p
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
-        })
+        .filter(|p| entry(p))
         .collect();
     files.sort();
     files.iter().filter_map(|p| read_json(p)).collect()
+}
+
+/// How many of the entries in `dir` `list` leaves out because they can't be read; a folder that can't be listed counts
+/// as one.
+fn broken<T: DeserializeOwned>(dir: &Path) -> usize {
+    match std::fs::read_dir(dir) {
+        Ok(found) => found
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| entry(p) && read_json::<T>(p).is_none())
+            .count(),
+        Err(e) => usize::from(e.kind() != std::io::ErrorKind::NotFound),
+    }
+}
+
+/// Task and request files that can't be read, so are on no list.
+pub fn unreadable() -> usize {
+    broken::<Task>(&tasks_dir()) + broken::<Request>(&requests_dir())
 }
 
 /// A safe file name from an id or a seat name (they are already plain; this keeps a bad one from escaping).

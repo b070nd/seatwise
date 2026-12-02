@@ -67,6 +67,7 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 - `handoffs`: those still open, each as in `seat handoff list --json`.
 - `tasks`: `waiting`, `running` and `failed`, each a list of tasks as in `seat team tasks --json`.
 - `requests`: the pending ones, as in `seat team requests --json`.
+- `unreadable`: how many task or request files can't be read; what they hold is in neither list.
 - `sessions`: `seat` and `count` per seat with a running session; `null` when the process list couldn't be read.
 - `doctor`: `errors`, `warnings` and `at` (seconds since 1970) of the last look; `null` when there was none since the
   config or seatwise changed.

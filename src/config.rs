@@ -507,7 +507,7 @@ pub fn parse_interval(s: &str) -> Option<u64> {
         "d" => 86400,
         _ => return None,
     };
-    (n > 0).then_some(n * mult)
+    n.checked_mul(mult).filter(|secs| *secs > 0)
 }
 
 pub const SOURCES: [&str; 3] = ["user", "project", "local"];

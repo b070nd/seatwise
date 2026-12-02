@@ -162,7 +162,12 @@ pub fn tail(n: usize) -> Vec<String> {
 }
 
 fn tail_of(file: &Path, n: usize) -> Vec<String> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
+    // One cut character must not hide the whole history, and a log that can't be read is not an empty one.
+    let text = match std::fs::read(file) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => format!("{} can't be read: {e}", file.display()),
+    };
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(n)..]
         .iter()

@@ -462,7 +462,8 @@ usage      acme is at 95% of its 5h limit (`seat usage acme`)
 
 Handoffs that are still open, team tasks that wait, run or failed, pending requests and running sessions, then what
 `seat doctor`, the sentinel and the usage readings last found. Each heading lists three entries at most and names the
-command with the rest.
+command with the rest. A task or request file that can't be read is counted under `board`, so a damaged board never
+looks like a quiet one.
 
 It only reads what seatwise keeps itself: no logins, no transcripts, no network. So the doctor line holds the counts of
 the last `seat doctor` (or start-up check) until the config or seatwise changes, the sentinel line comes from the saved

@@ -8,9 +8,11 @@ use crate::{
     catalog, claude, doctor, errln, guard, launch, machine, paths, preset, runlog, sentinel,
     skills, usage,
 };
+use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -152,7 +154,12 @@ fn run(c: &Context, kinds: &[CheckKind], reuse: Option<Duration>) -> Vec<Line> {
         }
         let entry = cache.get(&key(kind, c.dir)).filter(|e| e.stamp == stamp);
         match (reuse, entry) {
-            (Some(every), Some(e)) if now < e.at + e.keep(every) => done[i] = Some(e.line(kind)),
+            // One from the future (the clock was wrong when it was kept) is not fresh.
+            (Some(every), Some(e))
+                if now.checked_sub(e.at).is_some_and(|age| age < e.keep(every)) =>
+            {
+                done[i] = Some(e.line(kind))
+            }
             _ => stale.push((entry.map_or(0, |e| e.at), i)),
         }
     }
@@ -311,8 +318,22 @@ fn agent_version(c: &Context) -> anyhow::Result<Option<String>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    // Read aside: what the agent leaves running can hold the pipe open long after it has answered.
+    let mut pipe = child.stdout.take().context("no output pipe")?;
+    let (send, printed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 4096];
+        while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+            if send.send(chunk[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
     let deadline = Instant::now() + VERSION_TIMEOUT;
-    while child.try_wait()?.is_none() {
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
@@ -323,12 +344,18 @@ fn agent_version(c: &Context) -> anyhow::Result<Option<String>> {
             );
         }
         std::thread::sleep(Duration::from_millis(5));
+    };
+    let mut out = Vec::new();
+    let grace = Instant::now() + Duration::from_millis(200);
+    while let Ok(chunk) = printed.recv_timeout(grace.saturating_duration_since(Instant::now())) {
+        out.extend(chunk);
+        if Instant::now() >= grace || out.len() >= 64 * 1024 {
+            break;
+        }
     }
-    let out = child.wait_with_output()?;
-    Ok(out
-        .status
+    Ok(status
         .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
+        .then(|| String::from_utf8_lossy(&out).into_owned()))
 }
 
 fn numbers(version: &str) -> Vec<u32> {
@@ -403,13 +430,15 @@ fn settings(c: &Context) -> (Status, String) {
         );
     }
     let file = c.seat.config_dir().join("settings.json");
-    if let Ok(text) = std::fs::read_to_string(&file)
-        && serde_json::from_str::<Value>(&text).is_err()
-    {
-        return (
-            Status::Fail,
-            format!("{} is not valid JSON", paths::contract(&file)),
-        );
+    let wrong = match std::fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str::<Value>(&text)
+            .is_err()
+            .then(|| "is not valid JSON".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(format!("can't be read: {e}")),
+    };
+    if let Some(wrong) = wrong {
+        return (Status::Fail, format!("{} {wrong}", paths::contract(&file)));
     }
     let doc = preset::explained(c.cfg, c.seat, c.dir, c.with).claude;
     let name = doc

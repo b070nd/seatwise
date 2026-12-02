@@ -7385,7 +7385,10 @@ fn a_test_hardening_preset_asks_for_a_testing_pass_and_only_then() {
     assert_eq!(t.matches("--append-system-prompt").count(), 1, "{t}");
 
     // Asking the agent about itself, and turned off: nothing is added.
-    let t = ok(&e.seat("proj-b", &["run", "b", "--version"]).output().unwrap());
+    let t = ok(&e
+        .seat("proj-b", &["run", "b", "--version"])
+        .output()
+        .unwrap());
     assert!(!t.contains("Before you finish"), "{t}");
     for off in [
         COMMENTS_TOP.replace("comments = \"callback\"", "test_hardening = false"),
@@ -7838,4 +7841,136 @@ fn an_installed_skill_names_the_awkward_path_so_bash_runs_it() {
     sh.args(["-c", command]);
     let t = ok(&sh.output().unwrap());
     assert!(t.contains("a"), "{command}\n{t}");
+}
+
+// ---- hardening: error paths and odd input ----
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// A reading as seatwise keeps it for the headroom hint, taken at `at`, with a 5-hour window at `percent` if any.
+fn keep_reading(e: &Env, seat: &str, at: i64, percent: Option<f64>) {
+    let dir = e.home.join("data/usage");
+    fs::create_dir_all(&dir).unwrap();
+    let windows: Vec<_> = percent
+        .map(|p| serde_json::json!({"name": "five_hour", "utilization": p, "resets_at": null}))
+        .into_iter()
+        .collect();
+    let kept = serde_json::json!({"at": at, "usage": {"windows": windows}});
+    fs::write(dir.join(format!("{seat}.json")), kept.to_string()).unwrap();
+}
+
+#[test]
+fn the_headroom_hint_offers_no_seat_it_knows_nothing_about() {
+    let e = setup_with("[headroom]\nhint = true");
+    usage_logins(&e);
+    let start = || {
+        text(
+            &e.seat("start", &["run", "a"])
+                .env("SEATWISE_USAGE_URL", "http://127.0.0.1:9")
+                .output()
+                .unwrap(),
+        )
+    };
+    keep_reading(&e, "a", unix_now(), Some(95.0));
+    keep_reading(&e, "b", unix_now(), Some(20.0));
+    let t = start();
+    assert!(t.contains("b (80% left)"), "{t}");
+
+    // A reading without a limit window says nothing about the room.
+    keep_reading(&e, "b", unix_now(), None);
+    let t = start();
+    assert!(!t.contains("left)"), "{t}");
+
+    // A reading from the future (the clock was wrong) isn't a fresh one.
+    keep_reading(&e, "a", unix_now() + 86_400, Some(95.0));
+    keep_reading(&e, "b", unix_now(), Some(20.0));
+    let t = start();
+    assert!(!t.contains("left)"), "{t}");
+}
+
+#[test]
+fn a_check_result_from_the_future_is_looked_at_again() {
+    let e = setup_with("[check]\nenabled = true\noutput = \"full\"\nchecks = [\"version\"]\n");
+    let start = || text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    start();
+    let file = e.home.join("data/check/a.json");
+    let mut cache: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+    for entry in cache.as_object_mut().unwrap().values_mut() {
+        entry["at"] = serde_json::json!(unix_now() + 86_400);
+        entry["detail"] = serde_json::json!("from tomorrow");
+    }
+    fs::write(&file, cache.to_string()).unwrap();
+    let t = start();
+    assert!(!t.contains("from tomorrow"), "{t}");
+}
+
+#[test]
+fn an_interval_too_large_to_count_is_refused() {
+    let e = setup_with("[check]\ninterval = \"999999999999999999d\"\n");
+    let out = e.seat("proj-a", &["check", "a"]).output().unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("check.interval"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_version_check_does_not_wait_for_what_the_agent_leaves_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = setup();
+    let agent = e.home.join("agent.sh");
+    fs::write(&agent, "#!/bin/sh\necho 2.1.334\nsleep 30 &\n").unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let started = std::time::Instant::now();
+    let t = text(
+        &e.seat("proj-a", &["check", "a"])
+            .env("SEATWISE_CLAUDE", &agent)
+            .output()
+            .unwrap(),
+    );
+    assert!(t.contains("claude 2.1.334"), "{t}");
+    assert!(
+        started.elapsed().as_secs() < 20,
+        "{:?}: {t}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn the_settings_check_does_not_pass_a_file_it_cannot_read() {
+    let e = setup();
+    fs::write(e.home.join(".seat-a/settings.json"), [0xff, 0xfe]).unwrap();
+    let t = text(&e.seat("proj-a", &["check", "a"]).output().unwrap());
+    assert!(t.contains("settings.json can't be read"), "{t}");
+}
+
+#[test]
+fn a_bad_byte_does_not_empty_the_log() {
+    let e = setup();
+    let logs = e.home.join("data/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("hooks.log"), b"kept entry\ncut \xc3\n").unwrap();
+    let t = ok(&e.seat("", &["log"]).output().unwrap());
+    assert!(t.contains("kept entry"), "{t}");
+}
+
+#[test]
+fn sumup_does_not_call_a_board_it_cannot_read_quiet() {
+    let e = team_env();
+    let tasks = e.home.join("data/team/tasks");
+    fs::create_dir_all(&tasks).unwrap();
+    fs::write(tasks.join("1-cut.json"), "{").unwrap();
+    let t = ok(&e.seat("", &["sumup"]).output().unwrap());
+    assert!(t.contains("1 board file(s) couldn't be read"), "{t}");
+    assert!(!t.contains("nothing waits"), "{t}");
+    let out = e.seat("", &["sumup", "--json"]).output().unwrap();
+    let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(j["unreadable"], 1, "{j}");
 }

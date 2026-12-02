@@ -37,6 +37,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   README opens with keeping accounts from leaking into each other.
 
 ### Fixed
+- `seat check`'s version check no longer waits for what the agent leaves running behind, and its settings check fails
+  on a `settings.json` that can't be read instead of passing it.
+- The headroom hint no longer offers a seat whose reading has no 5-hour or weekly window.
+- A saved check result or usage reading dated in the future (the clock was wrong) is not reused.
+- A check or sentinel interval too large to count is refused instead of overflowing.
+- `seat log` shows a log with a bad byte in it, and says so when a log can't be read, instead of showing nothing.
+- `seat sumup` counts the board files it can't read, instead of calling a damaged board quiet.
 - `seat team work` warns when nobody could approve the session's edits (no permission mode or one that still asks,
   such as `plan` or `default`, a read sandbox, or a Codex seat without a sandbox mode), and a task that fails then
   says so.

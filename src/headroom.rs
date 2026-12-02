@@ -51,7 +51,8 @@ pub fn reading(seat: &Seat, source: Source) -> Option<Usage> {
     let kept = std::fs::read_to_string(file(seat))
         .ok()
         .and_then(|t| serde_json::from_str::<Kept>(&t).ok())
-        .filter(|k| usage::now() - k.at < FRESH);
+        // One from the future (the clock was wrong when it was kept) is not fresh.
+        .filter(|k| (0..FRESH).contains(&usage::now().saturating_sub(k.at)));
     if let Some(k) = kept {
         return Some(k.usage);
     }
@@ -63,12 +64,17 @@ pub fn reading(seat: &Seat, source: Source) -> Option<Usage> {
     Some(usage)
 }
 
+/// A 5-hour or weekly window: the limits the hint is about.
+fn limit(window: &usage::Window) -> bool {
+    matches!(window.name.as_str(), "five_hour" | "seven_day")
+}
+
 /// The fuller of the 5-hour and weekly windows still running: its percent, name and reset.
 fn fullest(usage: &Usage, now: i64) -> Option<&usage::Window> {
     usage
         .windows
         .iter()
-        .filter(|w| matches!(w.name.as_str(), "five_hour" | "seven_day"))
+        .filter(|w| limit(w))
         .filter(|w| !w.is_over(now))
         .max_by(|a, b| a.utilization.total_cmp(&b.utilization))
 }
@@ -121,7 +127,12 @@ fn advice(
         .filter(|s| s.name != seat.name && s.agent == Agent::Claude && cfg.is_enabled(s))
         .filter(|s| may(s) && signed_in_as_pinned(s))
         .filter_map(|s| {
-            let used = fullest(&read(s)?, now).map_or(0.0, |w| w.utilization);
+            // A window that has reset leaves everything free; a reading with none says nothing about the room.
+            let theirs = read(s)?;
+            if !theirs.windows.iter().any(limit) {
+                return None;
+            }
+            let used = fullest(&theirs, now).map_or(0.0, |w| w.utilization);
             (used < near).then(|| (s.name.clone(), 100.0 - used))
         })
         .collect();

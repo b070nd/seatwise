@@ -41,6 +41,8 @@ pub struct Sumup {
     handoffs: Vec<Handoff>,
     tasks: Tasks,
     requests: Vec<board::Request>,
+    /// Board files that can't be read: what they hold is in none of the lists above.
+    unreadable: usize,
     /// None when the process list couldn't be read.
     sessions: Option<Vec<Running>>,
     doctor: Option<doctor::Remembered>,
@@ -136,6 +138,7 @@ pub fn gather(cfg: &Config) -> Result<Sumup> {
         handoffs,
         tasks,
         requests,
+        unreadable: board::unreadable(),
         sessions: ps::sessions(cfg).ok().map(|s| running(s, only)),
         doctor: doctor::remembered(only),
         sentinel: sentinel::counted(only),
@@ -226,6 +229,17 @@ pub fn text(s: &Sumup) -> String {
                 .collect(),
         );
     }
+    if s.unreadable > 0 {
+        section(
+            &mut out,
+            "board",
+            &format!(
+                "{} board file(s) couldn't be read, so the lists may be short",
+                s.unreadable
+            ),
+            Vec::new(),
+        );
+    }
     if out.is_empty() {
         out.push_str("nothing waits: no open handoffs, team tasks or requests\n");
     }
@@ -306,6 +320,7 @@ pub fn json_doc(s: &Sumup) -> Value {
         "handoffs": handoffs,
         "tasks": s.tasks,
         "requests": s.requests,
+        "unreadable": s.unreadable,
         "sessions": s.sessions,
         "doctor": s.doctor,
         "sentinel": s.sentinel,
