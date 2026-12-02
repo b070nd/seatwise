@@ -37,7 +37,7 @@ How every command reads its arguments:
 
 | Command | What it does |
 |---|---|
-| `seat init [--print] [--force]` | Finds the Claude Code config folders on this machine and proposes a config: one seat per folder, each one's account, and folders taken from session history. Writes it when there's no config yet. `--print` only shows it; `--force` replaces an existing config |
+| `seat init [--print] [--force]` | Finds the Claude Code config folders on this machine (a folder with `projects/` or a Claude Code or Codex state file; other tools' folders and `*-backup` are skipped) and proposes a config: one seat per folder, each one's account, and folders taken from session history. Writes it when there's no config yet. `--print` only shows it; `--force` replaces an existing config |
 | `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex]` | Adds a seat. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands and plugins, never its login. It also installs the seatwise skills and the guard hooks, and prints the seat's shell commands (`claude-<name>`, one per alias) |
 | `seat login <seat>` | Runs `claude auth login` in the seat's environment, then pins the account if none is pinned yet, and offers the usage profile that fits the plan |
 | `seat pin <seat>` | Records the org and email the seat is signed into, so a later login to the wrong one is caught |

@@ -986,6 +986,31 @@ fn init_proposes_seats_pins_and_folders_from_history() {
     assert!(text(&out).contains("already exists"), "{}", text(&out));
 }
 
+#[test]
+fn init_ignores_other_tools_folders_that_only_look_like_claude() {
+    let e = setup_with("");
+    let write = |rel: &str, body: &str| {
+        let f = e.home.join(rel);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, body).unwrap();
+    };
+    // Another tool's own folder: a settings.json and nothing of Claude Code's.
+    write(".claude-swap-backup/settings.json", "{}");
+    write(".claude-tool/settings.json", "{}");
+    // Known names are skipped even when they hold Claude-like files.
+    write(".claude-old-backup/.claude.json", "{}");
+    write(".claude-acc/projects/p/s.jsonl", "");
+    write(".claude-x/.claude.json", "{}");
+    let t = ok(&e
+        .seat("", &["init", "--print"])
+        .env("SEATWISE_CONFIG", e.home.join("none.toml"))
+        .output()
+        .unwrap());
+    let proposal: seatwise_config_probe::Probe = toml::from_str(&t).unwrap();
+    let names: Vec<_> = proposal.seat.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["x"], "{t}");
+}
+
 /// Just enough of a config to read seat names from a proposal.
 mod seatwise_config_probe {
     #[derive(serde::Deserialize)]

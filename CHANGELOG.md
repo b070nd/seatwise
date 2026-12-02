@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- `seat init` no longer proposes a seat for a folder that only holds a `settings.json`, or for other tools' folders
+  (`~/.claude-swap*`, `~/.claude-switch*`, `~/.claude-acc*`, `~/.claude-squad*`, `*-backup`).
+
 ### Added
 - A built-in `housekeeping` preset for chores on this computer: light profile, file edits accepted without asking
   (Claude Code's `acceptEdits` also lets simple filesystem commands such as `mkdir` and `mv` through), other commands

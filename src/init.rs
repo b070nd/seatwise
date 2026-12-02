@@ -121,11 +121,30 @@ pub fn discover() -> Vec<Found> {
 
 /// The agent's own files, not just a folder with a similar name.
 fn looks_like_config(dir: &Path) -> bool {
-    dir.join("auth.json").is_file()
-        || dir.join("projects").is_dir()
-        || [".claude.json", ".credentials.json", "settings.json"]
+    // A `settings.json` alone proves nothing: other tools keep one in folders with similar names.
+    // Existence only: none of these files is read here.
+    !other_tools(dir)
+        && (dir.join("projects").is_dir()
+            || [".claude.json", ".credentials.json", "auth.json"]
+                .iter()
+                .any(|f| dir.join(f).is_file())
+            || state_file(dir).is_file())
+}
+
+/// Folders other account tools make for themselves, and backups.
+fn other_tools(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| {
+        let n = n.to_string_lossy().to_ascii_lowercase();
+        n.ends_with("-backup")
+            || [
+                ".claude-swap",
+                ".claude-switch",
+                ".claude-acc",
+                ".claude-squad",
+            ]
             .iter()
-            .any(|f| dir.join(f).is_file())
+            .any(|p| n.starts_with(p))
+    })
 }
 
 /// Three or more sibling folders with the same users become their parent (e.g. one scratch folder per session).
