@@ -6,10 +6,11 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 
 ## Everyday notes
 
-- **Managing other seats from inside a seat's session.** With enforcement on, a session on one seat can't name another
-  seat's folders, read seatwise's own repository, or touch folders closed to all seats; that includes `seat unlink
-  <other seat's path>`. Change other seats' setup from your own terminal. Commands that name no paths still work,
-  such as `seat unlink --missing`, `seat list` and `seat doctor`.
+- **Managing other seats from inside a seat's session.** With enforcement on, the guard stops a command that names
+  another seat's folder, or one closed to all seats, as an absolute or home-relative path; that includes `seat unlink
+  <other seat's path>`. It doesn't stop every change to seats and folders from a session (see
+  [Limits](#limits-what-is-enforced-and-what-isnt)). Make such changes from your own terminal. Commands that name no
+  paths run, such as `seat unlink --missing`, `seat list` and `seat doctor`.
 - **Exit codes** say why a command failed: 1 failure, 2 usage error, 3 refused by the isolation guard (wrong or closed
   folder, wrong org), 4 no such seat, preset or group. An error may add a `resolution:` line with what to do.
 - **Logs.** Every `seat run` and every failing command writes a run log in `<data dir>/logs` (the newest 50 are kept;
@@ -31,10 +32,27 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 ## Limits (what is enforced and what isn't)
 
 - Enforcement is off unless you turn it on. Without it, folders only decide which seat `seat run auto` picks.
-- File tools (Read, Edit, Write, Glob, Grep, LS, NotebookEdit) are checked exactly, including nested folders and symlinks.
-- Shell commands (Bash, PowerShell) are scanned for absolute and home-relative paths only; relative paths such as `../other`
-  or paths built at runtime are not caught. Give the seat a [sandbox](commands.md#sandboxes) if you need a hard boundary.
-- The hooks guard Claude Code sessions. They don't stop you, or other programs, from opening the folders.
+- The guard catches mistakes. It doesn't stop a session that is trying to get around it.
+- File tools (Read, Edit, Write, Glob, Grep, LS, NotebookEdit) are checked against the folders, nested ones included,
+  and symlinks are followed. A path that uses `..` after a symlink can be judged wrong.
+- Shell commands (Bash, PowerShell) are scanned for absolute and home-relative paths only. Relative paths such as
+  `../other`, paths built at runtime, wildcards, and what a script or another program opens are not caught.
+- Not checked: other tools, MCP tools among them (unless you widen the tool matcher), files attached to a prompt with
+  `@`, and commands a skill runs while it loads.
+- The folder guard covers the folders in your config. It doesn't close other seats' setup folders (their logins,
+  settings and history), seatwise's own config and data, or the settings files that hold the hooks.
+- Inside a session, commands that change seats, folders and the guard (`seat link`, `unlink`, `enable`, `disable`,
+  `install-hooks`) are not refused as such. A session can change which seat owns a folder.
+- seatwise tells a session from you by environment variables the agent sets. A command that removes them isn't
+  recognised, including where seatwise says only a person may do something.
+- The guard's variables (`SEATWISE_FORCE` and others) are only recognised when a command sets or clears them plainly.
+- Claude Code settings, a repository's included, can turn hooks off, and an agent started from inside a session can be
+  started without them.
+- A hook that can't start, crashes or runs out of time doesn't stop the call: Claude Code lets it through.
+- Codex seats: by Codex's documentation its hooks can't ask, so under `warn` the call runs. The guard hasn't been seen
+  working in a live Codex session.
+- A [sandbox](commands.md#sandboxes) limits what commands can write. It doesn't stop them reading other seats' files.
+- The hooks guard agent sessions. They don't stop you, or other programs, from opening the folders.
 - For seats whose `link` is not `"system"`, `BROWSER` is set to the `seat` binary; keep it installed at a path without spaces.
 
 ## What seatwise leaves out, on purpose

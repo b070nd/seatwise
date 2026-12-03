@@ -41,7 +41,8 @@ leaves three ways to leak:
   later.
 - **Links open in the wrong browser.** A login link from the work seat opens in your personal browser profile.
 
-seatwise addresses all three. It guards against mistakes; it [is not a sandbox](docs/security.md). If you only need to
+seatwise addresses all three. It guards against mistakes; it [is not a sandbox](docs/security.md), and it doesn't stop a
+session that is trying to [get around it](docs/limits.md#limits-what-is-enforced-and-what-isnt). If you only need to
 switch accounts, a shell alias is enough: `alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'`. For how
 seatwise relates to other tools, see [the comparison](docs/comparison.md).
 
@@ -49,10 +50,10 @@ seatwise relates to other tools, see [the comparison](docs/comparison.md).
 
 **Keep accounts apart**
 - Each folder belongs to one seat, is shared, or is closed to all seats.
-- A guard checks every prompt and file or shell tool call. It **warns** or **blocks** when a session reaches into another
+- A guard checks prompts and file or shell tool calls. It **warns** or **blocks** when a session reaches into another
   seat's folders.
 - A seat signed into the wrong organization is caught at start, and in its prompts.
-- **Sandboxes** per seat or role, kept in the agent's own sandbox settings, so the operating system enforces them.
+- **Sandboxes** per seat or role, kept in the agent's own sandbox settings. They limit what a session can write.
 - Links (including `/login`) open in the browser or profile you choose per seat, or go to the clipboard.
 
 **Start the right seat, every time**
@@ -167,9 +168,10 @@ Three ideas cover almost everything:
 | `warn` | warns | asks you before touching another seat's files |
 | `strict` | refused | blocked |
 
-The guard is two small Claude Code hooks that seatwise installs in each seat. They check prompts, file tools exactly
-(including nested folders and symlinks), and shell commands for paths. They are a guard against mistakes. For a hard
-wall, add a [sandbox](docs/commands.md#sandboxes).
+The guard is two small hooks that seatwise installs in each seat. They check prompts, file tool calls (nested folders
+included) and shell commands for paths. They are a guard against mistakes, with
+[known gaps](docs/limits.md#limits-what-is-enforced-and-what-isnt); by Codex's documentation, `warn` doesn't ask on
+Codex seats. A [sandbox](docs/commands.md#sandboxes) adds a limit on what a session can write.
 
 ## A quick tour
 
@@ -308,8 +310,10 @@ preset when you choose one. Your other settings stay as they are. Turning a sand
 seatwise wrote.
 
 **Is the guard a sandbox?**
-No. It catches mistakes and an agent wandering off. Shell commands with relative paths can slip past it. For a hard
-boundary, set `sandbox = "read"` or `"write"` on the seat. The agent's own sandbox then enforces it.
+No. It catches mistakes and an agent wandering off. It has
+[known gaps](docs/limits.md#limits-what-is-enforced-and-what-isnt), such as shell commands with relative paths. Setting
+`sandbox = "read"` or `"write"` on the seat has the agent's own sandbox limit what commands can write; it doesn't stop
+them reading.
 
 **Does it work with Codex?**
 Yes. A seat with `agent = "codex"` gets its own `CODEX_HOME`, folders, hooks and links. Usage profiles and `seat usage`

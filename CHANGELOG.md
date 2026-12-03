@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `[sumup] usage = true`: what `seat usage` reads is remembered for 10 minutes, so `seat sumup` can show a seat near its
   limit without the headroom hint. Off unless set, and it makes seatwise ask for nothing more.
 
+### Changed
+- The docs claim less about the guard and the sandboxes, and list what gets past them
+  ([Limits](docs/limits.md#limits-what-is-enforced-and-what-isnt)). Several earlier statements were stronger than what
+  seatwise does. Nothing in how `seat` behaves changed.
+
 ## [0.16.1] - 2026-12-02
 
 ### Fixed
