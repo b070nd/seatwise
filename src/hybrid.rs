@@ -477,6 +477,7 @@ pub fn carry_out(exe: &Path, opts: &Options, mut plan: Plan) -> Result<Vec<Strin
                     preset: p.clone(),
                     apply: None,
                     sources: None,
+                    check: None,
                     enabled: true,
                 })?;
                 name

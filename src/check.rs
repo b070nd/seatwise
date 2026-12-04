@@ -472,6 +472,15 @@ fn suggestions(c: &Context) -> (Status, String) {
     }
 }
 
+/// `[check]` as it applies to `seat` in `dir`: the seat's own over `[check]`, the folder group's over both.
+pub fn options(cfg: &Config, seat: &Seat, dir: &Path) -> crate::config::CheckOptions {
+    let mut o = cfg.check_of(seat);
+    if let Some(c) = preset::group_for(cfg, dir).and_then(|g| g.check.as_ref()) {
+        c.over(&mut o);
+    }
+    o
+}
+
 /// `seat check`: every configured check of `seat` in `dir`, run now.
 pub fn now_for(cfg: &Config, seat: &Seat, dir: &Path, exe: &Path) -> Vec<Line> {
     let c = Context {
@@ -481,7 +490,7 @@ pub fn now_for(cfg: &Config, seat: &Seat, dir: &Path, exe: &Path) -> Vec<Line> {
         with: &[],
         exe,
     };
-    run(&c, &cfg.check_of(seat).checks, None)
+    run(&c, &options(cfg, seat, dir).checks, None)
 }
 
 pub fn line(l: &Line) -> String {
@@ -545,7 +554,7 @@ fn report(seat: &Seat, output: CheckOutput, lines: &[Line]) -> Vec<String> {
 
 /// On `seat run`, when the seat's `[check]` is enabled. Never fails the start.
 pub fn on_start(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) {
-    let options = cfg.check_of(seat);
+    let options = options(cfg, seat, dir);
     if !options.enabled {
         return;
     }

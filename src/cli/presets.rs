@@ -350,9 +350,11 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
         Cmd::Group(GroupCmd::List) => {
             let cfg = Config::load()?;
             let mut rows = vec![
-                ["GROUP", "ON", "PRESET", "APPLY", "SOURCES", "PATHS"]
-                    .map(String::from)
-                    .to_vec(),
+                [
+                    "GROUP", "ON", "PRESET", "APPLY", "SOURCES", "CHECK", "PATHS",
+                ]
+                .map(String::from)
+                .to_vec(),
             ];
             for g in &cfg.groups {
                 rows.push(vec![
@@ -361,6 +363,12 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
                     g.preset.clone(),
                     g.apply.unwrap_or(cfg.preset_apply).as_str().into(),
                     g.sources.as_ref().map_or("all".into(), |s| s.join(",")),
+                    match g.check.as_ref().and_then(|c| c.enabled) {
+                        Some(true) => "on",
+                        Some(false) => "off",
+                        None => "-",
+                    }
+                    .into(),
                     g.paths.join(", "),
                 ]);
             }
@@ -430,6 +438,7 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
                 preset,
                 apply,
                 sources: sources.map(|s| s.split(',').map(|x| x.trim().to_string()).collect()),
+                check: None,
                 enabled: true,
             };
             write_config(|file| file.add_group(&group))?;
@@ -441,6 +450,11 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
             outln!("check it: seat explain {}", paths::contract(&dir));
             Ok(0)
         }
+        Cmd::Group(GroupCmd::Check {
+            state,
+            group,
+            output,
+        }) => group_check(state, group, output),
         Cmd::Group(GroupCmd::Remove { name }) => {
             write_config(|file| {
                 if !file.remove_group(&name) {
@@ -452,6 +466,95 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
             Ok(0)
         }
         _ => unreachable!("not one of this module's commands"),
+    }
+}
+
+/// `seat group check`: turn the start-up check on or off for a group's folders, or show what applies here.
+fn group_check(
+    state: Option<String>,
+    group: Option<String>,
+    output: Option<String>,
+) -> Result<i32> {
+    let cfg = Config::load()?;
+    let here = std::env::current_dir()?;
+    let g = match &group {
+        Some(n) => cfg
+            .groups
+            .iter()
+            .find(|g| &g.name == n)
+            .with_context(|| format!("no group '{n}'"))?,
+        None => seatwise::preset::group_for(&cfg, &here).ok_or_else(|| {
+            seatwise::error::UserError::new(format!(
+                "{} is in no folder group",
+                paths::contract(&here)
+            ))
+            .resolution("`seat group add` makes one, or name one with --group")
+        })?,
+    };
+    let name = g.name.clone();
+    if state.is_none() && output.is_none() {
+        let own = match &g.check {
+            Some(c) => match c.enabled {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => "inherit",
+            },
+            None => "inherit",
+        };
+        let out = g
+            .check
+            .as_ref()
+            .and_then(|c| c.output)
+            .map(|o| format!(", output {}", output_name(o)))
+            .unwrap_or_default();
+        outln!("group '{name}': check {own}{out}");
+        return Ok(0);
+    }
+    let mut c = g.check.clone().unwrap_or_default();
+    match state.as_deref() {
+        Some("on") => c.enabled = Some(true),
+        Some("off") => c.enabled = Some(false),
+        Some(_) => c.enabled = None,
+        None => {}
+    }
+    if let Some(o) = output.as_deref() {
+        c.output = Some(match o {
+            "quiet" => seatwise::config::CheckOutput::Quiet,
+            "full" => seatwise::config::CheckOutput::Full,
+            _ => seatwise::config::CheckOutput::Summary,
+        });
+    }
+    let value = (c != seatwise::config::SeatCheck::default()).then(|| {
+        let mut t = toml_edit::InlineTable::new();
+        if let Some(e) = c.enabled {
+            t.insert("enabled", e.into());
+        }
+        if let Some(o) = c.output {
+            t.insert("output", output_name(o).into());
+        }
+        if let Some(k) = &c.checks {
+            t.insert(
+                "checks",
+                toml_edit::Value::Array(k.iter().map(|k| k.as_str()).collect()),
+            );
+        }
+        toml_edit::Value::InlineTable(t)
+    });
+    write_config(|file| file.set_group(&name, "check", value))?;
+    let said = match c.enabled {
+        Some(true) => "on: every start in its folders shows the check",
+        Some(false) => "off in its folders",
+        None => "as the seat and `[check]` say",
+    };
+    outln!("group '{name}': check {said}");
+    Ok(0)
+}
+
+fn output_name(o: seatwise::config::CheckOutput) -> &'static str {
+    match o {
+        seatwise::config::CheckOutput::Quiet => "quiet",
+        seatwise::config::CheckOutput::Summary => "summary",
+        seatwise::config::CheckOutput::Full => "full",
     }
 }
 
