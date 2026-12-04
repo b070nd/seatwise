@@ -819,6 +819,8 @@ pub(crate) enum HookCmd {
     Handoff { id: String, event: HandoffEvent },
     /// PostToolUse and Stop of a session whose preset has `comments = "callback"` (only passed to that session)
     Comments { event: CommentsEvent },
+    /// SessionStart: shows what the start's `[check]` said, once (only passed to that session)
+    Check { id: u32 },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]

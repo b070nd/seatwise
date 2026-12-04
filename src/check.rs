@@ -552,14 +552,15 @@ fn report(seat: &Seat, output: CheckOutput, lines: &[Line]) -> Vec<String> {
     out
 }
 
-/// On `seat run`, when the seat's `[check]` is enabled. Never fails the start.
-pub fn on_start(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) {
+/// On `seat run`, when the seat's `[check]` is enabled: printed, and returned so the session can show it too (a
+/// terminal agent clears the screen as it starts). Never fails the start.
+pub fn on_start(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Vec<String> {
     let options = options(cfg, seat, dir);
     if !options.enabled {
-        return;
+        return Vec::new();
     }
     let Ok(exe) = std::env::current_exe() else {
-        return;
+        return Vec::new();
     };
     let started = Instant::now();
     let every = Duration::from_secs(parse_interval(&options.interval).unwrap_or(3600));
@@ -580,7 +581,7 @@ pub fn on_start(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) {
         );
     }
     shown.extend(report(seat, options.output, &lines));
-    for l in shown {
+    for l in &shown {
         errln!("seat: check: {l}");
     }
     runlog::line(&format!(
@@ -588,6 +589,68 @@ pub fn on_start(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) {
         seat.name,
         started.elapsed().as_millis()
     ));
+    shown
+}
+
+/// What a start's check said, kept for the session's SessionStart hook to show once.
+fn start_note(id: u32) -> PathBuf {
+    paths::data_dir()
+        .join("check")
+        .join(format!("start-{id}.txt"))
+}
+
+/// Keep what a start's check said for the session to show, under this process's id (the session's, once the agent
+/// replaces it). Notes a day old that no session took are cleared on the way.
+pub fn keep_for_session(lines: &[String]) -> Option<u32> {
+    let dir = paths::data_dir().join("check");
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let day = Duration::from_secs(24 * 3600);
+        for e in entries.flatten() {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().unwrap_or_default() > day);
+            if old && e.file_name().to_string_lossy().starts_with("start-") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let id = std::process::id();
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::write(start_note(id), lines.join("\n")).ok()?;
+    Some(id)
+}
+
+/// The SessionStart hook that shows the kept check to the person (`seat hook check <id>`), this session only.
+pub fn add_to_session(session: &mut serde_json::Value, exe: &Path, id: u32) {
+    let exe = crate::quote::program(&exe.display().to_string());
+    crate::preset::add_hook(
+        session,
+        "SessionStart",
+        serde_json::json!({ "hooks": [{ "type": "command", "command": format!("{exe} hook check {id}") }] }),
+    );
+}
+
+/// The hook's answer: the kept check as a message shown to the person, once (a resumed or compacted session doesn't
+/// repeat it).
+pub fn take_for_session(id: u32) -> Option<String> {
+    let file = start_note(id);
+    let text = std::fs::read_to_string(&file).ok()?;
+    let _ = std::fs::remove_file(&file);
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut message = format!("seat check\n{text}");
+    if message.len() > 9000 {
+        let mut end = 9000;
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+        message.push('…');
+    }
+    Some(serde_json::json!({ "systemMessage": message }).to_string())
 }
 
 #[cfg(test)]

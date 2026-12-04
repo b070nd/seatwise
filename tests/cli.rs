@@ -1106,6 +1106,40 @@ fn add_from_copies_setup_but_not_identity() {
 }
 
 #[test]
+fn a_checked_start_shows_the_check_inside_the_session_once() {
+    let e = setup_with("");
+    let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(!t.contains("hook check"), "no check, no hook: {t}");
+
+    let e = setup_with("[check]\nenabled = true\n");
+    let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    let id: String = t
+        .split("hook check ")
+        .nth(1)
+        .expect(&t)
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    assert!(t.contains("SessionStart"), "{t}");
+    let note = e.home.join(format!("data/check/start-{id}.txt"));
+    assert!(read(&note).contains("seat a"), "{t}");
+
+    let shown = ok(&e.seat("proj-a", &["hook", "check", &id]).output().unwrap());
+    let v: serde_json::Value = serde_json::from_str(shown.trim()).expect(&shown);
+    let message = v["systemMessage"].as_str().expect(&shown);
+    assert!(
+        message.starts_with("seat check\n") && message.contains("seat a"),
+        "{message}"
+    );
+    assert!(!note.exists(), "taken once");
+    let again = ok(&e.seat("proj-a", &["hook", "check", &id]).output().unwrap());
+    assert!(
+        again.trim().is_empty(),
+        "a resumed session doesn't repeat it: {again}"
+    );
+}
+
+#[test]
 fn check_is_off_until_enabled_and_then_reports_at_start() {
     let e = setup_with("");
     let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());

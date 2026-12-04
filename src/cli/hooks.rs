@@ -35,6 +35,12 @@ pub(crate) fn hook(h: HookCmd) -> ExitCode {
             handoff_hook(&id, event, &raw);
             return ExitCode::SUCCESS;
         }
+        HookCmd::Check { id } => {
+            if let Some(answer) = seatwise::check::take_for_session(id) {
+                outln!("{answer}");
+            }
+            return ExitCode::SUCCESS;
+        }
     };
     let verdict = (|| -> Result<Verdict, String> {
         let cfg = Config::load().map_err(|e| format!("{e:#}"))?;

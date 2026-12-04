@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- The start-up check is visible in Claude Code sessions: Claude Code cleared the screen as it started, so the lines
+  printed before it were gone. The session now shows them as a message at its top, once, through a SessionStart hook
+  passed to that session only (`seat hook check`).
+
 ## [0.16.4] - 2026-12-04
 The start-up check for one project: a folder group can turn it on for its folders only.
 

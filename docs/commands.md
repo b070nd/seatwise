@@ -541,6 +541,10 @@ seat group check inherit              # back to what the seat and [check] say
 seat group check                      # what the group sets
 ```
 
+Claude Code clears the screen as it starts, so a Claude Code session also shows the check as a message at its top,
+through a SessionStart hook passed to that session only; a resumed or compacted session doesn't repeat it. Codex
+sessions keep the lines printed before the agent starts.
+
 It never fails a start: refusing stays the guard's job. Cheap checks run every time. Slow ones are reused for
 `interval` (5 minutes at most when they weren't ok, and until the config or seatwise changes); stale ones run, the
 longest unchecked first, while a 50 ms budget lasts, so a start adds at most one check that overruns it and leaves

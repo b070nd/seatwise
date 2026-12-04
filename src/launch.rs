@@ -133,8 +133,9 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     }
 
     crate::sentinel::on_start(cfg, seat, &cwd);
+    let mut checked = Vec::new();
     if !probe_only {
-        crate::check::on_start(cfg, seat, &cwd, &opts.with);
+        checked = crate::check::on_start(cfg, seat, &cwd, &opts.with);
         if cfg.headroom.hint
             && let Some(hint) = crate::headroom::for_folder(cfg, seat, &cwd, &mut |s| {
                 crate::headroom::reading(s, crate::headroom::Source::Ask)
@@ -248,6 +249,13 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
             &h.meta.id,
             cfg.handoff.summary_timeout,
         );
+    }
+    // Claude Code clears the screen as it starts: the check is shown again inside the session, once.
+    if seat.agent == Agent::Claude
+        && !checked.is_empty()
+        && let Some(id) = crate::check::keep_for_session(&checked)
+    {
+        crate::check::add_to_session(&mut session, &std::env::current_exe()?, id);
     }
     // Variables Claude Code reads only from the launch environment can't travel in `--settings`: export them.
     if let Some(env) = session["env"].as_object() {
