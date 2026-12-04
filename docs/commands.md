@@ -782,7 +782,7 @@ one session at a time, in its `--settings`: the [operation log](presets.md#loggi
 
 A seat with `agent = "codex"` runs the Codex CLI with its own `CODEX_HOME` (its `auth.json` and `config.toml`).
 Folders and link handling work the same; hooks go to `hooks.json`, and Codex asks you to approve them once
-in `/hooks`. Enforcement doesn't work the same: its hooks can't ask, so where `warn` would ask, the call is blocked. The tool hook scans every path in Codex's tool input, including `apply_patch` file headers. `seat list`
+in `/hooks`. Enforcement doesn't work the same: its hooks can't ask, so where `warn` would ask, the call is blocked (not yet seen in a live Codex session). The tool hook scans every path in Codex's tool input, including `apply_patch` file headers. `seat list`
 shows the ChatGPT plan, or "API key" for a seat signed in with an OpenAI API key (seatwise only checks that a key is
 there; it never reads or keeps it). An API-key login has no account to pin, so the org and email checks don't apply to
 it. Usage profiles and `seat usage` are Claude Code only. The exact Codex hook input is not yet checked against a real

@@ -1027,6 +1027,13 @@ fn mcp_tool_inputs_that_name_a_path_are_checked() {
         code(serde_json::json!({ "path": p(&e.home.join("proj-a/x")) })),
         Some(0)
     );
+    // Handing a task to a seat names that seat's folder: the team's own rules decide there.
+    let task = e.hook(
+        "tool",
+        "a",
+        serde_json::json!({ "tool_name": "mcp__seatwise__task", "tool_input": { "project": other }, "cwd": p(&e.home.join("proj-a")) }),
+    );
+    assert_eq!(task.status.code(), Some(0), "{}", text(&task));
     // Prose that only mentions a folder is not a path.
     assert_eq!(
         code(serde_json::json!({ "text": "compare with the notes in ~/proj-b later" })),
@@ -2356,6 +2363,10 @@ fn every_change_to_seats_folders_and_the_guard_is_a_persons() {
         &["hybrid", "--seat", "a", "--link", "--no-open"],
         &["hybrid", "--seat", "a", "--preset", "review", "--no-open"],
         &["share", "--adopt"],
+        &["share", "a"],
+        &["skills", "install", "a"],
+        &["desktop", "a", "--own-folder"],
+        &["sentinel", "unignore", "mcp-unused"],
         &["profile", "a", "pro"],
         &["compact", "a", "lazy"],
         &["preset", "set", "review", "model", "x"],

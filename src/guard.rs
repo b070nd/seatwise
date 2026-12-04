@@ -266,7 +266,9 @@ pub fn hook_tool(cfg: &Config, seat: &Seat, input: &Value) -> Verdict {
     if seat.agent == Agent::Codex {
         // Codex's tools (shell, apply_patch, ...) aren't Claude Code's: scan everything in the input.
         paths.extend(scan_any(&input["tool_input"], &cwd));
-    } else if tool.starts_with("mcp__") {
+    } else if tool.starts_with("mcp__") && !tool.starts_with("mcp__seatwise__") {
+        // seatwise's own team tools are left out: handing a task to a seat names that seat's folder, and the team's
+        // rules decide there.
         paths.extend(path_values(&input["tool_input"], &cwd));
     }
     let check = check_command(&input["tool_input"]["command"]).and_then(|()| {

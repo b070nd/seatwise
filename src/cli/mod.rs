@@ -60,6 +60,11 @@ fn change(cmd: &Cmd) -> Option<&'static str> {
         Cmd::Profile { name: Some(_), .. }
         | Cmd::Compact { value: Some(_), .. }
         | Cmd::Statusline { cmd: Some(_), .. }
+        | Cmd::Share { .. }
+        | Cmd::Skills(SkillsCmd::Install { .. })
+        | Cmd::Desktop {
+            own_folder: true, ..
+        }
         | Cmd::Sync(SyncCmd::Restore { .. }) => "changing a seat's settings",
         Cmd::Preset(
             PresetCmd::New { .. }
@@ -95,6 +100,10 @@ fn change(cmd: &Cmd) -> Option<&'static str> {
                 ),
             ..
         }) => "scheduling the sentinel",
+        Cmd::Sentinel(SentinelArgs {
+            cmd: Some(SentinelCmd::Unignore { .. }),
+            ..
+        }) => "changing what the sentinel reports",
         Cmd::Vault(
             VaultCmd::Add { .. }
             | VaultCmd::Set { .. }

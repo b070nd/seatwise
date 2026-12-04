@@ -8,7 +8,7 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 
 - <a id="changes-are-yours"></a>**Changes are yours, sessions read.** Inside a session, `seat` refuses (exit 3)
   every command that changes seats, folders or the guard: `link`, `unlink`, `import`, `enable`, `disable`,
-  `install-hooks`, `doctor --fix`, `init`, `add`, `remove`, `login`, `pin`, `home init`, `hybrid --link` and
+  `install-hooks`, `doctor --fix`, `share`, `skills install`, `desktop --own-folder`, `sentinel ignore` and `unignore`, `init`, `add`, `remove`, `login`, `pin`, `home init`, `hybrid --link` and
   `--preset`, `share --adopt`, setting a `profile`, `compact` or `sandbox`, changing presets, folder groups, shell
   commands or the vault, `shim`, `statusline install`, `sync restore`, `sentinel install` and `tui`. No setting hands
   them back. Commands that only read run, such as `seat list`, `owner` and `doctor`. This holds with enforcement off
@@ -46,7 +46,8 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 - Closed to a guarded session besides folders, to read and to change (`strict` refuses, `warn` asks; not yet seen in a
   live session): the other seats' setup folders, seatwise's config and data (bar the briefs and summaries of its seat's
   own handoffs) and every seat's login files, its own included. It is checked on the same paths as folders, with the
-  same gaps. The settings files that hold the hooks are not covered.
+  same gaps; a search or a command on a folder that holds one of the single files (a login file, the config) isn't
+  refused for that. The settings files that hold the hooks are not covered.
 - seatwise tells a session from you by environment variables the agent sets. A command that removes them isn't
   recognised, including where seatwise says only a person may do something.
 - The guard's variables (`SEATWISE_FORCE` and others) are only recognised when a command sets or clears them plainly.
