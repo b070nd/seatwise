@@ -7,6 +7,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-04
+The guard closes the plain ways around it, sessions only read seatwise's setup, and a review's fixes to desktop
+updates, cleanup and the sentinel. Nothing new about the guard has been seen in a live session yet.
+
+### Added
+- Guarded sessions can't read or change other seats' setup folders, seatwise's config and data, or any seat's login
+  file.
+- Guarded sessions may change only harmless keys in settings files (model, effort, theme, language, output style, new
+  deny or ask rules).
+- MCP tool calls are checked for paths; seatwise's own team tools are left to the team's rules.
+
+### Changed
+- Every command that changes seats, folders or the guard is refused inside a session, with enforcement off too: run it
+  in your own terminal.
+- On `strict` Claude Code seats the hooks ask Claude Code to block when they fail to run (2.1.295 and later), and a
+  hook that can't check blocks and says how to start clean.
+- Codex seats block where `warn` would ask: Codex can't ask.
+- `scripts/build.sh` is now `scripts/install.sh`; it asks origin for the latest release, and `--help` and `.` work
+  without the remote.
+- `seat clean --project` keeps every Bash rule containing `*`, file globs included; the sentinel no longer counts these
+  as exact commands.
+- `seat sentinel` quotes the entries it prints when a shell needs it.
+
+### Fixed
+- Shell checks follow relative paths, `cd` and linked folders, and more plain command forms that weaken the guard are
+  refused.
+- `seat desktop --update` quits only the updater's own relaunch: a window without a seat, on the app's default or the
+  updating seat's data folder, started within 5 minutes after an install that changed the version. Other windows are
+  named and left open. It also cleans up when a seat's app fails to start again.
+- A downloaded version older than the installed app no longer counts as a waiting update, and `seat doctor` gives the
+  right advice for a relaunched window.
+- `seat clean --project` refuses the home folder and anything in, or linked into, `~/.claude`, `~/.codex` or a seat's
+  config folder.
+- Allow-list pruning no longer removes wildcard rules such as `Bash(ls*)` or `Bash(git * main)`.
+- `seat sentinel ignore` and `unignore` resolve a relative folder from where it is typed, not against home.
+- Sessions started in a subfolder count as use of a project, and Codex projects are no longer counted as left out as
+  idle.
+- An unknown config setting says a newer `seat` may have written it, and what to do.
+- A run of spaces in the TUI's waiting-update message.
+- Docs drop guard claims that didn't hold, and label what hasn't been seen live.
+
 ## [0.16.5] - 2026-12-04
 The start-up check stays on screen in Claude Code sessions.
 
@@ -602,7 +643,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.16.5...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/b070nd/seatwise/compare/v0.16.5...v0.17.0
 [0.16.5]: https://github.com/b070nd/seatwise/compare/v0.16.4...v0.16.5
 [0.16.4]: https://github.com/b070nd/seatwise/compare/v0.16.3...v0.16.4
 [0.16.3]: https://github.com/b070nd/seatwise/compare/v0.16.2...v0.16.3

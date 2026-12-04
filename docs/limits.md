@@ -7,11 +7,11 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 ## Everyday notes
 
 - <a id="changes-are-yours"></a>**Changes are yours, sessions read** (not yet seen in a live session). Inside a
-  session, `seat` refuses (exit 3)
-  every command that changes seats, folders or the guard: `link`, `unlink`, `import`, `enable`, `disable`,
-  `install-hooks`, `doctor --fix`, `share`, `skills install`, `desktop --own-folder`, `sentinel ignore` and `unignore`, `init`, `add`, `remove`, `login`, `pin`, `home init`, `hybrid --link` and
-  `--preset`, `share --adopt`, setting a `profile`, `compact` or `sandbox`, changing presets, folder groups, shell
-  commands or the vault, `shim`, `statusline install`, `sync restore`, `sentinel install` and `tui`. No setting hands
+  session, `seat` refuses (exit 3) every command that changes seats, folders or the guard: `link`, `unlink`,
+  `import`, `enable`, `disable`, `install-hooks`, `doctor --fix`, `init`, `add`, `remove`, `login`, `pin`,
+  `home init`, `hybrid --link` and `--preset`, `share`, `skills install`, `desktop --own-folder`, setting a
+  `profile`, `compact` or `sandbox`, changing presets, folder groups, shell commands or the vault, `shim`,
+  `statusline install`, `sync restore`, `sentinel install`, `ignore` and `unignore`, and `tui`. No setting hands
   them back. Commands that only read run, such as `seat list`, `owner` and `doctor`. This holds with enforcement off
   too.
 - **Exit codes** say why a command failed: 1 failure, 2 usage error, 3 refused by the isolation guard (wrong or closed
