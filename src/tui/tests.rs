@@ -348,6 +348,36 @@ fn the_running_tab_shows_the_desktop_apps_updates_and_windows_without_a_seat() {
 }
 
 #[test]
+fn a_waiting_update_with_several_windows_up_reads_as_one_sentence() {
+    let (_t, mut a) = app(&format!(
+        "{CFG}\n[[seat]]\nname = \"v\"\nconfig_dir = \"~/.cv\"\n"
+    ));
+    goto(&mut a, Tab::Running);
+    a.snap.desktops = ["w", "v"]
+        .map(|seat| desktop::Instance {
+            pid: 42,
+            started: "now".into(),
+            app: desktop::DEFAULT_APP.into(),
+            data_dir: Some(
+                paths::home().join(format!("Library/Application Support/Claude-{seat}")),
+            ),
+            seat: Some(seat.into()),
+            config_dir: None,
+            browser: None,
+        })
+        .into();
+    a.snap.updater = Some(desktop::Updater {
+        installed: Some("1.0".into()),
+        staged: Some("2.0".into()),
+        last_install: None,
+    });
+    a.snap.generation += 1;
+    a.go(Cmd::Select(ItemId::App));
+    let d = a.detail();
+    assert!(d.contains("not a panel inside the app"), "{d}");
+}
+
+#[test]
 fn the_mouse_clicks_tabs_rows_actions_and_buttons() {
     let (_t, mut a) = app(TEAM);
     let mut t = term();

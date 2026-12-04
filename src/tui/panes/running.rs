@@ -104,7 +104,8 @@ fn app_card(c: &Ctx) -> Vec<Line<'static>> {
     if updater.as_ref().is_some_and(|u| u.staged.is_some()) {
         out.push(Line::from(Span::styled(
             if up > 1 {
-                "  several seats' windows share one updater, so it can't install: from macOS Terminal (not a panel                  inside the app), `seat desktop --update --yes` lets one install it alone"
+                "  several seats' windows share one updater, so it can't install: from macOS Terminal (not a panel \
+                  inside the app), `seat desktop --update --yes` lets one install it alone"
                     .to_string()
             } else {
                 "  it installs when the app quits".to_string()
