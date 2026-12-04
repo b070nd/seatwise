@@ -224,7 +224,8 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 Some(SentinelCmd::Ignore { entry: Some(entry) }) => {
                     // A session silencing what the sentinel tells its person would hide it from them.
                     by_a_person("silencing a sentinel suggestion")?;
-                    let entry = seatwise::sentinel::ignore_entry(&cfg, &entry)?;
+                    let cwd = std::env::current_dir()?;
+                    let entry = seatwise::sentinel::ignore_entry(&cfg, &entry, &cwd)?;
                     if cfg
                         .sentinel
                         .ignore
@@ -239,15 +240,26 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     write_config(|file| {
                         file.set(&["sentinel"], "ignore", Some(string_array(&list)))
                     })?;
-                    outln!("silenced: {entry} (`seat sentinel unignore {entry}` brings it back)");
+                    outln!(
+                        "silenced: {entry} (`seat sentinel unignore {}` brings it back)",
+                        seatwise::quote::typed(&entry)
+                    );
                     return Ok(0);
                 }
                 Some(SentinelCmd::Unignore { entry }) => {
+                    let cwd = std::env::current_dir()?;
+                    let here = seatwise::sentinel::ignore_entry(&cfg, &entry, &cwd).ok();
                     let list: Vec<String> = cfg
                         .sentinel
                         .ignore
                         .iter()
-                        .filter(|e| !seatwise::sentinel::same_ignore(e, &entry))
+                        // As listed (also one an earlier version stored relative), or as it resolves from here.
+                        .filter(|e| {
+                            **e != entry
+                                && !here
+                                    .as_ref()
+                                    .is_some_and(|h| seatwise::sentinel::same_ignore(e, h))
+                        })
                         .cloned()
                         .collect();
                     if list.len() == cfg.sentinel.ignore.len() {
@@ -295,7 +307,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 if let Some(f) = findings.first() {
                     outln!(
                         "silence one with `seat sentinel ignore <rule>@<folder or seat>`, e.g. `seat sentinel ignore {}`",
-                        f.ignore_key()
+                        seatwise::quote::typed(&f.ignore_key())
                     );
                 }
                 if !idle.is_empty() {

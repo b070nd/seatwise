@@ -7,7 +7,7 @@
 
 use crate::config::{Agent, Apply, Config, Seat, parse_interval};
 use crate::errln;
-use crate::folders::key_string;
+use crate::folders::{self, key_string};
 use crate::plan::Plan;
 use crate::quote;
 use crate::{paths, preset};
@@ -714,8 +714,8 @@ pub fn run_report(cfg: &Config, only: &[&Seat]) -> Report {
 }
 
 /// The `sentinel.ignore` entry for `entry` (`rule`, `rule@<folder>` or `rule@<seat>`), checked and spelled the way
-/// the config keeps it: a folder as `~/...`.
-pub fn ignore_entry(cfg: &Config, entry: &str) -> Result<String> {
+/// the config keeps it: a folder as `~/...`, a relative one resolved against `cwd`, where it was typed.
+pub fn ignore_entry(cfg: &Config, entry: &str, cwd: &Path) -> Result<String> {
     let (rule, at) = match entry.split_once('@') {
         Some((r, a)) => (r.trim(), Some(a.trim())),
         None => (entry.trim(), None),
@@ -733,8 +733,20 @@ pub fn ignore_entry(cfg: &Config, entry: &str) -> Result<String> {
         Some(a) if cfg.seat(a).is_some() => {
             format!("{rule}@{}", cfg.seat(a).expect("checked").name)
         }
-        Some(a) => format!("{rule}@{}", paths::contract(&paths::expand(a))),
+        Some(a) => format!("{rule}@{}", spelled(&paths::expand(a), cwd)),
     })
+}
+
+fn spelled(folder: &Path, cwd: &Path) -> String {
+    if folder.is_absolute() {
+        return paths::contract(folder);
+    }
+    // Stored as typed it would be read against the home folder, wherever `seat` runs next.
+    let at = folders::normalize(folder, cwd);
+    match at.strip_prefix(folders::normalize(&paths::home(), cwd)) {
+        Ok(rest) => paths::contract(&paths::home().join(rest)),
+        Err(_) => paths::contract(&at),
+    }
 }
 
 /// Whether two `sentinel.ignore` entries name the same thing.
@@ -998,19 +1010,20 @@ mod tests {
 
     #[test]
     fn ignore_entries_are_checked_and_spelled_one_way() {
+        let cwd = Path::new(".");
         let cfg = Config::parse("[[seat]]\nname = \"work\"\nconfig_dir = \"~/.w\"\n").unwrap();
-        assert_eq!(ignore_entry(&cfg, "mcp-unused").unwrap(), "mcp-unused");
+        assert_eq!(ignore_entry(&cfg, "mcp-unused", cwd).unwrap(), "mcp-unused");
         assert_eq!(
-            ignore_entry(&cfg, "plan-fit@work").unwrap(),
+            ignore_entry(&cfg, "plan-fit@work", cwd).unwrap(),
             "plan-fit@work"
         );
         let home = paths::home().join("code/old").display().to_string();
         assert_eq!(
-            ignore_entry(&cfg, &format!("allow-list@{home}")).unwrap(),
+            ignore_entry(&cfg, &format!("allow-list@{home}"), cwd).unwrap(),
             "allow-list@~/code/old"
         );
-        assert!(ignore_entry(&cfg, "nope").is_err());
-        assert!(ignore_entry(&cfg, "allow-list@").is_err());
+        assert!(ignore_entry(&cfg, "nope", cwd).is_err());
+        assert!(ignore_entry(&cfg, "allow-list@", cwd).is_err());
         assert!(same_ignore(
             "allow-list@~/code/old",
             &format!("allow-list@{home}")

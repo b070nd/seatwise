@@ -2259,6 +2259,47 @@ fn clean_project_keeps_wildcard_rules() {
     );
 }
 
+#[test]
+fn sentinel_ignore_resolves_a_relative_folder_where_it_is_typed() {
+    let e = setup();
+    fs::create_dir_all(e.home.join("proj-a/my app")).unwrap();
+    for (typed, stored) in [
+        (".", "allow-list@~/proj-a"),
+        ("./nested", "allow-list@~/proj-a/nested"),
+        ("my app", "allow-list@~/proj-a/my app"),
+    ] {
+        let entry = format!("allow-list@{typed}");
+        let t = ok(&e
+            .seat("proj-a", &["sentinel", "ignore", &entry])
+            .output()
+            .unwrap());
+        assert!(t.contains(&format!("silenced: {stored}")), "{t}");
+        assert!(read(&e.config).contains(&format!("\"{stored}\"")));
+        if typed == "my app" {
+            let quoted = if cfg!(windows) {
+                format!("seat sentinel unignore \"{stored}\"")
+            } else {
+                format!("seat sentinel unignore '{stored}'")
+            };
+            assert!(t.contains(&quoted), "{t}");
+        }
+        ok(&e
+            .seat("proj-a", &["sentinel", "unignore", &entry])
+            .output()
+            .unwrap());
+        assert!(!read(&e.config).contains(stored));
+    }
+    // An entry an earlier version stored as typed can still be taken back.
+    let e = setup();
+    let config = read(&e.config) + "\n[sentinel]\nignore = [\"allow-list@sub\"]\n";
+    fs::write(&e.config, config).unwrap();
+    ok(&e
+        .seat("proj-a", &["sentinel", "unignore", "allow-list@sub"])
+        .output()
+        .unwrap());
+    assert!(!read(&e.config).contains("allow-list@sub"));
+}
+
 #[cfg(unix)]
 #[test]
 fn clean_project_prunes_a_piled_up_allow_list_and_keeps_the_rest() {

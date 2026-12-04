@@ -253,7 +253,8 @@ sandbox and the seats themselves.
 Each finding names its rule, its scope (a seat or one project), the evidence and the change to make. The sentinel never
 makes the change: that keeps your settings yours, and the results the same for the same files. Silence one with
 `seat sentinel ignore <rule>@<folder or seat>` (the output names the first one's), or `seat sentinel ignore <rule>`
-everywhere; it lands in `sentinel.ignore`, `seat sentinel ignore` lists it and `seat sentinel unignore` takes it back.
+everywhere; a relative folder (`@.`) is read from where you type it. It lands in `sentinel.ignore`, `seat sentinel ignore`
+lists it and `seat sentinel unignore` takes it back.
 Silencing is a person's to do, not a session's.
 
 A full run leaves out projects no seat has had a session in for `sentinel.idle_days` (90; a project never used counts

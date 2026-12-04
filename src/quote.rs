@@ -86,7 +86,7 @@ pub fn split_program<'a>(command: &'a str, sep: &str) -> Option<(String, &'a str
 /// A path inside a command printed for a person to type: bare when that is safe, and `~/` left for the shell.
 pub fn typed(path: &str) -> String {
     let plain =
-        |c: char| c.is_alphanumeric() || "/._-:~".contains(c) || (cfg!(windows) && c == '\\');
+        |c: char| c.is_alphanumeric() || "/._-:~@".contains(c) || (cfg!(windows) && c == '\\');
     if path.chars().all(plain) {
         path.into()
     } else if cfg!(windows) {
@@ -129,6 +129,7 @@ mod tests {
     #[test]
     fn a_typed_path_is_bare_only_when_safe() {
         assert_eq!(typed("~/.claude-work"), "~/.claude-work");
+        assert_eq!(typed("plan-fit@work"), "plan-fit@work");
         if !cfg!(windows) {
             assert_eq!(typed("~/My Work"), "~/'My Work'");
             assert_eq!(typed("/it's $x"), r"'/it'\''s $x'");
