@@ -971,6 +971,92 @@ fn install_hooks_is_idempotent_and_sync_tracks_changes() {
 }
 
 #[test]
+fn a_strict_claude_seat_asks_for_a_failing_hook_to_block_and_checks_mcp_tools() {
+    let e = setup();
+    let settings = e.home.join(".seat-a/settings.json");
+    let installed = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap()
+    };
+    ok(&e.seat("", &["install-hooks", "a"]).output().unwrap());
+    let v = installed();
+    for event in ["PreToolUse", "UserPromptSubmit"] {
+        assert_eq!(
+            v["hooks"][event][0]["hooks"][0]["onFailure"], "block",
+            "{v}"
+        );
+    }
+    let matcher = v["hooks"]["PreToolUse"][0]["matcher"].as_str().unwrap();
+    assert!(matcher.contains("|^mcp__"), "{matcher}");
+
+    // At warn a failing hook stays as it was; hooks left over from strict are put right at the next start.
+    let config = e.home.join("config.toml");
+    let strict = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        strict.replace("enforcement = \"strict\"", "enforcement = \"warn\""),
+    )
+    .unwrap();
+    let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(t.contains("outdated"), "{t}");
+    let v = installed();
+    assert!(
+        v["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"].is_null(),
+        "{v}"
+    );
+}
+
+#[test]
+fn mcp_tool_inputs_that_name_a_path_are_checked() {
+    let e = setup();
+    let code = |ti: serde_json::Value| {
+        e.hook("tool", "a", serde_json::json!({ "tool_name": "mcp__files__read", "tool_input": ti, "cwd": p(&e.home.join("proj-a")) }))
+            .status
+            .code()
+    };
+    let other = p(&e.home.join("proj-b/x"));
+    assert_eq!(code(serde_json::json!({ "path": other })), Some(2));
+    assert_eq!(
+        code(serde_json::json!({ "paths": ["~/proj-b/x"] })),
+        Some(2)
+    );
+    assert_eq!(
+        code(serde_json::json!({ "target": { "file": "~/.seat-b/history.jsonl" } })),
+        Some(2)
+    );
+    assert_eq!(
+        code(serde_json::json!({ "path": p(&e.home.join("proj-a/x")) })),
+        Some(0)
+    );
+    // Prose that only mentions a folder is not a path.
+    assert_eq!(
+        code(serde_json::json!({ "text": "compare with the notes in ~/proj-b later" })),
+        Some(0)
+    );
+    assert_eq!(
+        code(serde_json::json!({ "query": "/help", "limit": 3 })),
+        Some(0)
+    );
+}
+
+#[test]
+fn a_codex_seat_at_warn_blocks_where_it_would_ask() {
+    let e = setup_with(r#"enforcement = "warn""#);
+    let config = e.home.join("config.toml");
+    let mut codex = fs::read_to_string(&config).unwrap();
+    codex += "\n[[seat]]\nname = \"c\"\nagent = \"codex\"\nconfig_dir = \"~/.seat-c\"\n";
+    fs::write(&config, codex).unwrap();
+    let out = e.hook("tool", "c", serde_json::json!({
+        "tool_name": "shell", "tool_input": { "command": ["cat", "~/proj-b/x"] }, "cwd": p(&e.home.join("proj-a")),
+    }));
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("Codex can't ask"), "{}", text(&out));
+    let out = e.hook("tool", "c", serde_json::json!({
+        "tool_name": "shell", "tool_input": { "command": ["ls"] }, "cwd": p(&e.home.join("proj-a")),
+    }));
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
+#[test]
 fn enforcement_is_off_by_default() {
     let e = setup_with("");
     // Another seat's folder: started anyway; folders only pick the seat.

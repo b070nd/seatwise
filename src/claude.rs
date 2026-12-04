@@ -109,9 +109,23 @@ pub fn read_account_from(state_file: &Path) -> Option<Account> {
     })
 }
 
-/// Tools whose input is checked against the folder assignments (config `tool_matcher` overrides).
+/// Tools whose input is checked against the folder assignments (config `tool_matcher` overrides): Claude Code's file
+/// and shell tools, and every MCP tool.
 pub const TOOL_MATCHER: &str =
-    "Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep|LS|Bash|PowerShell";
+    "^(Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep|LS|Bash|PowerShell)$|^mcp__.*";
+
+/// What seatwise's hooks on `seat` carry beside their command: the tool hook's matcher, and whether a hook that fails
+/// to run is to block (`onFailure`, Claude Code 2.1.295 and later). Codex names its tools differently and has no such
+/// field: every call is checked.
+fn hook_shape<'a>(cfg: &'a Config, seat: &Seat) -> (Option<&'a str>, bool) {
+    match seat.agent {
+        Agent::Claude => (
+            Some(cfg.tool_matcher.as_deref().unwrap_or(TOOL_MATCHER)),
+            cfg.enforcement_of(seat) == Enforcement::Strict,
+        ),
+        Agent::Codex => (None, false),
+    }
+}
 
 /// The version of what seatwise's hooks expect from the host and promise to it: the hook events and their input
 /// fields, exit 2 to block, the JSON for a warning. It is stamped into each hook command (`--contract N`), so
@@ -184,7 +198,7 @@ fn our_hooks(seat: &Seat) -> Option<Vec<String>> {
     Some(ours)
 }
 
-pub fn hook_state(seat: &Seat, exe: &Path) -> HookState {
+pub fn hook_state(cfg: &Config, seat: &Seat, exe: &Path) -> HookState {
     let Some(ours) = our_hooks(seat) else {
         return HookState::Missing;
     };
@@ -197,9 +211,38 @@ pub fn hook_state(seat: &Seat, exe: &Path) -> HookState {
     };
     match ours.len() {
         0 => HookState::Missing,
-        2 if current("prompt") && current("tool") => HookState::Current,
+        2 if current("prompt") && current("tool") && shaped(cfg, seat) => HookState::Current,
         _ => HookState::Stale,
     }
+}
+
+/// Whether the installed hooks have the matcher and failure handling the config calls for (see [`hook_shape`]).
+fn shaped(cfg: &Config, seat: &Seat) -> bool {
+    if cfg.enforcement_of(seat) == Enforcement::Off {
+        return true;
+    }
+    let (matcher, block) = hook_shape(cfg, seat);
+    let Some(settings) = std::fs::read_to_string(seat.hooks_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return false;
+    };
+    [("UserPromptSubmit", None), ("PreToolUse", matcher)]
+        .iter()
+        .all(|(event, matcher)| {
+            settings["hooks"][event]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|g| {
+                    g["matcher"].as_str() == *matcher
+                        && g["hooks"].as_array().into_iter().flatten().any(|h| {
+                            h["command"].as_str().is_some_and(is_ours)
+                                && (h["onFailure"] == "block") == block
+                        })
+                })
+        })
 }
 
 /// Remove seatwise's hook entries (and groups and event lists left empty by that), keeping everything else.
@@ -231,7 +274,13 @@ pub fn remove_hooks(settings: &mut Value) {
 }
 
 /// Put seatwise's two hooks into `settings`, replacing earlier seatwise entries and keeping everything else.
-pub fn merge_hooks(settings: &mut Value, exe: &Path, seat: &str, matcher: Option<&str>) {
+pub fn merge_hooks(
+    settings: &mut Value,
+    exe: &Path,
+    seat: &str,
+    matcher: Option<&str>,
+    block_on_failure: bool,
+) {
     if !settings.is_object() {
         *settings = json!({});
     }
@@ -258,6 +307,9 @@ pub fn merge_hooks(settings: &mut Value, exe: &Path, seat: &str, matcher: Option
         }
         let mut group =
             json!({ "hooks": [{ "type": "command", "command": hook_command(exe, kind, seat) }] });
+        if block_on_failure {
+            group["hooks"][0]["onFailure"] = json!("block");
+        }
         if let Some(m) = matcher {
             group["matcher"] = json!(m);
         }
@@ -271,12 +323,8 @@ pub fn install_hooks(cfg: &Config, seat: &Seat, exe: &Path) -> Result<bool> {
     let wanted = cfg.enforcement_of(seat) != Enforcement::Off;
     edit_settings(cfg, seat, wanted, |settings| {
         if wanted {
-            // Codex names its tools differently: check every call (the tool hook scans any input it gets).
-            let matcher = match seat.agent {
-                Agent::Claude => Some(cfg.tool_matcher.as_deref().unwrap_or(TOOL_MATCHER)),
-                Agent::Codex => None,
-            };
-            merge_hooks(settings, exe, &seat.name, matcher);
+            let (matcher, block) = hook_shape(cfg, seat);
+            merge_hooks(settings, exe, &seat.name, matcher, block);
         } else {
             remove_hooks(settings);
         }
@@ -353,8 +401,20 @@ mod tests {
                 { "matcher": "Read", "hooks": [{ "type": "command", "command": "\"/old/seat\" hook tool w" }] }
             ]}
         });
-        merge_hooks(&mut s, Path::new("/bin/seat"), "w", Some(TOOL_MATCHER));
-        merge_hooks(&mut s, Path::new("/bin/seat"), "w", Some(TOOL_MATCHER));
+        merge_hooks(
+            &mut s,
+            Path::new("/bin/seat"),
+            "w",
+            Some(TOOL_MATCHER),
+            false,
+        );
+        merge_hooks(
+            &mut s,
+            Path::new("/bin/seat"),
+            "w",
+            Some(TOOL_MATCHER),
+            false,
+        );
         assert_eq!(s["model"], "x");
         let pre = s["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(
@@ -382,7 +442,13 @@ mod tests {
             "only the user's own hook is left"
         );
         let mut only_ours = json!({});
-        merge_hooks(&mut only_ours, Path::new("/bin/seat"), "w", Some("Read"));
+        merge_hooks(
+            &mut only_ours,
+            Path::new("/bin/seat"),
+            "w",
+            Some("Read"),
+            true,
+        );
         remove_hooks(&mut only_ours);
         assert_eq!(only_ours, json!({}), "no empty leftovers");
     }

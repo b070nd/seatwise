@@ -47,7 +47,7 @@ impl<'a> SeatStatus<'a> {
             seat,
             identity,
             enforcement: cfg.enforcement_of(seat),
-            hooks: claude::hook_state(seat, exe),
+            hooks: claude::hook_state(cfg, seat, exe),
             account,
         }
     }

@@ -305,12 +305,12 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
 /// contract) are put back first. A strict seat whose hooks can't be put back doesn't start (fails closed).
 fn ensure_hooks(cfg: &Config, seat: &Seat) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let before = claude::hook_state(seat, &exe);
+    let before = claude::hook_state(cfg, seat, &exe);
     if before == claude::HookState::Current {
         return Ok(());
     }
     let repaired = claude::install_hooks(cfg, seat, &exe)
-        .map(|_| claude::hook_state(seat, &exe) == claude::HookState::Current);
+        .map(|_| claude::hook_state(cfg, seat, &exe) == claude::HookState::Current);
     match repaired {
         Ok(true) => {
             note_line(&format!(

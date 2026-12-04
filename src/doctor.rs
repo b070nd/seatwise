@@ -205,7 +205,8 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                     ),
                     Some(_) => {
                         format!(
-                            "seat '{n}': its hooks point at another seatwise binary or seat name"
+                            "seat '{n}': its hooks are outdated (another seatwise binary or seat name, tool matcher or \
+                             enforcement level)"
                         )
                     }
                 },

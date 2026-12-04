@@ -326,6 +326,8 @@ On a `strict` seat, the hooks refuse the following when written plainly
 ([what gets past](limits.md#limits-what-is-enforced-and-what-isnt)):
 
 - reading, editing or searching another seat's folders, through Claude's own tools or a shell command;
+- reading or changing another seat's setup folder, seatwise's config and data, or any seat's login file (not yet seen
+  in a live session);
 - running a shell command that sets or clears the guard's variables, such as `SEATWISE_FORCE=1 claude -p hi` or
   `env -u CLAUDE_CONFIG_DIR ...`;
 - taking any prompt while the seat is signed into the wrong org.
@@ -780,8 +782,7 @@ one session at a time, in its `--settings`: the [operation log](presets.md#loggi
 
 A seat with `agent = "codex"` runs the Codex CLI with its own `CODEX_HOME` (its `auth.json` and `config.toml`).
 Folders and link handling work the same; hooks go to `hooks.json`, and Codex asks you to approve them once
-in `/hooks`. Enforcement doesn't work the same: by Codex's documentation its hooks can't ask, so under `warn` the call
-runs. The tool hook scans every path in Codex's tool input, including `apply_patch` file headers. `seat list`
+in `/hooks`. Enforcement doesn't work the same: its hooks can't ask, so where `warn` would ask, the call is blocked. The tool hook scans every path in Codex's tool input, including `apply_patch` file headers. `seat list`
 shows the ChatGPT plan, or "API key" for a seat signed in with an OpenAI API key (seatwise only checks that a key is
 there; it never reads or keeps it). An API-key login has no account to pin, so the org and email checks don't apply to
 it. Usage profiles and `seat usage` are Claude Code only. The exact Codex hook input is not yet checked against a real

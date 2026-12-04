@@ -9,11 +9,12 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
 
 - **Folders.** With enforcement on (`warn` or `strict`), the `PreToolUse` hook checks file tool calls (Read, Edit,
   Write, Glob, Grep, LS, NotebookEdit) against the folders, nested ones included, and scans shell commands for absolute
-  and home-relative paths. On Claude Code, `warn` asks you first; `strict` blocks. It is not complete: see
+  and home-relative paths. The other seats' setup folders, seatwise's config and data and every login file are closed
+  too (not yet seen in a live session). On Claude Code, `warn` asks you first; `strict` blocks. It is not complete: see
   [Limits](limits.md#limits-what-is-enforced-and-what-isnt).
 - **Checked at start.** A guarded seat starts only with its hooks in place. Missing or outdated hooks (another `seat`
   binary, seat name or hook contract) are put back before the session starts; a `strict` seat whose hooks can't be
-  put back doesn't start. This covers the start only: a hook that later fails to run doesn't stop the call.
+  put back doesn't start. A hook that fails to run later is a [limit](limits.md#limits-what-is-enforced-and-what-isnt).
 - **Guard variables.** `SEATWISE_FORCE=1` gets one start past the start checks (to run `/login` on a
   seat signed into the wrong org), and only when typed in a terminal: inside an agent session, in a hook, or without
   a terminal it is ignored, and the hooks of a forced session still check it. The tool hook treats a shell command
@@ -91,8 +92,8 @@ guard. It does not protect against:
 
 - **A hostile program, or a session working against the guard.** The guard is not a sandbox. A sandbox
   (`seat sandbox`), the agent's own, limits what commands can write; it doesn't stop them reading.
-- **Everything the hooks don't see or can't read**, such as relative or runtime-built shell paths, MCP tools, other
-  seats' setup folders and a hook that fails to run. The list is in [Limits](limits.md#limits-what-is-enforced-and-what-isnt).
+- **Everything the hooks don't see or can't read**, such as relative or runtime-built shell paths, what an MCP server
+  reads on its own and, below `strict`, a hook that fails to run. The list is in [Limits](limits.md#limits-what-is-enforced-and-what-isnt).
 - **The agent binary.** seatwise trusts the `claude` and `codex` it finds on `PATH` (or in `SEATWISE_CLAUDE` /
   `SEATWISE_CODEX`). It doesn't verify them.
 - **The network.** Sessions can reach any host the agent can.

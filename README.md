@@ -172,8 +172,7 @@ Three ideas cover almost everything:
 
 The guard is two small hooks that seatwise installs in each seat. They check prompts, file tool calls (nested folders
 included) and shell commands for paths. They are a guard against mistakes, with
-[known gaps](docs/limits.md#limits-what-is-enforced-and-what-isnt); by Codex's documentation, `warn` doesn't ask on
-Codex seats. A [sandbox](docs/commands.md#sandboxes) adds a limit on what a session can write.
+[known gaps](docs/limits.md#limits-what-is-enforced-and-what-isnt); Codex can't ask, so `warn` blocks there instead. A [sandbox](docs/commands.md#sandboxes) adds a limit on what a session can write.
 
 ## A quick tour
 

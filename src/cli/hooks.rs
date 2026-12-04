@@ -58,7 +58,13 @@ pub(crate) fn hook(h: HookCmd) -> ExitCode {
             guard::hook_tool(&cfg, seat, &input)
         })
     })()
-    .unwrap_or_else(Verdict::Block);
+    .unwrap_or_else(|why| {
+        // The guard itself couldn't check: say what is wrong and how a person gets a clean start.
+        Verdict::Block(format!(
+            "the guard couldn't check this: {why}. Close this session, run `seat doctor` in your own terminal, fix \
+             what it reports and start the seat again."
+        ))
+    });
     match verdict {
         Verdict::Allow => ExitCode::SUCCESS,
         Verdict::Warn(msg) => {

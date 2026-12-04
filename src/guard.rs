@@ -266,13 +266,42 @@ pub fn hook_tool(cfg: &Config, seat: &Seat, input: &Value) -> Verdict {
     if seat.agent == Agent::Codex {
         // Codex's tools (shell, apply_patch, ...) aren't Claude Code's: scan everything in the input.
         paths.extend(scan_any(&input["tool_input"], &cwd));
+    } else if tool.starts_with("mcp__") {
+        paths.extend(path_values(&input["tool_input"], &cwd));
     }
     let check = check_command(&input["tool_input"]["command"]).and_then(|()| {
         paths
             .iter()
             .try_for_each(|p| check_closed(cfg, seat, p).and_then(|()| check_access(cfg, seat, p)))
     });
-    Verdict::at(level, check)
+    match Verdict::at(level, check) {
+        // A Codex hook has no way to ask: what would be asked is refused.
+        Verdict::Warn(m) if seat.agent == Agent::Codex => {
+            Verdict::Block(format!("{m} Codex can't ask you first, so it is blocked."))
+        }
+        v => v,
+    }
+}
+
+/// The values anywhere in an MCP tool's input that are a path as a whole (absolute, home-relative or a `file://` URI).
+/// Words inside prose don't count: a message may mention a folder without touching it.
+fn path_values(input: &Value, cwd: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![input];
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::String(s) if s.len() < 4096 && !s.contains('\n') => {
+                let p = shell_path(s.strip_prefix("file://").unwrap_or(s));
+                if p.has_root() {
+                    out.push(normalize(&p, cwd));
+                }
+            }
+            Value::Array(a) => stack.extend(a),
+            Value::Object(o) => stack.extend(o.values()),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// What no session reaches, to read or to change: every seat's login files (its own included), the other seats'

@@ -39,8 +39,10 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   and symlinks are followed. A path that uses `..` after a symlink can be judged wrong.
 - Shell commands (Bash, PowerShell) are scanned for absolute and home-relative paths only. Relative paths such as
   `../other`, paths built at runtime, wildcards, and what a script or another program opens are not caught.
-- Not checked: other tools, MCP tools among them (unless you widen the tool matcher), files attached to a prompt with
-  `@`, and commands a skill runs while it loads.
+- MCP tool calls are checked only for values that are a path as a whole (absolute, home-relative or `file://`) and
+  for plain `path` and `file_path` keys, not for what the server reads on its own (not yet seen in a live session).
+- Not checked: other tools, files attached to a prompt with `@`, and commands a skill runs while it loads. A
+  `tool_matcher` of your own replaces the built-in one, MCP tools included.
 - Closed to a guarded session besides folders, to read and to change (`strict` refuses, `warn` asks; not yet seen in a
   live session): the other seats' setup folders, seatwise's config and data (bar the briefs and summaries of its seat's
   own handoffs) and every seat's login files, its own included. It is checked on the same paths as folders, with the
@@ -50,9 +52,11 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 - The guard's variables (`SEATWISE_FORCE` and others) are only recognised when a command sets or clears them plainly.
 - Claude Code settings, a repository's included, can turn hooks off, and an agent started from inside a session can be
   started without them.
-- A hook that can't start, crashes or runs out of time doesn't stop the call: Claude Code lets it through.
-- Codex seats: by Codex's documentation its hooks can't ask, so under `warn` the call runs. The guard hasn't been seen
-  working in a live Codex session.
+- Under `warn`, a hook that can't start, crashes or runs out of time doesn't stop the call: Claude Code lets it
+  through. Under `strict` the hooks ask Claude Code to block then (`onFailure`, Claude Code 2.1.295 and later; not yet
+  seen in a live session). Starting clean again is yours to do, from your own terminal.
+- Codex seats: its hooks can't ask, so where `warn` would ask, the call is blocked. A Codex hook that fails to run
+  doesn't stop the call. The guard hasn't been seen working in a live Codex session.
 - A [sandbox](commands.md#sandboxes) limits what commands can write. It doesn't stop them reading other seats' files.
 - The hooks guard agent sessions. They don't stop you, or other programs, from opening the folders.
 - For seats whose `link` is not `"system"`, `BROWSER` is set to the `seat` binary; keep it installed at a path without spaces.

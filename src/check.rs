@@ -403,7 +403,7 @@ fn version(c: &Context) -> (Status, String) {
 
 fn hooks(c: &Context) -> (Status, String) {
     let level = c.cfg.enforcement_of(c.seat);
-    let state = claude::hook_state(c.seat, c.exe);
+    let state = claude::hook_state(c.cfg, c.seat, c.exe);
     let fix = format!("`seat install-hooks {}`", c.seat.name);
     match (level, state) {
         (Enforcement::Off, claude::HookState::Missing) => {

@@ -32,7 +32,7 @@ track = []
 # shared_dir = "~/.config/seatwise/shared"
 
 # Tools the tool hook checks (a Claude Code matcher). Unset: the built-in list.
-# tool_matcher = "Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep|LS|Bash|PowerShell"
+# tool_matcher = "^(Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep|LS|Bash|PowerShell)$|^mcp__.*"
 
 # Your own usage profiles for `seat profile <seat> <name>`: settings merged into the seat's settings.json
 # (hooks can't be set here). Built-in: light, balanced, heavy.
