@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- `seat sentinel ignore <rule>[@<folder or seat>]` and `seat sentinel unignore` silence a suggestion and bring it back
+  without editing the config; without an entry it lists what is silenced. Each run names the entry for its first
+  suggestion. Silencing is refused from inside a session.
+- `sentinel.idle_days` (90): full sentinel runs leave out projects no seat has had a session in for that long, and say
+  how many; `0` checks every project as before. A start in a project still checks it.
+- `seat clean --project <dir>`: prunes a project's piled-up allow list, dropping exact Bash commands and repeated
+  rules and keeping prefix rules and other settings; the file as it was goes to the trash first.
+
 ## [0.16.2] - 2026-12-04
 The desktop app's updates: `seat desktop --update` no longer waits when nothing is downloaded, and cleans up the window
 the updater relaunches without a seat; doctor and the TUI show both. Plus `scripts/build.sh`.

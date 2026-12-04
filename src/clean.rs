@@ -719,3 +719,159 @@ pub fn keychain(cfg: &Config) -> Result<Vec<Login>> {
         })
         .collect())
 }
+
+// ---- a project's allow list -----------------------------------------------------------------------------------
+
+/// What `seat clean --project` would do to a project's `.claude/settings.local.json`: its allow list loses the exact
+/// Bash commands (one-off answers that piled up) and repeated rules; prefix rules and every other setting stay.
+#[derive(Debug, Clone, Serialize)]
+pub struct Prune {
+    pub file: PathBuf,
+    /// Rules in the allow list now.
+    pub rules: usize,
+    /// Of those, exact Bash commands, which go.
+    pub exact: usize,
+    /// Repeated rules, which go.
+    pub repeated: usize,
+    /// The rules that stay.
+    pub kept: Vec<String>,
+    /// The file's other settings, which stay as they are.
+    pub other: Vec<String>,
+}
+
+impl Prune {
+    pub fn changes(&self) -> bool {
+        self.exact + self.repeated > 0
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![format!(
+            "{}: {} allow rule(s), {} of them exact Bash commands{}",
+            paths::contract(&self.file),
+            self.rules,
+            self.exact,
+            if self.repeated > 0 {
+                format!(", {} repeated", self.repeated)
+            } else {
+                String::new()
+            }
+        )];
+        if !self.changes() {
+            out.push("  nothing to prune".into());
+            return out;
+        }
+        const SHOWN: usize = 8;
+        let more = self.kept.len().saturating_sub(SHOWN);
+        out.push(format!(
+            "  would keep {} rule(s): {}{}",
+            self.kept.len(),
+            if self.kept.is_empty() {
+                "none".to_string()
+            } else {
+                self.kept[..self.kept.len().min(SHOWN)].join(", ")
+            },
+            if more > 0 {
+                format!(" and {more} more (`--json` lists them)")
+            } else {
+                String::new()
+            }
+        ));
+        if !self.other.is_empty() {
+            out.push(format!(
+                "  and its other settings: {}",
+                self.other.join(", ")
+            ));
+        }
+        out.push(
+            "  the file as it is goes to the trash first; Claude Code asks again for the commands it drops".into(),
+        );
+        out
+    }
+}
+
+/// Look at a project's `.claude/settings.local.json`.
+pub fn prune_plan(project: &Path) -> Result<Prune> {
+    let file = project.join(".claude/settings.local.json");
+    let text = std::fs::read_to_string(&file)
+        .with_context(|| format!("no {} to prune", paths::contract(&file)))?;
+    let json: serde_json::Value = serde_json::from_str(&text)
+        .with_context(|| format!("{} isn't valid JSON", paths::contract(&file)))?;
+    let allow: Vec<String> = json["permissions"]["allow"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    let mut kept = Vec::new();
+    let (mut exact, mut repeated) = (0, 0);
+    for r in &allow {
+        if sentinel::exact_bash(r) {
+            exact += 1;
+        } else if !seen.insert(r.clone()) {
+            repeated += 1;
+        } else {
+            kept.push(r.clone());
+        }
+    }
+    let mut other: Vec<String> = json
+        .as_object()
+        .map(|o| o.keys().filter(|k| *k != "permissions").cloned().collect())
+        .unwrap_or_default();
+    if let Some(p) = json["permissions"].as_object() {
+        other.extend(
+            p.keys()
+                .filter(|k| *k != "allow")
+                .map(|k| format!("permissions.{k}")),
+        );
+    }
+    Ok(Prune {
+        file,
+        rules: allow.len(),
+        exact,
+        repeated,
+        kept,
+        other,
+    })
+}
+
+/// Move the file to the trash, then write it back without the rules `plan` drops (or not at all, when nothing would
+/// be left). Returns where the original went.
+pub fn prune_apply(plan: &Prune) -> Result<PathBuf> {
+    let text = std::fs::read_to_string(&plan.file)?;
+    let mut json: serde_json::Value = serde_json::from_str(&text)?;
+    // Changed since it was shown: show it again rather than drop what wasn't shown.
+    let now = prune_plan(
+        plan.file
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(Path::new(".")),
+    )?;
+    if now.kept != plan.kept || now.rules != plan.rules {
+        bail!(
+            "{} changed since it was read; run it again",
+            paths::contract(&plan.file)
+        );
+    }
+    json["permissions"]["allow"] = serde_json::Value::from(plan.kept.clone());
+    if plan.kept.is_empty() {
+        if let Some(p) = json["permissions"].as_object_mut() {
+            p.remove("allow");
+        }
+        if json["permissions"]
+            .as_object()
+            .is_some_and(|p| p.is_empty())
+            && let Some(o) = json.as_object_mut()
+        {
+            o.remove("permissions");
+        }
+    }
+    let empty = json.as_object().is_some_and(|o| o.is_empty());
+    let to = trash(&plan.file)?;
+    if !empty {
+        std::fs::write(&plan.file, serde_json::to_string_pretty(&json)? + "\n")?;
+    }
+    Ok(to)
+}

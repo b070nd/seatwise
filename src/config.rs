@@ -491,9 +491,12 @@ pub struct SentinelOptions {
     pub interval: String,
     /// Also show a desktop notification when there are findings.
     pub notify: bool,
-    /// Rules to silence: "rule" everywhere, or "rule@<path>" for one project.
+    /// Rules to silence: "rule" everywhere, "rule@<path>" for one project, "rule@<seat>" for one seat.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ignore: Vec<String>,
+    /// Leave out projects no seat has had a session in for this many days (never used counts as idle); 0 checks
+    /// every project. A start in a project always checks it.
+    pub idle_days: u32,
 }
 
 impl Default for SentinelOptions {
@@ -503,6 +506,7 @@ impl Default for SentinelOptions {
             interval: "24h".into(),
             notify: true,
             ignore: vec![],
+            idle_days: 90,
         }
     }
 }

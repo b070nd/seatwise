@@ -88,3 +88,8 @@ pub(crate) fn commit_intent(i: &seatwise::intent::Intent, exe: &std::path::Path)
     }
     Ok(())
 }
+
+/// A list of strings as a config value.
+pub(crate) fn string_array(list: &[String]) -> toml_edit::Value {
+    toml_edit::Value::Array(list.iter().map(String::as_str).collect())
+}

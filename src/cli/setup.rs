@@ -260,9 +260,44 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             stale,
             yes,
             keychain,
+            project,
             json,
         } => {
             let cfg = Config::load()?;
+            if let Some(dir) = project {
+                let dir = seatwise::paths::expand(&dir.to_string_lossy());
+                let plan = seatwise::clean::prune_plan(&dir)?;
+                if json {
+                    outln!(
+                        "{}",
+                        serde_json::to_string_pretty(
+                            &serde_json::json!({"schema": seatwise::machine::SCHEMA, "prune": plan})
+                        )?
+                    );
+                    return Ok(0);
+                }
+                for line in plan.lines() {
+                    outln!("{line}");
+                }
+                if !apply || !plan.changes() {
+                    if plan.changes() {
+                        outln!("nothing done; `--apply` prunes it");
+                    }
+                    return Ok(0);
+                }
+                by_a_person("pruning a project's allow list")?;
+                if !yes && !confirmed("Prune it?", "Pass --yes to prune it")? {
+                    outln!("nothing done");
+                    return Ok(0);
+                }
+                let to = seatwise::clean::prune_apply(&plan)?;
+                outln!(
+                    "pruned: {} rule(s) kept; the file as it was is in the trash ({})",
+                    plan.kept.len(),
+                    seatwise::paths::contract(&to)
+                );
+                return Ok(0);
+            }
             if keychain {
                 let logins = seatwise::clean::keychain(&cfg)?;
                 if json {

@@ -307,6 +307,10 @@ pub(crate) enum Cmd {
         /// read from them or removed
         #[arg(long, conflicts_with = "apply")]
         keychain: bool,
+        /// Instead, a project's piled-up allow list (.claude/settings.local.json): what pruning it would drop (the
+        /// exact Bash commands and repeated rules); with --apply the file goes to the trash and comes back without them
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["keychain", "orphans", "stale"])]
+        project: Option<PathBuf>,
         /// Print JSON (schema in docs/json.md)
         #[arg(long, conflicts_with = "apply")]
         json: bool,
@@ -761,6 +765,17 @@ pub(crate) enum SentinelCmd {
     },
     /// The rules it checks
     Rules,
+    /// Silence a suggestion: `rule` everywhere, `rule@<folder>` for one project, `rule@<seat>` for one seat (each
+    /// suggestion's line shows its own). Without one, list what is silenced
+    Ignore {
+        /// e.g. allow-list@~/code/old-shop
+        entry: Option<String>,
+    },
+    /// Hear a silenced suggestion again
+    Unignore {
+        /// As `seat sentinel ignore` lists it
+        entry: String,
+    },
 }
 
 #[derive(Subcommand)]

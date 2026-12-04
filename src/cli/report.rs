@@ -212,21 +212,76 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     let s = seatwise::sentinel::unschedule();
                     return schedule_out(&s, dry_run, false, &cfg.sentinel.interval);
                 }
+                Some(SentinelCmd::Ignore { entry: None }) => {
+                    if cfg.sentinel.ignore.is_empty() {
+                        outln!("nothing is silenced");
+                    }
+                    for e in &cfg.sentinel.ignore {
+                        outln!("{e}");
+                    }
+                    return Ok(0);
+                }
+                Some(SentinelCmd::Ignore { entry: Some(entry) }) => {
+                    // A session silencing what the sentinel tells its person would hide it from them.
+                    by_a_person("silencing a sentinel suggestion")?;
+                    let entry = seatwise::sentinel::ignore_entry(&cfg, &entry)?;
+                    if cfg
+                        .sentinel
+                        .ignore
+                        .iter()
+                        .any(|e| seatwise::sentinel::same_ignore(e, &entry))
+                    {
+                        outln!("already silenced: {entry}");
+                        return Ok(0);
+                    }
+                    let mut list = cfg.sentinel.ignore.clone();
+                    list.push(entry.clone());
+                    write_config(|file| {
+                        file.set(&["sentinel"], "ignore", Some(string_array(&list)))
+                    })?;
+                    outln!("silenced: {entry} (`seat sentinel unignore {entry}` brings it back)");
+                    return Ok(0);
+                }
+                Some(SentinelCmd::Unignore { entry }) => {
+                    let list: Vec<String> = cfg
+                        .sentinel
+                        .ignore
+                        .iter()
+                        .filter(|e| !seatwise::sentinel::same_ignore(e, &entry))
+                        .cloned()
+                        .collect();
+                    if list.len() == cfg.sentinel.ignore.len() {
+                        bail!("'{entry}' isn't silenced; `seat sentinel ignore` lists what is");
+                    }
+                    write_config(|file| {
+                        file.set(
+                            &["sentinel"],
+                            "ignore",
+                            (!list.is_empty()).then(|| string_array(&list)),
+                        )
+                    })?;
+                    outln!("no longer silenced: {entry}");
+                    return Ok(0);
+                }
                 None => {}
             }
             let findings = if args.here {
                 let dir = here_or(None)?;
                 let seat = seat_here(&cfg, &dir)
                     .with_context(|| format!("no seat for {}", dir.display()))?;
-                seatwise::sentinel::check_here(&cfg, seat, &dir)
+                seatwise::sentinel::Report {
+                    findings: seatwise::sentinel::check_here(&cfg, seat, &dir),
+                    idle: vec![],
+                }
             } else {
                 let only = if args.seats.is_empty() {
                     vec![]
                 } else {
                     pick_seats(&cfg, &args.seats)?
                 };
-                seatwise::sentinel::run(&cfg, &only)
+                seatwise::sentinel::run_report(&cfg, &only)
             };
+            let seatwise::sentinel::Report { findings, idle } = findings;
             if args.notify {
                 seatwise::sentinel::notify(&findings);
             }
@@ -236,6 +291,19 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 }
                 for f in &findings {
                     outln!("{}", f.line());
+                }
+                if let Some(f) = findings.first() {
+                    outln!(
+                        "silence one with `seat sentinel ignore <rule>@<folder or seat>`, e.g. `seat sentinel ignore {}`",
+                        f.ignore_key()
+                    );
+                }
+                if !idle.is_empty() {
+                    outln!(
+                        "left out {} project(s) no seat has used in {} days (sentinel.idle_days; 0 checks them all)",
+                        idle.len(),
+                        cfg.sentinel.idle_days
+                    );
                 }
             }
             Ok(0)

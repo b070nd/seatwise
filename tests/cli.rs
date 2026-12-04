@@ -2166,6 +2166,94 @@ fn clean_apply_is_a_persons_to_run_and_asks_first() {
 
 #[cfg(unix)]
 #[test]
+fn clean_project_prunes_a_piled_up_allow_list_and_keeps_the_rest() {
+    let e = setup();
+    let local = e.home.join("old/.claude/settings.local.json");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let before = r#"{"permissions":{"allow":["Bash(cargo test:*)","Bash(ls -la /tmp)","Bash(git status)","Read(**)","Read(**)"],"deny":["Bash(rm:*)"]},"enableAllProjectMcpServers":false}"#;
+    fs::write(&local, before).unwrap();
+
+    let t = ok(&e
+        .seat("", &["clean", "--project", "~/old"])
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("5 allow rule(s), 2 of them exact Bash commands, 1 repeated"),
+        "{t}"
+    );
+    assert!(
+        t.contains("would keep 2 rule(s): Bash(cargo test:*), Read(**)"),
+        "{t}"
+    );
+    assert!(
+        t.contains("enableAllProjectMcpServers") && t.contains("permissions.deny"),
+        "{t}"
+    );
+    assert!(t.contains("nothing done"), "{t}");
+    assert_eq!(read(&local), before);
+
+    // A person's to do, and it asks first.
+    let o = e
+        .seat("", &["clean", "--project", "~/old", "--apply", "--yes"])
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    let o = e
+        .seat("", &["clean", "--project", "~/old", "--apply"])
+        .output()
+        .unwrap();
+    assert!(
+        !o.status.success() && text(&o).contains("--yes"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(read(&local), before);
+
+    let t = ok(&e
+        .seat("", &["clean", "--project", "~/old", "--apply", "--yes"])
+        .output()
+        .unwrap());
+    assert!(t.contains("pruned: 2 rule(s) kept"), "{t}");
+    let after: serde_json::Value = serde_json::from_str(&read(&local)).unwrap();
+    assert_eq!(
+        after["permissions"]["allow"],
+        serde_json::json!(["Bash(cargo test:*)", "Read(**)"])
+    );
+    assert_eq!(
+        after["permissions"]["deny"],
+        serde_json::json!(["Bash(rm:*)"])
+    );
+    assert_eq!(
+        after["enableAllProjectMcpServers"],
+        serde_json::json!(false)
+    );
+    let trash = e.home.join(if cfg!(target_os = "macos") {
+        ".Trash"
+    } else {
+        ".local/share/Trash/files"
+    });
+    assert_eq!(read(&trash.join("settings.local.json")), before);
+
+    // Nothing left to prune.
+    let t = ok(&e
+        .seat("", &["clean", "--project", "~/old"])
+        .output()
+        .unwrap());
+    assert!(t.contains("nothing to prune"), "{t}");
+    let t = text(
+        &e.seat("", &["clean", "--project", "~/nowhere"])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        t.contains("no ~/nowhere/.claude/settings.local.json"),
+        "{t}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn clean_apply_moves_to_the_trash_and_only_what_was_asked_for() {
     let e = messy();
     let trash = e.home.join(if cfg!(target_os = "macos") {
@@ -3373,20 +3461,82 @@ fn sentinel_reports_once_per_interval_and_can_be_silenced() {
     fs::create_dir_all(e.home.join("proj-a/.git")).unwrap();
     fs::write(e.home.join("proj-a/CLAUDE.md"), "x".repeat(45_000)).unwrap();
 
+    // No seat has used it: left out as idle (sentinel.idle_days, 90 by default).
+    let t = ok(&e.seat("", &["sentinel"]).output().unwrap());
+    assert!(!t.contains("[instructions-size]"), "{t}");
+    assert!(
+        t.contains("left out 1 project(s) no seat has used in 90 days"),
+        "{t}"
+    );
+    // A session there makes it count.
+    let name: String = e
+        .home
+        .join("proj-a")
+        .display()
+        .to_string()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let sessions = e.home.join(".seat-a/projects").join(name);
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("s.jsonl"), "{}\n").unwrap();
     let t = ok(&e.seat("", &["sentinel"]).output().unwrap());
     assert!(t.contains("[instructions-size] ~/proj-a"), "{t}");
+    assert!(
+        t.contains("e.g. `seat sentinel ignore instructions-size@~/proj-a`"),
+        "{t}"
+    );
     let t = ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
     assert!(t.contains("sentinel: 1 suggestion"), "{t}");
     let t = ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
     assert!(!t.contains("sentinel"), "once per interval: {t}");
 
-    let cfg = read(&e.config).replace(
-        "notify = false",
-        "notify = false\nignore = [\"instructions-size@~/proj-a\"]",
+    // Silenced by command; a session can't, a person can, and once is enough.
+    let o = e
+        .seat("", &["sentinel", "ignore", "instructions-size@~/proj-a"])
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    let t = text(
+        &e.seat("", &["sentinel", "ignore", "no-such-rule"])
+            .output()
+            .unwrap(),
     );
-    fs::write(&e.config, cfg).unwrap();
+    assert!(t.contains("no sentinel rule 'no-such-rule'"), "{t}");
+    let path = e.home.join("proj-a").display().to_string();
+    let t = ok(&e
+        .seat(
+            "",
+            &["sentinel", "ignore", &format!("instructions-size@{path}")],
+        )
+        .output()
+        .unwrap());
+    assert!(t.contains("silenced: instructions-size@~/proj-a"), "{t}");
+    let t = ok(&e
+        .seat("", &["sentinel", "ignore", "instructions-size@~/proj-a"])
+        .output()
+        .unwrap());
+    assert!(t.contains("already silenced"), "{t}");
+    assert!(read(&e.config).contains("instructions-size@~/proj-a"));
+    let t = ok(&e.seat("", &["sentinel", "ignore"]).output().unwrap());
+    assert_eq!(t.trim(), "instructions-size@~/proj-a");
     let t = ok(&e.seat("", &["sentinel"]).output().unwrap());
     assert!(t.contains("no suggestions"), "{t}");
+    let t = ok(&e
+        .seat("", &["sentinel", "unignore", "instructions-size@~/proj-a"])
+        .output()
+        .unwrap());
+    assert!(t.contains("no longer silenced"), "{t}");
+    assert!(!read(&e.config).contains("instructions-size@"));
+    let t = ok(&e.seat("", &["sentinel"]).output().unwrap());
+    assert!(t.contains("[instructions-size] ~/proj-a"), "{t}");
+    let t = text(
+        &e.seat("", &["sentinel", "unignore", "mcp-unused"])
+            .output()
+            .unwrap(),
+    );
+    assert!(t.contains("isn't silenced"), "{t}");
 
     let t = ok(&e
         .seat("", &["sentinel", "install", "--dry-run"])

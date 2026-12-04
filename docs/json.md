@@ -18,6 +18,7 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 | `seat doctor --json` | The findings of `seat doctor`; the exit code is the same as without `--json` |
 | `seat check [seat] --json` | One seat's checks for the current folder; the exit code is the same as without `--json` |
 | `seat clean --json` | What builds up around the seats, by size, and which flag would move each item |
+| `seat clean --project <dir> --json` | What pruning a project's allow list would drop and keep |
 | `seat clean --keychain --json` | Claude Code's login items in the macOS keychain, by name, and whose each is |
 | `seat team --json` | The team: each member's roles, state (`live`, `paused`, `offline`), status, note, last beat, sessions, unread mail, waiting tasks and sandbox level; the number of pending requests |
 | `seat team tasks --json` | The task board (`--all` includes finished tasks): id, from, to, title, body, project, then, parent, status, owner, result, times |
@@ -108,7 +109,9 @@ that asks is refused (exit 3).
 `seat clean --json`: `seats` (`seat`, `dir`, `sizes`: bytes for `projects`, `todos`, `shell-snapshots`, `debug`,
 `statsig`), `log_bytes`, and `items`, each with `kind` (`cache`, `update`, `state`, `config-folder`, `desktop-data`,
 `sessions`), `path`, `bytes`, `moved_by` (`apply`, `orphans`, `stale`, or null: left alone) and `note` (text for
-people). With `--keychain`: `logins`, each with `service`, `seat` and `folder` (both null when nothing matches).
+people). With `--keychain`: `logins`, each with `service`, `seat` and `folder` (both null when nothing matches). With
+`--project`: `prune`, with `file`, `rules` (in the allow list now), `exact` and `repeated` (which go), `kept` (the
+rules that stay) and `other` (the file's other settings, which stay).
 
 `seat handoff list --json`: `{"schema": 1, "handoffs": [...]}`; `seat handoff status <id> --json`:
 `{"schema": 1, "handoff": {...}}`. Each has `id`, `seat`, `agent`, `goal`, `state` (`open`, `working`, `idle`,

@@ -251,8 +251,13 @@ sandbox and the seats themselves.
 | `skill-listing-budget` | Skills whose names and descriptions likely don't fit the listing's share of the context (an estimate: a 200K window at about four characters a token, counting the seat's, its enabled plugins' and the project's Skills); a share above 0.05; a value that isn't a number greater than 0 and at most 1 |
 
 Each finding names its rule, its scope (a seat or one project), the evidence and the change to make. The sentinel never
-makes the change: that keeps your settings yours, and the results the same for the same files. Silence a rule with
-`sentinel.ignore` (`"rule"`, or `"rule@<folder>"` for one project).
+makes the change: that keeps your settings yours, and the results the same for the same files. Silence one with
+`seat sentinel ignore <rule>@<folder or seat>` (the output names the first one's), or `seat sentinel ignore <rule>`
+everywhere; it lands in `sentinel.ignore`, `seat sentinel ignore` lists it and `seat sentinel unignore` takes it back.
+Silencing is a person's to do, not a session's.
+
+A full run leaves out projects no seat has had a session in for `sentinel.idle_days` (90; a project never used counts
+as idle, and `0` checks every project) and says how many it left out. A seat's start in a project always checks it.
 
 With `sentinel.enabled`, a seat's start checks that seat and project at most once per `sentinel.interval`. `seat
 sentinel install` also runs it on that interval in the background (a launchd agent, a systemd user timer, or a Task

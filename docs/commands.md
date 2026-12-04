@@ -45,6 +45,7 @@ How every command reads its arguments:
 | `seat enable <target>` / `seat disable <target>` | Turns a seat (`acme`), agent (`agent:codex`), preset (`preset:review`), folder group (`group:legacy`), one of your commands (`command:cq`) or the `sentinel` on or off. The config stays |
 | `seat remove <seat> [--purge] [--yes] [--dry-run]` | Takes a seat out of the config with everything that names it: its folder entries, its places in roles, rules and vault grants, its own vault values, the commands that start it, and `default_seat`. It shows all that first and asks. Its config folder stays (so `seat add` takes it back) unless `--purge`: then the agent signs out first, so the login leaves the keychain too, and the folder and the seat's desktop app data are deleted. Refused while a session or its desktop app runs, and from inside a session |
 | `seat clean [--apply [--orphans] [--stale] [--yes]] [--json]` | What builds up around the seats; only reports without `--apply`. See [Cleaning up](#cleaning-up) |
+| `seat clean --project <dir> [--apply [--yes]] [--json]` | A project's piled-up allow list (`.claude/settings.local.json`): what pruning would drop, the exact Bash commands and repeated rules. `--apply` moves the file to the trash and writes it back without them; prefix rules and other settings stay |
 | `seat clean --keychain [--json]` | macOS: Claude Code's login items in the keychain, and the seat or folder each belongs to. Only names are read; nothing is removed |
 
 A first setup on a machine that already has two Claude config folders:
@@ -97,6 +98,7 @@ seat clean                      # what is there, and what each flag would move
 seat clean --apply              # caches and leftovers of removed seats, to the trash
 seat clean --apply --orphans    # also folders no seat uses
 seat clean --apply --stale      # also sessions of projects that are gone
+seat clean --project ~/old      # what pruning a project's allow list would drop; --apply does it
 ```
 
 | Moved by | What |
@@ -115,6 +117,10 @@ seat clean --apply --stale      # also sessions of projects that are gone
 - A configured seat's data is only reported by size. Claude Code prunes old sessions itself: set
   `cleanupPeriodDays` (in the desktop app, `desktopSessionCleanupPeriodDays`) in a seat's settings or a preset.
 - `--apply` asks first (`--yes` doesn't) and is refused from inside a session.
+- `--project <dir>` is for the allow list a project collects one "always allow" at a time, which the sentinel's
+  `allow-list` rule flags. It drops the exact Bash commands and repeated rules from `.claude/settings.local.json`,
+  keeps prefix rules (`Bash(cargo test:*)`) and every other setting, and puts the file as it was in the trash first.
+  The rewritten file has its keys in alphabetical order. Claude Code asks again for the commands it dropped.
 
 ## Give folders to seats
 
@@ -706,6 +712,7 @@ How it works, and what isn't covered: [Handoffs](desktop.md#hand-work-to-the-ter
 |---|---|
 | `seat sentinel [seats]... [--here] [--notify] [--quiet]` | Looks for settings that cost more than they need to. It reports and never changes anything |
 | `seat sentinel rules` | The rules it checks |
+| `seat sentinel ignore [<rule>[@<folder or seat>]]` / `seat sentinel unignore <entry>` | Silences a suggestion (in `sentinel.ignore`) or brings it back; without an entry, lists what is silenced. Silencing is refused from inside a session. Projects unused for `sentinel.idle_days` (90) are left out of full runs |
 | `seat sentinel install [--dry-run]` / `seat sentinel uninstall` | Runs it every `sentinel.interval` in the background (launchd, a systemd user timer, or Task Scheduler) |
 | `seat sync restore <seat>` | Swaps the files listed in `track` back to their previous snapshot; run it again to undo |
 | `seat tui` | Full-screen settings: seats, agents, presets, folder groups and the sentinel, and the team's tasks, requests and vault. `w` writes, keeping comments; quitting with unsaved changes asks first. The bar shows what the selected row can do, `.` (or a right-click) opens it as a menu, `m` (or dragging the row) moves it onto a target, `?` lists every key. The mouse clicks tabs, rows, actions and buttons, scrolls, and resizes the list by its edge. The Running tab starts (`d`), quits (`x`) and restarts (`R`) a seat's desktop app and opens a terminal on it (`t`); quitting and restarting a running app ask first |

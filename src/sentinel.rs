@@ -134,6 +134,14 @@ pub struct Finding {
 }
 
 impl Finding {
+    /// What `seat sentinel ignore` takes to silence this one: `rule@<folder>` or `rule@<seat>`.
+    pub fn ignore_key(&self) -> String {
+        match &self.scope {
+            Scope::Seat(s) => format!("{}@{s}", self.rule),
+            Scope::Project(p) => format!("{}@{}", self.rule, paths::contract(p)),
+        }
+    }
+
     pub fn line(&self) -> String {
         let scope = match &self.scope {
             Scope::Seat(s) => format!("seat {s}"),
@@ -239,6 +247,16 @@ pub fn check_seat(cfg: &Config, seat: &Seat) -> Vec<Finding> {
     out
 }
 
+/// A Bash permission rule for one exact command, an answer given once: anything but a prefix rule
+/// (`Bash(cargo test:*)`, `Bash(go test *)`) or all of Bash. A `*` inside the command (`grep x *.go`) doesn't make it
+/// a prefix.
+pub fn exact_bash(rule: &str) -> bool {
+    let Some(inner) = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')')) else {
+        return false;
+    };
+    !(inner == "*" || inner.ends_with(":*") || inner.ends_with(" *"))
+}
+
 fn allow_list(settings: &Value, scope: Scope, file: &str) -> Vec<Finding> {
     let Some(allow) = settings["permissions"]["allow"].as_array() else {
         return vec![];
@@ -258,7 +276,7 @@ fn allow_list(settings: &Value, scope: Scope, file: &str) -> Vec<Finding> {
         let exact = allow
             .iter()
             .filter_map(Value::as_str)
-            .filter(|r| r.starts_with("Bash(") && !r.contains('*'))
+            .filter(|r| exact_bash(r))
             .count();
         out.push(Finding {
             rule: "allow-list",
@@ -513,21 +531,66 @@ fn ignored(cfg: &Config, f: &Finding) -> bool {
     })
 }
 
+/// The newest session `seat` has in project `dir`, if any.
+pub fn last_session(seat: &Seat, dir: &Path) -> Option<std::time::SystemTime> {
+    std::fs::read_dir(sessions_dir(seat, dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .max()
+}
+
+/// Whether no seat has had a session in project `dir` for `sentinel.idle_days` (never counts as idle).
+pub fn idle(cfg: &Config, dir: &Path) -> bool {
+    let days = cfg.sentinel.idle_days;
+    if days == 0 {
+        return false;
+    }
+    let newest = cfg.seats.iter().filter_map(|s| last_session(s, dir)).max();
+    newest.is_none_or(|t| {
+        t.elapsed()
+            .is_ok_and(|age| age.as_secs() > u64::from(days) * 86_400)
+    })
+}
+
+/// What a full run found, and the projects it left out as idle.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub findings: Vec<Finding>,
+    pub idle: Vec<PathBuf>,
+}
+
 /// Every check for the enabled seats (`only`: just these seats).
 pub fn check_all(cfg: &Config, only: &[&Seat]) -> Vec<Finding> {
+    check_all_report(cfg, only).findings
+}
+
+fn check_all_report(cfg: &Config, only: &[&Seat]) -> Report {
     let mut out = Vec::new();
+    let mut idle_projects = Vec::new();
     for seat in cfg.seats.iter().filter(|s| cfg.is_enabled(s)) {
         if !only.is_empty() && !only.iter().any(|o| o.name == seat.name) {
             continue;
         }
         out.extend(check_seat(cfg, seat));
         for p in projects(cfg, seat) {
+            if idle(cfg, &p) {
+                idle_projects.push(p);
+                continue;
+            }
             out.extend(check_project(cfg, seat, &p));
         }
     }
     out.retain(|f| !ignored(cfg, f));
     out.dedup();
-    out
+    idle_projects.sort();
+    idle_projects.dedup();
+    Report {
+        findings: out,
+        idle: idle_projects,
+    }
 }
 
 /// One seat in one folder: what a start checks.
@@ -630,7 +693,9 @@ pub fn on_start(cfg: &Config, seat: &Seat, cwd: &Path) {
     for f in findings.iter().take(5) {
         errln!("  {}", f.line().replace('\n', "\n  "));
     }
-    errln!("  (all: `seat sentinel`; silence one with sentinel.ignore)");
+    errln!(
+        "  (all: `seat sentinel`; silence one with `seat sentinel ignore <rule>@<folder or seat>`)"
+    );
     if cfg.sentinel.notify {
         notify(&findings);
     }
@@ -638,9 +703,47 @@ pub fn on_start(cfg: &Config, seat: &Seat, cwd: &Path) {
 
 /// `seat sentinel`: run now; the report is kept for `seat tui`.
 pub fn run(cfg: &Config, only: &[&Seat]) -> Vec<Finding> {
-    let findings = check_all(cfg, only);
-    save_report(&findings);
-    findings
+    run_report(cfg, only).findings
+}
+
+/// [`run`], with the projects it left out as idle.
+pub fn run_report(cfg: &Config, only: &[&Seat]) -> Report {
+    let report = check_all_report(cfg, only);
+    save_report(&report.findings);
+    report
+}
+
+/// The `sentinel.ignore` entry for `entry` (`rule`, `rule@<folder>` or `rule@<seat>`), checked and spelled the way
+/// the config keeps it: a folder as `~/...`.
+pub fn ignore_entry(cfg: &Config, entry: &str) -> Result<String> {
+    let (rule, at) = match entry.split_once('@') {
+        Some((r, a)) => (r.trim(), Some(a.trim())),
+        None => (entry.trim(), None),
+    };
+    if !RULES.iter().any(|(r, _)| *r == rule) {
+        let names: Vec<&str> = RULES.iter().map(|(r, _)| *r).collect();
+        anyhow::bail!(
+            "no sentinel rule '{rule}'; the rules are: {}",
+            names.join(", ")
+        );
+    }
+    Ok(match at {
+        None => rule.to_string(),
+        Some("") => anyhow::bail!("'{entry}': name a folder or a seat after @"),
+        Some(a) if cfg.seat(a).is_some() => {
+            format!("{rule}@{}", cfg.seat(a).expect("checked").name)
+        }
+        Some(a) => format!("{rule}@{}", paths::contract(&paths::expand(a))),
+    })
+}
+
+/// Whether two `sentinel.ignore` entries name the same thing.
+pub fn same_ignore(a: &str, b: &str) -> bool {
+    let norm = |e: &str| match e.split_once('@') {
+        Some((r, at)) => (r.to_string(), Some(key_string(&paths::expand(at)))),
+        None => (e.to_string(), None),
+    };
+    norm(a) == norm(b)
 }
 
 // ---- scheduler ----------------------------------------------------------------------------------------------
@@ -891,5 +994,42 @@ mod tests {
         assert!(heavy(&json!({ "model": "claude-opus-4-1" })));
         assert!(!heavy(&json!({ "model": "opusplan" })));
         assert!(!heavy(&json!({})));
+    }
+
+    #[test]
+    fn ignore_entries_are_checked_and_spelled_one_way() {
+        let cfg = Config::parse("[[seat]]\nname = \"work\"\nconfig_dir = \"~/.w\"\n").unwrap();
+        assert_eq!(ignore_entry(&cfg, "mcp-unused").unwrap(), "mcp-unused");
+        assert_eq!(
+            ignore_entry(&cfg, "plan-fit@work").unwrap(),
+            "plan-fit@work"
+        );
+        let home = paths::home().join("code/old").display().to_string();
+        assert_eq!(
+            ignore_entry(&cfg, &format!("allow-list@{home}")).unwrap(),
+            "allow-list@~/code/old"
+        );
+        assert!(ignore_entry(&cfg, "nope").is_err());
+        assert!(ignore_entry(&cfg, "allow-list@").is_err());
+        assert!(same_ignore(
+            "allow-list@~/code/old",
+            &format!("allow-list@{home}")
+        ));
+        assert!(!same_ignore(
+            "allow-list@~/code/old",
+            "allow-list@~/code/new"
+        ));
+        assert!(!same_ignore("allow-list", "allow-list@~/code/old"));
+    }
+
+    #[test]
+    fn only_a_trailing_wildcard_makes_a_bash_rule_a_prefix() {
+        assert!(!exact_bash("Bash(cargo test:*)"));
+        assert!(!exact_bash("Bash(go test *)"));
+        assert!(!exact_bash("Bash(*)"));
+        assert!(!exact_bash("Read(**)"));
+        assert!(exact_bash("Bash(git status)"));
+        assert!(exact_bash("Bash(grep -n x internal/model/*.go)"));
+        assert!(exact_bash("Bash(ls *.rs && echo)"));
     }
 }
