@@ -791,6 +791,8 @@ pub trait Machine {
     fn version(&mut self, app: &Path) -> Option<String>;
     /// The version of a downloaded update waiting to replace `app`, if one waits.
     fn staged(&mut self, app: &Path) -> Option<String>;
+    /// When the updater last installed an update.
+    fn installed_at(&mut self) -> Option<String>;
     /// Quit a window that runs without a seat.
     fn quit_window(&mut self, i: &Instance) -> Result<Vec<String>>;
     fn wait(&mut self, time: Duration);
@@ -821,6 +823,10 @@ impl Machine for Local<'_> {
 
     fn staged(&mut self, app: &Path) -> Option<String> {
         staged_version(&shipit_dir(), bundle_version(app).as_deref())
+    }
+
+    fn installed_at(&mut self) -> Option<String> {
+        last_install(&shipit_dir())
     }
 
     fn quit_window(&mut self, i: &Instance) -> Result<Vec<String>> {
@@ -1171,29 +1177,50 @@ pub fn update(
             "no new version after {minutes} min (still {before}): either it is up to date, or the update didn't apply"
         )),
     }
-    start_all(machine, &again, say)?;
-    // None ran before (they stop `--yes` above), so any window without a seat now is the updater's relaunch.
-    let (_, others) = by_seat(cfg, &machine.running());
-    let mut left = Vec::new();
-    for i in others.iter().filter(|i| i.seat.is_none()) {
-        match machine.quit_window(i) {
-            Ok(lines) => {
-                say("the updater had relaunched the app without a seat:".into());
-                lines.into_iter().for_each(&mut *say);
+    // The relaunch can hold a data folder a seat needs, so it goes before the seats start; one more look afterwards
+    // catches a late one. Without an update there was no relaunch.
+    let installed_at = updated.as_ref().and_then(|_| machine.installed_at());
+    let mut asked = Vec::new();
+    let mut quit_relaunched = |machine: &mut dyn Machine, say: &mut dyn FnMut(String)| {
+        for i in machine.running() {
+            if asked.contains(&i.pid) || !relaunch_of(leader, &i, installed_at.as_deref()) {
+                continue;
             }
-            Err(e) => {
-                say(format!("{e:#}"));
-                left.push(i.clone());
+            asked.push(i.pid);
+            match machine.quit_window(&i) {
+                Ok(lines) => {
+                    say("the updater had relaunched the app without a seat:".into());
+                    lines.into_iter().for_each(&mut *say);
+                }
+                Err(e) => say(format!("{e:#}")),
             }
         }
-    }
+    };
+    quit_relaunched(machine, say);
+    let started = start_all(machine, &again, say);
+    quit_relaunched(machine, say);
+    // None ran before (they stop `--yes` above). One that isn't shown to be the relaunch may be someone's own.
+    let left: Vec<Instance> = machine
+        .running()
+        .into_iter()
+        .filter(|i| i.seat.is_none())
+        .collect();
     if !left.is_empty() {
         say(format!(
-            "a Claude window without a seat is still open, probably relaunched by the updater; quit it (Cmd-Q): {}",
+            "a Claude window without a seat is still open; quit it (Cmd-Q) once you are done with it: {}",
             labels(&left)
         ));
     }
-    Ok(())
+    started
+}
+
+/// Whether `i` is the updater's relaunch of `leader`'s app: started right after the install, on the app's default
+/// data folder or the leader's.
+fn relaunch_of(leader: &Seat, i: &Instance, installed_at: Option<&str>) -> bool {
+    i.app == app(leader)
+        && (i.data_dir.is_none()
+            || same_dir(&i.data_dir_or_default(), &data_dir_or_default(leader)))
+        && relaunched_by_updater(i, installed_at)
 }
 
 /// Start each seat's desktop app; one that fails doesn't keep the others closed.
@@ -1432,6 +1459,10 @@ mod tests {
         /// Windows without a seat (pids), and whether the updater opens one when it updates.
         plain: Vec<u32>,
         relaunches: bool,
+        /// A window someone opens from the Dock while the update is waited for (started before any install).
+        dock_opens: Option<u32>,
+        /// A seat whose app won't start again once the update wait is over.
+        wont_start: Option<&'static str>,
     }
 
     impl Fake {
@@ -1445,6 +1476,8 @@ mod tests {
                 staged: Some("2.0".into()),
                 plain: Vec::new(),
                 relaunches: false,
+                dock_opens: None,
+                wont_start: None,
             }
         }
     }
@@ -1466,7 +1499,11 @@ mod tests {
             });
             let plain = self.plain.iter().map(|&pid| Instance {
                 pid,
-                started: "then".into(),
+                started: if pid == RELAUNCHED {
+                    "Fri Dec  4 07:46:46 2026".into()
+                } else {
+                    "Fri Dec  4 07:40:00 2026".into()
+                },
                 app: PathBuf::from(DEFAULT_APP),
                 data_dir: None,
                 seat: None,
@@ -1486,6 +1523,9 @@ mod tests {
         }
 
         fn open(&mut self, seat: &Seat) -> Result<Vec<String>> {
+            if self.looks > 0 && self.wont_start == Some(seat.name.as_str()) {
+                bail!("it won't start");
+            }
             self.did.push(format!("open {}", seat.name));
             self.up.push(seat.name.clone());
             Ok(Vec::new())
@@ -1494,7 +1534,7 @@ mod tests {
         fn version(&mut self, _: &Path) -> Option<String> {
             self.looks += 1;
             if self.relaunches && self.looks == self.updates_after.saturating_add(1) {
-                self.plain.push(900);
+                self.plain.push(RELAUNCHED);
             }
             Some(
                 if self.looks > self.updates_after {
@@ -1516,8 +1556,17 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn wait(&mut self, _: Duration) {}
+        fn installed_at(&mut self) -> Option<String> {
+            (self.looks > self.updates_after).then(|| "2026-12-04 07:46:02".into())
+        }
+
+        fn wait(&mut self, _: Duration) {
+            self.plain.extend(self.dock_opens.take());
+        }
     }
+
+    /// The pid of the window the fake updater opens.
+    const RELAUNCHED: u32 = 900;
 
     fn three_seats() -> Config {
         Config::parse(
@@ -1730,6 +1779,40 @@ mod tests {
         );
         assert!(fake.plain.is_empty());
         assert!(said.contains("relaunched the app without a seat"), "{said}");
+    }
+
+    #[test]
+    fn a_window_opened_from_the_dock_during_the_wait_is_left_alone() {
+        let mut fake = Fake::new(&["a", "b"], 3);
+        fake.relaunches = true;
+        fake.dock_opens = Some(901);
+        let (r, said) = run(&mut fake, true);
+        r.unwrap();
+        assert_eq!(fake.plain, [901], "{:?}", fake.did);
+        assert!(said.contains("pid 901") && said.contains("Cmd-Q"), "{said}");
+    }
+
+    #[test]
+    fn without_an_update_no_window_without_a_seat_is_quit() {
+        let mut fake = Fake::new(&["a", "b"], u32::MAX);
+        fake.dock_opens = Some(901);
+        let (r, said) = run(&mut fake, true);
+        r.unwrap();
+        assert_eq!(fake.did, ["quit a", "quit b", "open a", "open b"]);
+        assert!(
+            said.contains("still open") && said.contains("pid 901"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_seat_that_wont_start_again_doesnt_leave_the_relaunched_window() {
+        let mut fake = Fake::new(&["a", "b"], 3);
+        fake.relaunches = true;
+        fake.wont_start = Some("b");
+        let (r, said) = run(&mut fake, true);
+        assert!(r.unwrap_err().to_string().contains("not started again: b"));
+        assert!(fake.plain.is_empty(), "{said}");
     }
 
     #[test]

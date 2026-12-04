@@ -151,9 +151,12 @@ seat still uses the usual folder, and `seat desktop <seat>` refuses to call a Do
   arrives, everything is started again anyway.
 - **The updater relaunches the app without a seat.** After it installs an update, the updater starts the app again
   with launchd's environment, so on no seat: a window whose Code sessions use `~/.claude`. `seat desktop --update`
-  quits that window itself during its own run; one that is there otherwise you quit (Cmd-Q). `seat doctor` names it as the updater's when it started within 5 minutes of the last
-  install (`ShipIt_stderr.log`), and the TUI's Running tab shows the app's version, a waiting update and these windows
-  on its `app` row (`x` quits them).
+  quits that window itself during its own run: only one without a seat, on the app's usual data folder or the updating
+  seat's, started within 5 minutes after an install that changed the version (`ShipIt_stderr.log`). Any other window
+  without a seat, such as one you opened from the Dock while it waited, is named and left to you. A relaunch from an
+  update the app installed by itself you quit yourself (Cmd-Q): `seat doctor` names it as the updater's by the same
+  5 minutes, and the TUI's Running tab shows the app's version, a waiting update and the windows without a seat on its
+  `app` row (`x` quits them).
 - **One instance per seat.** If the seat's instance already runs, `seat desktop` says so instead of starting a second
   one on the same data folder.
 - **Signing in while other instances run.** A Google sign-in answers through a `claude://` link, which macOS hands to
