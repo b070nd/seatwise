@@ -556,6 +556,19 @@ impl Default for ShellOptions {
     }
 }
 
+/// A setting this `seat` doesn't know is usually one a newer `seat` wrote while something older, such as a session's
+/// `seat mcp`, was still running: say so next to the parser's own message.
+fn newer_setting_hint(e: anyhow::Error) -> anyhow::Error {
+    if !format!("{e:#}").contains("unknown field") {
+        return e;
+    }
+    e.context(format!(
+        "seat {} doesn't know a setting in this file. If a newer seat wrote it, update seat, or restart the session \
+         that started before the update; otherwise check the spelling",
+        env!("CARGO_PKG_VERSION")
+    ))
+}
+
 /// Bring a config written for an older format up to [`CONFIG_VERSION`] (in memory; the file is left as it is), and
 /// refuse one written by a newer seatwise: its meaning can't be guessed, and reading it anyway could weaken the
 /// isolation it asks for. Each future format change adds one step here.
@@ -896,7 +909,9 @@ impl Config {
     pub fn load_from(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading {} (see config.example.toml)", path.display()))?;
-        Self::parse(&text).with_context(|| format!("reading {}", path.display()))
+        Self::parse(&text)
+            .map_err(newer_setting_hint)
+            .with_context(|| format!("reading {}", path.display()))
     }
 
     /// A config from its text: parsed, migrated to [`CONFIG_VERSION`] and checked.
@@ -1196,6 +1211,16 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_setting_says_a_newer_seat_may_have_written_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "from_the_future = 1\n").unwrap();
+        let err = format!("{:#}", Config::load_from(&file).unwrap_err());
+        assert!(err.contains("If a newer seat wrote it"), "{err}");
+        assert!(err.contains("from_the_future"), "{err}");
+    }
 
     fn parse(s: &str) -> Result<Config> {
         let cfg: Config = toml::from_str(s)?;
