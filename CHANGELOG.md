@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-04
+Housekeeping: silence sentinel suggestions by command, leave idle projects out of its runs, and prune a project's
+piled-up allow list.
+
 ### Added
 - `seat sentinel ignore <rule>[@<folder or seat>]` and `seat sentinel unignore` silence a suggestion and bring it back
   without editing the config; without an entry it lists what is silenced. Each run names the entry for its first
@@ -577,7 +581,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.16.2...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.16.3...HEAD
+[0.16.3]: https://github.com/b070nd/seatwise/compare/v0.16.2...v0.16.3
 [0.16.2]: https://github.com/b070nd/seatwise/compare/v0.16.1...v0.16.2
 [0.16.1]: https://github.com/b070nd/seatwise/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/b070nd/seatwise/compare/v0.15.1...v0.16.0

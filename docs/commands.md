@@ -497,7 +497,7 @@ ok    folder    ~/code/acme/billing is its own
 ok    identity  matches the pin
 ok    login     signed in
 skip  skills    seatwise skills not installed
-ok    version   seatwise 0.16.2, claude 2.1.334
+ok    version   seatwise 0.16.3, claude 2.1.334
 ok    hooks     installed
 ok    settings  preset build, fingerprint a1b2c3d4
 warn  doctor    0 error(s), 1 warning(s) (`seat doctor`)
