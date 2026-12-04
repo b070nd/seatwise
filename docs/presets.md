@@ -257,8 +257,10 @@ everywhere; a relative folder (`@.`) is read from where you type it. It lands in
 lists it and `seat sentinel unignore` takes it back.
 Silencing is a person's to do, not a session's.
 
-A full run leaves out projects no seat has had a session in for `sentinel.idle_days` (90; a project never used counts
-as idle, and `0` checks every project) and says how many it left out. A seat's start in a project always checks it.
+A full run leaves out projects no seat has had a session in, or in a folder below, for `sentinel.idle_days` (a project
+never used counts as idle) and says how many it left out; Codex seats have no project checks, so none of theirs are
+counted. The default stays 90: the sentinel only advises, old projects would bury what matters, and the count keeps
+nothing hidden; `0` checks every project. A seat's start in a project always checks it.
 
 With `sentinel.enabled`, a seat's start checks that seat and project at most once per `sentinel.interval`. `seat
 sentinel install` also runs it on that interval in the background (a launchd agent, a systemd user timer, or a Task

@@ -531,15 +531,51 @@ fn ignored(cfg: &Config, f: &Finding) -> bool {
     })
 }
 
-/// The newest session `seat` has in project `dir`, if any.
-pub fn last_session(seat: &Seat, dir: &Path) -> Option<std::time::SystemTime> {
-    std::fs::read_dir(sessions_dir(seat, dir))
+fn transcripts(folder: &Path) -> impl Iterator<Item = (std::time::SystemTime, PathBuf)> {
+    std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .filter_map(|e| e.metadata().and_then(|m| m.modified()).ok())
-        .max()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+}
+
+/// The newest session `seat` has in project `dir` or in a folder below it, if any.
+pub fn last_session(seat: &Seat, dir: &Path) -> Option<std::time::SystemTime> {
+    let own = sessions_dir(seat, dir);
+    let newest = transcripts(&own).map(|(t, _)| t).max();
+    let (Some(projects), Some(name)) = (own.parent(), own.file_name()) else {
+        return newest;
+    };
+    let prefix = format!("{}-", name.to_string_lossy());
+    let root = folders::key(&folders::normalize(dir, &paths::home()));
+    // `proj-old` beside `proj` is named like a folder below it: only the folder a transcript names tells them apart.
+    let is_below = |transcript: &Path| {
+        transcript
+            .canonicalize()
+            .ok()
+            .and_then(|t| crate::session::started_in(&t))
+            .is_some_and(|cwd| {
+                folders::key(&folders::normalize(&cwd, &paths::home())).starts_with(&root)
+            })
+    };
+    let below = std::fs::read_dir(projects)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter_map(|e| {
+            let mut files: Vec<_> = transcripts(&e.path()).collect();
+            files.sort_by(|a, b| b.cmp(a));
+            // Bounded: one folder's sessions share a working folder, bar names that happen to collide.
+            files
+                .into_iter()
+                .take(RECENT_SESSIONS)
+                .find(|(_, f)| is_below(f))
+                .map(|(t, _)| t)
+        })
+        .max();
+    newest.max(below)
 }
 
 /// Whether no seat has had a session in project `dir` for `sentinel.idle_days` (never counts as idle).
@@ -575,6 +611,10 @@ fn check_all_report(cfg: &Config, only: &[&Seat]) -> Report {
             continue;
         }
         out.extend(check_seat(cfg, seat));
+        // Only Claude Code seats have project checks, so no other seat's project is left out either.
+        if seat.agent != Agent::Claude {
+            continue;
+        }
         for p in projects(cfg, seat) {
             if idle(cfg, &p) {
                 idle_projects.push(p);

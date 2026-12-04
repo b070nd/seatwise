@@ -2300,6 +2300,41 @@ fn sentinel_ignore_resolves_a_relative_folder_where_it_is_typed() {
     assert!(!read(&e.config).contains("allow-list@sub"));
 }
 
+#[test]
+fn sentinel_counts_sessions_below_a_project_and_leaves_codex_seats_out() {
+    let e = setup();
+    let config = read(&e.config)
+        + "\n[[seat]]\nname = \"c\"\nagent = \"codex\"\nconfig_dir = \"~/.codex-c\"\n[[folder]]\npath = \"~/proj-c\"\nowner = \"c\"\n";
+    fs::write(&e.config, config).unwrap();
+    for repo in ["proj-a", "proj-b", "proj-c"] {
+        fs::create_dir_all(e.home.join(repo).join(".git")).unwrap();
+        fs::write(e.home.join(repo).join("CLAUDE.md"), "x".repeat(45_000)).unwrap();
+    }
+    let session = |seat: &str, cwd: &Path| {
+        let name: String = cwd
+            .display()
+            .to_string()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = e.home.join(seat).join("projects").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let line = serde_json::json!({ "cwd": cwd });
+        fs::write(dir.join("s.jsonl"), format!("{{}}\n{line}\n")).unwrap();
+    };
+    // Below proj-a counts for it; beside proj-b, under a name that starts the same, doesn't.
+    session(".seat-a", &e.home.join("proj-a").join("sub"));
+    session(".seat-b", &e.home.join("proj-b-old"));
+    let t = ok(&e.seat("", &["sentinel"]).output().unwrap());
+    assert!(t.contains("[instructions-size] ~/proj-a"), "{t}");
+    assert!(!t.contains("[instructions-size] ~/proj-b"), "{t}");
+    // Only proj-b: the Codex seat's project is never checked, so never counted.
+    assert!(
+        t.contains("left out 1 project(s) no seat has used in 90 days (sentinel.idle_days; 0 checks them all)"),
+        "{t}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn clean_project_prunes_a_piled_up_allow_list_and_keeps_the_rest() {

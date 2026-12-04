@@ -152,7 +152,7 @@ fn only_claude(seat: &Seat, what: &str) -> Result<()> {
 }
 
 /// The first folder a transcript names, from a plain file. Nothing else in it is kept.
-fn started_in(transcript: &Path) -> Option<PathBuf> {
+pub(crate) fn started_in(transcript: &Path) -> Option<PathBuf> {
     let reader = std::io::BufReader::new(open_plain(transcript).ok()?);
     reader
         .split(b'\n')
