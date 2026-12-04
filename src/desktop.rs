@@ -874,11 +874,24 @@ fn staged_bundle(dir: &Path) -> Option<PathBuf> {
     path.join("Contents/Info.plist").is_file().then_some(path)
 }
 
-/// The version of the downloaded update waiting to be installed: `None` when nothing waits, or what waits is the
-/// version `installed` already.
+/// The version of the downloaded update waiting to be installed: `None` when nothing waits, or what waits is not
+/// newer than the version `installed`.
 pub fn staged_version(dir: &Path, installed: Option<&str>) -> Option<String> {
     let v = bundle_version(&staged_bundle(dir)?)?;
-    (Some(v.as_str()) != installed).then_some(v)
+    installed.is_none_or(|i| newer(&v, i)).then_some(v)
+}
+
+/// Whether version `a` comes after `b`, number by number; versions that aren't dotted numbers only have to differ.
+fn newer(a: &str, b: &str) -> bool {
+    let numbers = |v: &str| {
+        v.split('.')
+            .map(|n| n.parse::<u64>().ok())
+            .collect::<Option<Vec<_>>>()
+    };
+    match (numbers(a), numbers(b)) {
+        (Some(a), Some(b)) => a > b,
+        _ => a != b,
+    }
 }
 
 /// When the updater last installed an update (`2026-12-04 07:46:02`, local time, like the app's log).
@@ -1292,7 +1305,7 @@ fn findings_with(
             None if relaunched_by_updater(i, installed_at) => out.push(format!(
                 "a Claude desktop instance runs without a seat ({}): the app's updater relaunched it after installing \
                  an update at {}, and a relaunch never carries a seat, so its Code sessions use ~/.claude without \
-                 hooks or a pinned org. Quit it (Cmd-Q); `seat desktop --update` does this itself",
+                 hooks or a pinned org. Quit it (Cmd-Q) and start the seat with `seat desktop <seat>`",
                 i.label(),
                 installed_at.unwrap_or_default()
             )),
@@ -1759,8 +1772,10 @@ mod tests {
             staged_version(t.path(), Some("1.0")).as_deref(),
             Some("2.0")
         );
-        // Already installed: nothing waits.
+        // Already installed, or older than what is: nothing waits.
         assert_eq!(staged_version(t.path(), Some("2.0")), None);
+        assert_eq!(staged_version(t.path(), Some("2.0.1")), None);
+        assert_eq!(staged_version(t.path(), Some("10.0")), None);
         // The updater removed the bundle after installing it.
         std::fs::remove_dir_all(t.path().join("update.X Y")).unwrap();
         assert_eq!(staged_version(t.path(), Some("1.0")), None);
@@ -1842,6 +1857,11 @@ mod tests {
         let all = f.warnings.join("\n");
         assert!(all.contains("the app's updater relaunched it"), "{all}");
         assert!(all.contains("07:46:02"), "{all}");
+        // `--update` only quits a relaunch during its own run, so it isn't the advice for one that is there now.
+        assert!(
+            all.contains("Cmd-Q") && !all.contains("seat desktop --update"),
+            "{all}"
+        );
         let notes = f.notes.join("\n");
         assert!(
             notes.contains("version 2.0 of the desktop app is downloaded"),
