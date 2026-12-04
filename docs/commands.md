@@ -45,7 +45,7 @@ How every command reads its arguments:
 | `seat enable <target>` / `seat disable <target>` | Turns a seat (`acme`), agent (`agent:codex`), preset (`preset:review`), folder group (`group:legacy`), one of your commands (`command:cq`) or the `sentinel` on or off. The config stays |
 | `seat remove <seat> [--purge] [--yes] [--dry-run]` | Takes a seat out of the config with everything that names it: its folder entries, its places in roles, rules and vault grants, its own vault values, the commands that start it, and `default_seat`. It shows all that first and asks. Its config folder stays (so `seat add` takes it back) unless `--purge`: then the agent signs out first, so the login leaves the keychain too, and the folder and the seat's desktop app data are deleted. Refused while a session or its desktop app runs, and from inside a session |
 | `seat clean [--apply [--orphans] [--stale] [--yes]] [--json]` | What builds up around the seats; only reports without `--apply`. See [Cleaning up](#cleaning-up) |
-| `seat clean --project <dir> [--apply [--yes]] [--json]` | A project's piled-up allow list (`.claude/settings.local.json`): what pruning would drop, the exact Bash commands and repeated rules. `--apply` moves the file to the trash and writes it back without them; prefix rules and other settings stay |
+| `seat clean --project <dir> [--apply [--yes]] [--json]` | A project's piled-up allow list (`.claude/settings.local.json`): what pruning would drop, the exact Bash commands and repeated rules. `--apply` moves the file to the trash and writes it back without them; rules with a wildcard and other settings stay |
 | `seat clean --keychain [--json]` | macOS: Claude Code's login items in the keychain, and the seat or folder each belongs to. Only names are read; nothing is removed |
 
 A first setup on a machine that already has two Claude config folders:
@@ -119,7 +119,7 @@ seat clean --project ~/old      # what pruning a project's allow list would drop
 - `--apply` asks first (`--yes` doesn't) and is refused from inside a session.
 - `--project <dir>` is for the allow list a project collects one "always allow" at a time, which the sentinel's
   `allow-list` rule flags. It drops the exact Bash commands and repeated rules from `.claude/settings.local.json`,
-  keeps prefix rules (`Bash(cargo test:*)`) and every other setting, and puts the file as it was in the trash first.
+  keeps rules with a `*` (`Bash(cargo test:*)`, `Bash(git * main)`) and every other setting, and puts the file as it was in the trash first.
   The home folder, `~/.claude`, `~/.codex` and a seat's config folder are not projects and are refused.
   The rewritten file has its keys in alphabetical order. Claude Code asks again for the commands it dropped.
 

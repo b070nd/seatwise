@@ -723,7 +723,7 @@ pub fn keychain(cfg: &Config) -> Result<Vec<Login>> {
 // ---- a project's allow list -----------------------------------------------------------------------------------
 
 /// What `seat clean --project` would do to a project's `.claude/settings.local.json`: its allow list loses the exact
-/// Bash commands (one-off answers that piled up) and repeated rules; prefix rules and every other setting stay.
+/// Bash commands (one-off answers that piled up) and repeated rules; rules with a `*` and every other setting stay.
 #[derive(Debug, Clone, Serialize)]
 pub struct Prune {
     pub file: PathBuf,

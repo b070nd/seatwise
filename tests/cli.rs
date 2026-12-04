@@ -2236,6 +2236,29 @@ fn clean_project_never_rewrites_the_home_folders_or_a_seats_own_settings() {
     }
 }
 
+#[test]
+fn clean_project_keeps_wildcard_rules() {
+    let e = setup();
+    let local = e.home.join("old/.claude/settings.local.json");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    fs::write(
+        &local,
+        r#"{"permissions":{"allow":["Bash(ls*)","Bash(npm run test*)","Bash(git * main)","Bash(* --version)","Bash(git status)"]}}"#,
+    )
+    .unwrap();
+    let t = ok(&e
+        .seat("", &["clean", "--project", "~/old"])
+        .output()
+        .unwrap());
+    assert!(t.contains("5 allow rule(s), 1 of them exact"), "{t}");
+    assert!(
+        t.contains(
+            "would keep 4 rule(s): Bash(ls*), Bash(npm run test*), Bash(git * main), Bash(* --version)"
+        ),
+        "{t}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn clean_project_prunes_a_piled_up_allow_list_and_keeps_the_rest() {

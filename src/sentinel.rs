@@ -247,14 +247,14 @@ pub fn check_seat(cfg: &Config, seat: &Seat) -> Vec<Finding> {
     out
 }
 
-/// A Bash permission rule for one exact command, an answer given once: anything but a prefix rule
-/// (`Bash(cargo test:*)`, `Bash(go test *)`) or all of Bash. A `*` inside the command (`grep x *.go`) doesn't make it
-/// a prefix.
+/// A Bash permission rule for one exact command, an answer given once. A `*` anywhere makes the rule a pattern
+/// (`Bash(cargo test:*)`, `Bash(ls*)`, `Bash(git * main)`), also one meant as a file glob: dropping a rule someone
+/// wrote costs more than keeping one that piled up.
 pub fn exact_bash(rule: &str) -> bool {
     let Some(inner) = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')')) else {
         return false;
     };
-    !(inner == "*" || inner.ends_with(":*") || inner.ends_with(" *"))
+    !inner.contains('*')
 }
 
 fn allow_list(settings: &Value, scope: Scope, file: &str) -> Vec<Finding> {
@@ -1023,13 +1023,20 @@ mod tests {
     }
 
     #[test]
-    fn only_a_trailing_wildcard_makes_a_bash_rule_a_prefix() {
+    fn a_bash_rule_with_a_wildcard_is_not_exact() {
+        for rule in [
+            "Bash(ls*)",
+            "Bash(npm run test*)",
+            "Bash(git * main)",
+            "Bash(* --version)",
+            "Bash(grep -n x internal/model/*.go)",
+        ] {
+            assert!(!exact_bash(rule), "{rule}");
+        }
         assert!(!exact_bash("Bash(cargo test:*)"));
         assert!(!exact_bash("Bash(go test *)"));
         assert!(!exact_bash("Bash(*)"));
         assert!(!exact_bash("Read(**)"));
         assert!(exact_bash("Bash(git status)"));
-        assert!(exact_bash("Bash(grep -n x internal/model/*.go)"));
-        assert!(exact_bash("Bash(ls *.rs && echo)"));
     }
 }
