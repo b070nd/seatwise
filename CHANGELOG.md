@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-04
+The desktop app's updates: `seat desktop --update` no longer waits when nothing is downloaded, and cleans up the window
+the updater relaunches without a seat; doctor and the TUI show both. Plus `scripts/build.sh`.
+
 ### Added
 - `seat desktop --update` looks first whether the app's updater has a newer version downloaded, and does nothing when
   none waits (`--anyway` goes ahead regardless). After the update it quits the window the updater relaunches without a
@@ -564,7 +568,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.16.1...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.16.2...HEAD
+[0.16.2]: https://github.com/b070nd/seatwise/compare/v0.16.1...v0.16.2
 [0.16.1]: https://github.com/b070nd/seatwise/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/b070nd/seatwise/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/b070nd/seatwise/compare/v0.15.0...v0.15.1
