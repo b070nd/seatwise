@@ -2,28 +2,28 @@
 # Build seatwise from source and install it as `seat` (into ~/.cargo/bin, as `cargo install` does), then refresh the
 # seats' skills.
 #
-#   scripts/build.sh            the latest release (the highest vX.Y.Z tag on origin)
-#   scripts/build.sh 0.16.1     that release (v0.16.1 works too)
-#   scripts/build.sh main       origin's main as it is now, unreleased changes included
-#   scripts/build.sh .          this checkout as it is, uncommitted changes included
-#   scripts/build.sh --list     the releases there are
+#   scripts/install.sh            the latest release (the highest vX.Y.Z tag on origin)
+#   scripts/install.sh 0.16.1     that release (v0.16.1 works too)
+#   scripts/install.sh main       origin's main as it is now, unreleased changes included
+#   scripts/install.sh .          this checkout as it is, uncommitted changes included (works offline)
+#   scripts/install.sh --list     the releases on origin
 #
 # A release or main is built in a temporary worktree, so this checkout is left as it is.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$self")/.."
 
 remote="${REMOTE:-origin}"
 want="${1:-latest}"
 
+# Asked from the remote itself: a local tag that was never pushed is not a release.
 releases() {
-    git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname
+    git ls-remote --tags --refs --sort=-v:refname "$remote" 'v[0-9]*.[0-9]*.[0-9]*' | sed 's|.*refs/tags/||'
 }
-
-git fetch --quiet --tags "$remote"
 
 case "$want" in
     -h | --help)
-        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,11p' "$self" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     --list)
@@ -37,8 +37,10 @@ case "$want" in
     *)
         case "$want" in
             latest)
-                ref="$(releases | head -n1)"
+                tags="$(releases)"
+                ref="${tags%%$'\n'*}"
                 [ -n "$ref" ] || { echo "no release tags found on $remote" >&2; exit 1; }
+                git fetch --quiet --tags "$remote"
                 what="the latest release, $ref"
                 ;;
             main)
@@ -48,6 +50,7 @@ case "$want" in
                 ;;
             *)
                 ref="v${want#v}"
+                git fetch --quiet --tags "$remote"
                 git rev-parse --quiet --verify "refs/tags/$ref" >/dev/null || {
                     echo "no release $ref; these exist (newest first):" >&2
                     releases | head -n 10 >&2

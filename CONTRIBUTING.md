@@ -15,7 +15,8 @@ cargo test
 ```
 
 `./build.sh` builds `./seat` from the working tree (release profile). `./build.sh tag` builds the tag on HEAD into
-`dist/` and refuses a working tree with changes or a tag that doesn't match `Cargo.toml`.
+`dist/` and refuses a working tree with changes or a tag that doesn't match `Cargo.toml`. `scripts/install.sh` installs
+a release, `main` or the checkout as your `seat` (`--help` lists how).
 
 CI runs the same checks on Linux, macOS and Windows, plus `cargo audit` and `cargo package`.
 

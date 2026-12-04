@@ -108,8 +108,8 @@ Or download a prebuilt binary for Linux, macOS or Windows (x86_64 and arm64) fro
 [releases page](https://github.com/b070nd/seatwise/releases) and put `seat` on your `PATH`. Each release has
 `checksums.txt` and build provenance (`gh attestation verify <archive> -R b070nd/seatwise`).
 
-To update, run the same command again, or download the newer release. From a checkout, `scripts/build.sh` builds and
-installs the latest release (`scripts/build.sh 0.16.1` a given one, `main` the unreleased main, `.` the checkout as it
+To update, run the same command again, or download the newer release. From a checkout, `scripts/install.sh` builds and
+installs the latest release (`scripts/install.sh 0.16.1` a given one, `main` the unreleased main, `.` the checkout as it
 is) and refreshes the seats' skills.
 
 ## Get started in two minutes
