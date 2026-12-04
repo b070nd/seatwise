@@ -832,6 +832,79 @@ fn tool_hook_blocks_other_seats_paths() {
 }
 
 #[test]
+fn tool_hook_closes_setup_folders_logins_and_seatwise_data() {
+    let e = setup();
+    let input = |tool: &str, ti: serde_json::Value| serde_json::json!({ "tool_name": tool, "tool_input": ti, "cwd": p(&e.home.join("proj-a")) });
+    let file = |tool: &str, rel: &str| {
+        input(
+            tool,
+            serde_json::json!({ "file_path": p(&e.home.join(rel)) }),
+        )
+    };
+    let code = |v: serde_json::Value| e.hook("tool", "a", v).status.code();
+    for rel in [
+        ".seat-b/history.jsonl",
+        ".seat-b/.credentials.json",
+        ".seat-b/.claude.json",
+        ".seat-a/.credentials.json",
+        ".seat-a/.claude.json",
+        "config.toml",
+        "data/logs/x.log",
+    ] {
+        assert_eq!(code(file("Read", rel)), Some(2), "read {rel}");
+        assert_eq!(code(file("Edit", rel)), Some(2), "edit {rel}");
+    }
+    let bash = |cmd: &str| input("Bash", serde_json::json!({ "command": cmd }));
+    assert_eq!(code(bash("cat ~/.seat-a/.credentials.json")), Some(2));
+    assert_eq!(code(bash("rm ~/config.toml")), Some(2));
+    // Its own seat's folder and its projects stay open.
+    for rel in [
+        ".seat-a/projects/x/memory/MEMORY.md",
+        ".seat-a/plans/p.md",
+        "proj-a/config.toml",
+        "proj-a/.credentials.json",
+        "start/x",
+    ] {
+        assert_eq!(code(file("Write", rel)), Some(0), "{rel}");
+    }
+    assert_eq!(code(bash("ls ~/.seat-a ~/proj-a")), Some(0));
+    let said = text(&e.hook("tool", "a", file("Read", ".seat-a/.credentials.json")));
+    assert!(said.contains("login"), "{said}");
+}
+
+#[test]
+fn a_handoff_session_reads_its_own_brief_in_seatwises_data() {
+    let e = setup();
+    for (id, seat) in [("h-0101-mine", "a"), ("h-0101-theirs", "b")] {
+        let dir = e.home.join("data/handoff").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let meta = serde_json::json!({
+            "schema": 1, "id": id, "seat": seat, "agent": "claude", "goal": "g",
+            "project": p(&e.home.join("proj-a")), "worktree": false, "base": null, "created": 0,
+            "terminal_session": null,
+        });
+        fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
+    }
+    let read = |rel: &str| {
+        e.hook(
+            "tool",
+            "a",
+            serde_json::json!({
+                "tool_name": "Read", "cwd": p(&e.home.join("proj-a")),
+                "tool_input": { "file_path": p(&e.home.join("data/handoff").join(rel)) },
+            }),
+        )
+        .status
+        .code()
+    };
+    assert_eq!(read("h-0101-mine/brief.md"), Some(0));
+    assert_eq!(read("h-0101-mine/brief-2.md"), Some(0));
+    assert_eq!(read("h-0101-mine/summary.md"), Some(0));
+    assert_eq!(read("h-0101-mine/meta.json"), Some(2));
+    assert_eq!(read("h-0101-theirs/brief.md"), Some(2));
+}
+
+#[test]
 fn prompt_hook_checks_folder_and_org_and_fails_closed() {
     let e = setup();
     let ask = |seat: &str, dir: &str| e.hook_with_dir("prompt", seat, dir);

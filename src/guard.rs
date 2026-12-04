@@ -1,7 +1,7 @@
 //! The air gap: which folders a seat may start in and touch, and which org it must be signed into.
 //! Used by the launcher and by the two Claude Code hooks (`seat hook prompt|tool <seat>`).
 
-use crate::config::{Config, Enforcement, Owner, Seat};
+use crate::config::{Agent, Config, Enforcement, Owner, Seat};
 use crate::folders::{normalize, owner_of};
 use crate::paths;
 use serde_json::Value;
@@ -263,13 +263,56 @@ pub fn hook_tool(cfg: &Config, seat: &Seat, input: &Value) -> Verdict {
         .unwrap_or_else(paths::home);
     let tool = input["tool_name"].as_str().unwrap_or_default();
     let mut paths = tool_paths(tool, &input["tool_input"], &cwd);
-    if seat.agent == crate::config::Agent::Codex {
+    if seat.agent == Agent::Codex {
         // Codex's tools (shell, apply_patch, ...) aren't Claude Code's: scan everything in the input.
         paths.extend(scan_any(&input["tool_input"], &cwd));
     }
-    let check = check_command(&input["tool_input"]["command"])
-        .and_then(|()| paths.iter().try_for_each(|p| check_access(cfg, seat, p)));
+    let check = check_command(&input["tool_input"]["command"]).and_then(|()| {
+        paths
+            .iter()
+            .try_for_each(|p| check_closed(cfg, seat, p).and_then(|()| check_access(cfg, seat, p)))
+    });
     Verdict::at(level, check)
+}
+
+/// What no session reaches, to read or to change: every seat's login files (its own included), the other seats'
+/// setup folders, and seatwise's own config and data (bar the briefs and summaries of the seat's own handoffs).
+fn check_closed(cfg: &Config, seat: &Seat, path: &Path) -> Result<(), Refusal> {
+    let at = crate::folders::key(path);
+    let is = |p: PathBuf| crate::folders::key(&normalize(&p, &paths::home())) == at;
+    let holds = |p: PathBuf| at.starts_with(&crate::folders::key(&normalize(&p, &paths::home())));
+    let closed = |what: String| {
+        Err(Refusal::new(format!("{} {what}", path.display()))
+            .resolve("Do it in your own terminal if you mean to.".into()))
+    };
+    for s in &cfg.seats {
+        let login = match s.agent {
+            Agent::Claude => Some(s.config_dir().join(".credentials.json")),
+            Agent::Codex => None,
+        };
+        if is(s.state_file()) || login.is_some_and(is) {
+            return closed("holds a seat's login, which no session reads or changes.".into());
+        }
+    }
+    if !holds(seat.config_dir())
+        && let Some(s) = cfg
+            .seats
+            .iter()
+            .find(|s| s.name != seat.name && holds(s.config_dir()))
+    {
+        return closed(format!(
+            "is in seat '{}''s setup folder; the '{}' seat can't access it.",
+            s.name, seat.name
+        ));
+    }
+    if is(paths::config_file())
+        || (holds(paths::data_dir()) && !crate::handoff::own_text(seat, path))
+    {
+        return closed(
+            "is seatwise's own config or data, which no session reads or changes.".into(),
+        );
+    }
+    Ok(())
 }
 
 /// A shell command (a string, or a command vector as Codex sends it) must not set or clear a [`GUARD_VARS`]

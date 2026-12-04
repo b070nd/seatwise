@@ -117,6 +117,25 @@ fn folder(id: &str) -> PathBuf {
     root().join(id)
 }
 
+/// Whether `path` (normalized) is a text a session of `seat` is pointed at: a brief, a follow-up or a summary of one
+/// of the seat's own handoffs.
+pub fn own_text(seat: &Seat, path: &Path) -> bool {
+    let root = folders::normalize(&root(), &paths::home());
+    let Ok(rest) = path.strip_prefix(&root) else {
+        return false;
+    };
+    let mut parts = rest.components().map(|c| c.as_os_str().to_str());
+    let (Some(Some(id)), Some(Some(name)), None) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    name.ends_with(".md")
+        && ["brief", "summary", "last"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        && load(id).is_ok_and(|h| h.meta.seat == seat.name)
+}
+
 pub fn brief_file(id: &str) -> PathBuf {
     folder(id).join("brief.md")
 }
