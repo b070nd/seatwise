@@ -873,6 +873,98 @@ fn tool_hook_closes_setup_folders_logins_and_seatwise_data() {
 }
 
 #[test]
+fn settings_files_take_only_harmless_changes_from_a_session() {
+    use serde_json::json;
+    let e = setup();
+    let cwd = e.home.join("proj-a");
+    let own = e.home.join(".seat-a/settings.json");
+    let project = cwd.join(".claude/settings.json");
+    fs::create_dir_all(cwd.join(".claude")).unwrap();
+    let before = r#"{"model":"x","permissions":{"deny":["Read(a)"],"allow":["Read(b)"]}}"#;
+    fs::write(&own, before).unwrap();
+    fs::write(&project, before).unwrap();
+    let code = |tool: &str, ti: serde_json::Value| {
+        e.hook(
+            "tool",
+            "a",
+            json!({ "tool_name": tool, "tool_input": ti, "cwd": p(&cwd) }),
+        )
+        .status
+        .code()
+    };
+    for file in [&own, &project, &cwd.join(".claude/settings.local.json")] {
+        let write = |c: &str| code("Write", json!({ "file_path": p(file), "content": c }));
+        assert_eq!(write(r#"{"disableAllHooks":true}"#), Some(2));
+        assert_eq!(write("not json"), Some(2));
+    }
+    for file in [&own, &project] {
+        let write = |c: &str| code("Write", json!({ "file_path": p(file), "content": c }));
+        let edit = |old: &str, new: &str| {
+            code(
+                "Edit",
+                json!({ "file_path": p(file), "old_string": old, "new_string": new }),
+            )
+        };
+        assert_eq!(edit(r#""x""#, r#""y""#), Some(0), "the model");
+        assert_eq!(
+            edit(r#"["Read(a)"]"#, r#"["Read(a)","Bash(c)"]"#),
+            Some(0),
+            "a deny rule"
+        );
+        assert_eq!(edit(r#"["Read(a)"]"#, "[]"), Some(2), "a deny rule gone");
+        assert_eq!(
+            edit(r#"["Read(b)"]"#, r#"["Read(b)","Bash"]"#),
+            Some(2),
+            "an allow rule"
+        );
+        assert_eq!(edit("not there", "y"), Some(2), "can't be worked out");
+        assert_eq!(
+            write(r#"{"theme":"dark","permissions":{"deny":["Read(a)"],"allow":["Read(b)"]}}"#),
+            Some(0)
+        );
+        assert_eq!(write("{}"), Some(2));
+        let multi = json!({ "file_path": p(file), "edits": [{ "old_string": r#""model":"x""#, "new_string": r#""hooks":{}"# }] });
+        assert_eq!(code("MultiEdit", multi), Some(2));
+        assert_eq!(code("Read", json!({ "file_path": p(file) })), Some(0));
+    }
+    let bash = |c: &str| code("Bash", json!({ "command": c }));
+    for write in [
+        "echo '{}' > .claude/settings.json",
+        "echo x >> ~/.seat-a/settings.json",
+        "cd .claude && rm settings.json",
+        "mv .claude/settings.json /tmp/s",
+        "rm -rf .claude",
+        "jq . x.json | tee .claude/settings.local.json",
+        "sed -i '' s/a/b/ .claude/settings.json",
+        "cp /tmp/settings.json .claude/",
+        "cp x .claude/settings.json 2>/dev/null",
+        "bash -c 'echo > .claude/settings.json'",
+    ] {
+        if cfg!(unix) {
+            assert_eq!(bash(write), Some(2), "{write}");
+        }
+    }
+    for read in [
+        "cat .claude/settings.json",
+        "cp .claude/settings.json backup.json",
+        "grep '>' .claude/settings.json",
+        "jq . .claude/settings.json > out.json",
+        "rm -rf target",
+        "echo x > settings.json",
+    ] {
+        assert_eq!(bash(read), Some(0), "{read}");
+    }
+    assert_eq!(
+        code(
+            "Write",
+            json!({ "file_path": p(&cwd.join("settings.json")), "content": "x" })
+        ),
+        Some(0),
+        "not a settings file"
+    );
+}
+
+#[test]
 fn a_handoff_session_reads_its_own_brief_in_seatwises_data() {
     let e = setup();
     for (id, seat) in [("h-0101-mine", "a"), ("h-0101-theirs", "b")] {

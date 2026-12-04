@@ -10,7 +10,8 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
 - **Folders.** With enforcement on (`warn` or `strict`), the `PreToolUse` hook checks file tool calls (Read, Edit,
   Write, Glob, Grep, LS, NotebookEdit) against the folders, nested ones included, and scans shell commands for absolute
   and home-relative paths. The other seats' setup folders, seatwise's config and data and every login file are closed
-  too (not yet seen in a live session). On Claude Code, `warn` asks you first; `strict` blocks. It is not complete: see
+  too, and settings files take only a few harmless changes (closed files and settings files: not yet seen in a live
+  session). On Claude Code, `warn` asks you first; `strict` blocks. It is not complete: see
   [Limits](limits.md#limits-what-is-enforced-and-what-isnt).
 - **Checked at start.** A guarded seat starts only with its hooks in place. Missing or outdated hooks (another `seat`
   binary, seat name or hook contract) are put back before the session starts; a `strict` seat whose hooks can't be
@@ -98,9 +99,10 @@ guard. It does not protect against:
   `SEATWISE_CODEX`). It doesn't verify them.
 - **The network.** Sessions can reach any host the agent can.
 - **Other programs, and you.** Anything other than the agent sessions can open any folder.
-- **Anyone who can edit** seatwise's config, a seat's settings files or the `seat` binary, a session included: the
-  guard doesn't close these files. They can change or remove the hooks. A guarded seat puts them back on its next start,
-  but a running session isn't watched.
+- **Anyone who can edit** seatwise's config, a seat's settings files or the `seat` binary. The tool hook refuses the
+  plain ways a session would change the config or settings files (not yet seen in a live session); a script or another
+  program isn't stopped, and nothing closes the binary. Such edits can change or remove the hooks. A guarded seat
+  puts them back on its next start, but a running session isn't watched.
 - **Messages between sessions.** Claude Code's session messaging is scoped to the operating-system user, not to
   the seat, so a session of one seat can send a message into another seat's session. The guard doesn't see it.
   `"crossSessionInbound": "hold"` in a seat's settings.json holds such messages with a notice (`"refuse"` drops

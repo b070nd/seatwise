@@ -271,11 +271,15 @@ pub fn hook_tool(cfg: &Config, seat: &Seat, input: &Value) -> Verdict {
         // rules decide there.
         paths.extend(path_values(&input["tool_input"], &cwd));
     }
-    let check = check_command(&input["tool_input"]["command"]).and_then(|()| {
-        paths
-            .iter()
-            .try_for_each(|p| check_closed(cfg, seat, p).and_then(|()| check_access(cfg, seat, p)))
-    });
+    let mut shell = Shell::default();
+    shell.read(&input["tool_input"]["command"], &cwd, 0);
+    let check = check_command(&input["tool_input"]["command"])
+        .and_then(|()| {
+            paths.iter().try_for_each(|p| {
+                check_closed(cfg, seat, p).and_then(|()| check_access(cfg, seat, p))
+            })
+        })
+        .and_then(|()| check_settings(seat, tool, &input["tool_input"], &cwd, &shell.written));
     match Verdict::at(level, check) {
         // A Codex hook has no way to ask: what would be asked is refused.
         Verdict::Warn(m) if seat.agent == Agent::Codex => {
@@ -344,6 +348,295 @@ fn check_closed(cfg: &Config, seat: &Seat, path: &Path) -> Result<(), Refusal> {
         );
     }
     Ok(())
+}
+
+/// A settings file: it can add or remove hooks and permissions. The seat's own, and any project's.
+fn is_settings(seat: &Seat, path: &Path) -> bool {
+    let at = crate::folders::key(&normalize(path, &paths::home()));
+    let own: &[&str] = match seat.agent {
+        Agent::Claude => &["settings.json", "settings.local.json"],
+        Agent::Codex => &["config.toml", "hooks.json"],
+    };
+    let anyones = |mut tail: Vec<String>| {
+        let name = tail.pop().unwrap_or_default();
+        let dir = tail.pop().unwrap_or_default();
+        matches!(
+            (dir.as_str(), name.as_str()),
+            (".claude", "settings.json" | "settings.local.json")
+                | (".codex", "config.toml" | "hooks.json")
+        )
+    };
+    anyones(crate::folders::key(path))
+        || anyones(at.clone())
+        || own.iter().any(|f| {
+            crate::folders::key(&normalize(&seat.config_dir().join(f), &paths::home())) == at
+        })
+}
+
+/// Settings files: a session may read them, and may change a few harmless keys with Claude's file tools. Anything
+/// else, a shell command that writes one, and a change that can't be worked out are refused.
+fn check_settings(
+    seat: &Seat,
+    tool: &str,
+    input: &Value,
+    cwd: &Path,
+    written: &[PathBuf],
+) -> Result<(), Refusal> {
+    let refuse = |path: &Path| {
+        Err(Refusal::new(format!(
+            "{} holds settings that guard the session. Only model, effortLevel, theme, language, outputStyle and \
+             new permissions.deny or ask rules may change there, through Claude's file tools; nothing in Codex's.",
+            path.display()
+        ))
+        .resolve("Change it in your own terminal if you mean to.".into()))
+    };
+    let holds_settings = |dir: &Path| {
+        [
+            "settings.json",
+            "settings.local.json",
+            "config.toml",
+            "hooks.json",
+        ]
+        .iter()
+        .map(|f| dir.join(f))
+        .any(|f| f.exists() && is_settings(seat, &f))
+    };
+    if let Some(p) = written
+        .iter()
+        .find(|p| is_settings(seat, p) || holds_settings(p))
+    {
+        return refuse(p);
+    }
+    if seat.agent == Agent::Codex {
+        let mut stack = vec![input];
+        while let Some(v) = stack.pop() {
+            match v {
+                Value::String(s) => {
+                    for line in s.lines().map(str::trim) {
+                        let patched = ["Add File: ", "Update File: ", "Delete File: ", "Move to: "]
+                            .iter()
+                            .find_map(|h| line.strip_prefix("*** ")?.strip_prefix(h));
+                        if let Some(p) = patched {
+                            let p = cwd.join(shell_path(p.trim()));
+                            if is_settings(seat, &p) {
+                                return refuse(&p);
+                            }
+                        }
+                    }
+                }
+                Value::Array(a) => stack.extend(a),
+                Value::Object(o) => stack.extend(o.values()),
+                _ => {}
+            }
+        }
+    }
+    if !matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit") {
+        return Ok(());
+    }
+    let Some(path) = input["file_path"]
+        .as_str()
+        .or_else(|| input["notebook_path"].as_str())
+        .map(|p| cwd.join(shell_path(p)))
+    else {
+        return Ok(());
+    };
+    if !is_settings(seat, &path) || harmless_change(tool, input, &path) {
+        return Ok(());
+    }
+    refuse(&path)
+}
+
+/// Whether a file tool's change to a Claude settings file touches only what a session may change. Compares the
+/// file before and after; anything that can't be worked out is not harmless.
+fn harmless_change(tool: &str, input: &Value, path: &Path) -> bool {
+    // Only Claude's settings have keys known to be harmless.
+    if !path
+        .file_name()
+        .is_some_and(|n| n == "settings.json" || n == "settings.local.json")
+    {
+        return false;
+    }
+    let before = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return false,
+    };
+    let edit = |text: String, e: &Value| -> Option<String> {
+        let (old, new) = (e["old_string"].as_str()?, e["new_string"].as_str()?);
+        if old.is_empty() {
+            return text.is_empty().then(|| new.to_string());
+        }
+        match text.matches(old).count() {
+            0 => None,
+            1 => Some(text.replacen(old, new, 1)),
+            _ => (e["replace_all"] == true).then(|| text.replace(old, new)),
+        }
+    };
+    let after = match tool {
+        "Write" => input["content"].as_str().map(str::to_owned),
+        "Edit" => edit(before.clone(), input),
+        "MultiEdit" => input["edits"]
+            .as_array()
+            .and_then(|edits| edits.iter().try_fold(before.clone(), edit)),
+        _ => None,
+    };
+    let object = |text: &str| match text.trim() {
+        "" => Some(serde_json::Map::new()),
+        t => serde_json::from_str::<serde_json::Map<String, Value>>(t).ok(),
+    };
+    let (Some(before), Some(after)) = (object(&before), after.as_deref().and_then(object)) else {
+        return false;
+    };
+    before.keys().chain(after.keys()).all(|key| {
+        let (old, new) = (before.get(key), after.get(key));
+        old == new
+            || match key.as_str() {
+                "model" | "effortLevel" | "theme" | "language" | "outputStyle" => true,
+                "permissions" => only_adds_restrictions(old, new),
+                _ => false,
+            }
+    })
+}
+
+/// `permissions` changed only by adding `deny` or `ask` rules.
+fn only_adds_restrictions(old: Option<&Value>, new: Option<&Value>) -> bool {
+    let empty = serde_json::Map::new();
+    let object = |v: Option<&Value>| match v {
+        None => Some(empty.clone()),
+        Some(v) => v.as_object().cloned(),
+    };
+    let (Some(old), Some(new)) = (object(old), object(new)) else {
+        return false;
+    };
+    old.keys().chain(new.keys()).all(|key| {
+        let (before, after) = (old.get(key), new.get(key));
+        before == after
+            || (matches!(key.as_str(), "deny" | "ask")
+                && after.and_then(Value::as_array).is_some_and(|after| {
+                    before.is_none_or(|b| {
+                        b.as_array()
+                            .is_some_and(|b| b.iter().all(|rule| after.contains(rule)))
+                    })
+                }))
+    })
+}
+
+/// What a shell command writes to, as far as it can be read.
+#[derive(Default)]
+struct Shell {
+    written: Vec<PathBuf>,
+}
+
+impl Shell {
+    fn read(&mut self, command: &Value, cwd: &Path, depth: usize) {
+        match command {
+            Value::String(s) => {
+                let mut dir = cwd.to_path_buf();
+                for words in simple_commands(&without_heredocs(s)) {
+                    self.simple(&words, &mut dir, depth);
+                }
+            }
+            Value::Array(a) => {
+                let words: Vec<String> = a
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                self.simple(&words, &mut cwd.to_path_buf(), depth);
+            }
+            _ => {}
+        }
+    }
+
+    fn simple(&mut self, words: &[String], dir: &mut PathBuf, depth: usize) {
+        let at = |dir: &Path, w: &str| dir.join(shell_path(w));
+        for pair in words.windows(2).filter(|p| p[0] == TO) {
+            self.written.push(at(dir, &pair[1]));
+        }
+        let h = program(words);
+        let Some(head) = words.get(h) else {
+            return;
+        };
+        let rest = &words[h + 1..];
+        let base = base_name(head);
+        let args: Vec<&String> = rest
+            .iter()
+            .take_while(|w| *w != TO)
+            .filter(|w| !w.starts_with('-'))
+            .collect();
+        if matches!(base, "cd" | "pushd") {
+            let to = args.first().map_or("~", |w| w.as_str());
+            if !to.contains(['$', '*', '?']) {
+                *dir = normalize(&shell_path(to), dir);
+            }
+            return;
+        }
+        let in_place = rest
+            .iter()
+            .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
+        match base.to_ascii_lowercase().as_str() {
+            "rm" | "mv" | "tee" | "truncate" | "shred" | "unlink" | "remove-item"
+            | "set-content" | "add-content" | "clear-content" | "out-file" | "move-item" => {
+                self.written.extend(args.iter().map(|w| at(dir, w)));
+            }
+            "sed" | "perl" if in_place => self.written.extend(args.iter().map(|w| at(dir, w))),
+            "cp" | "install" | "ln" | "rsync" | "copy-item" => {
+                if let Some((to, from)) = args.split_last() {
+                    let to = at(dir, to);
+                    if to.is_dir() {
+                        self.written.extend(
+                            from.iter()
+                                .filter_map(|f| Path::new(f).file_name())
+                                .map(|f| to.join(f)),
+                        );
+                    } else {
+                        self.written.push(to);
+                    }
+                }
+            }
+            "dd" => self.written.extend(
+                args.iter()
+                    .filter_map(|w| w.strip_prefix("of="))
+                    .map(|w| at(dir, w)),
+            ),
+            _ => {}
+        }
+        if depth < 3 {
+            if base == "eval" {
+                self.read(&Value::String(rest.join(" ")), dir, depth + 1);
+            } else if let Some(script) = inline_script(base, rest) {
+                self.read(&Value::String(script.clone()), dir, depth + 1);
+            }
+        }
+    }
+}
+
+/// A command without the text of its here-documents, which is data, not commands of this shell.
+fn without_heredocs(cmd: &str) -> String {
+    let mut out = String::new();
+    let mut end: Option<String> = None;
+    for line in cmd.lines() {
+        if let Some(word) = &end {
+            if line.trim() == word {
+                end = None;
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+        end = line.split_once("<<").and_then(|(_, after)| {
+            let word: String = after
+                .trim_start_matches('-')
+                .trim_start()
+                .trim_start_matches(['\'', '"'])
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            word.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                .then_some(word)
+        });
+    }
+    out
 }
 
 /// A shell command (a string, or a command vector as Codex sends it) must not set or clear a [`GUARD_VARS`]
@@ -445,6 +738,65 @@ fn words_set(words: &[String], depth: usize) -> Option<&'static str> {
     }
 }
 
+fn base_name(word: &str) -> &str {
+    word.rsplit(['/', '\\']).next().unwrap_or(word)
+}
+
+/// Where the program of a simple command starts, past assignments, shell keywords and the commands that only run
+/// another one (`env`, `sudo`, `timeout`, `xargs`, ...).
+fn program(words: &[String]) -> usize {
+    let mut i = 0;
+    while let Some(w) = words.get(i) {
+        if w.contains('=') && !w.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        let base = base_name(w);
+        let takes_value: &[&str] = match base {
+            "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "!" | "{" | "exec"
+            | "command" | "builtin" | "nohup" | "time" | "doas" | "sudo" => &[],
+            "env" => &["-u", "--unset", "-C"],
+            "nice" => &["-n"],
+            "timeout" => &["-s", "-k", "--signal", "--kill-after"],
+            "xargs" => &["-I", "-n", "-P", "-d", "-E", "-L", "-s", "-a"],
+            // `script -c "..."` is read like a shell; otherwise a file and then the command follow.
+            "script" if !words[i + 1..].iter().any(|w| w == "-c") => &["-t"],
+            _ => break,
+        };
+        i += 1;
+        while let Some(o) = words.get(i).filter(|o| o.starts_with('-')) {
+            i += if takes_value.contains(&o.as_str()) {
+                2
+            } else {
+                1
+            };
+        }
+        if matches!(base, "timeout" | "script") {
+            i += 1;
+        }
+    }
+    i.min(words.len())
+}
+
+/// The script a shell is handed on its command line (`bash -c '...'`).
+fn inline_script<'a>(base: &str, rest: &'a [String]) -> Option<&'a String> {
+    if !matches!(
+        base,
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "pwsh" | "powershell" | "script"
+    ) {
+        return None;
+    }
+    rest.iter()
+        .position(|o| {
+            o.eq_ignore_ascii_case("-command")
+                || (o.starts_with('-') && !o.starts_with("--") && o.ends_with('c'))
+        })
+        .and_then(|at| rest.get(at + 1))
+}
+
+/// Marks an output redirection among a simple command's words; quoted text can't produce it.
+const TO: &str = "\u{1}>";
+
 /// A shell command split into simple commands (at `; | & ( )`, newlines and backticks), each as its words.
 fn simple_commands(cmd: &str) -> Vec<Vec<String>> {
     let mut out = vec![Vec::new()];
@@ -472,6 +824,15 @@ fn simple_commands(cmd: &str) -> Vec<Vec<String>> {
                     if !out.last().unwrap().is_empty() {
                         out.push(Vec::new());
                     }
+                }
+                '>' => {
+                    // `2>file`: the number is part of the redirection, not an argument.
+                    if cur.chars().all(|c| c.is_ascii_digit()) {
+                        cur.clear();
+                    }
+                    end_word(&mut cur, &mut out);
+                    chars.next_if(|n| matches!(n, '>' | '|'));
+                    out.last_mut().unwrap().push(TO.to_string());
                 }
                 c if c.is_whitespace() => end_word(&mut cur, &mut out),
                 c => cur.push(c),

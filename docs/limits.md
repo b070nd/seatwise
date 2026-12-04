@@ -47,7 +47,12 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   live session): the other seats' setup folders, seatwise's config and data (bar the briefs and summaries of its seat's
   own handoffs) and every seat's login files, its own included. It is checked on the same paths as folders, with the
   same gaps; a search or a command on a folder that holds one of the single files (a login file, the config) isn't
-  refused for that. The settings files that hold the hooks are not covered.
+  refused for that.
+- Settings files (the seat's own and any project's `.claude/settings.json` and `settings.local.json`, Codex's
+  `config.toml` and `hooks.json`) a guarded session may read. With Claude's file tools it may change `model`,
+  `effortLevel`, `theme`, `language` and `outputStyle` and add `permissions.deny` or `ask` rules; any other change,
+  a plain shell command that writes one and any change to Codex's is refused (`strict`) or asked (`warn`; not yet seen
+  in a live session). Writes by a script, another program or an MCP server aren't caught.
 - seatwise tells a session from you by environment variables the agent sets. A command that removes them isn't
   recognised, including where seatwise says only a person may do something.
 - The guard's variables (`SEATWISE_FORCE` and others) are only recognised when a command sets or clears them plainly.

@@ -328,6 +328,8 @@ On a `strict` seat, the hooks refuse the following when written plainly
 - reading, editing or searching another seat's folders, through Claude's own tools or a shell command;
 - reading or changing another seat's setup folder, seatwise's config and data, or any seat's login file (not yet seen
   in a live session);
+- changing a settings file beyond [the harmless keys](limits.md#limits-what-is-enforced-and-what-isnt), or writing one
+  from a shell command (not yet seen in a live session);
 - running a shell command that sets or clears the guard's variables, such as `SEATWISE_FORCE=1 claude -p hi` or
   `env -u CLAUDE_CONFIG_DIR ...`;
 - taking any prompt while the seat is signed into the wrong org.
