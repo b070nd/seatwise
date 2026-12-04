@@ -46,7 +46,8 @@ pub(crate) fn hook(h: HookCmd) -> ExitCode {
         let cfg = Config::load().map_err(|e| format!("{e:#}"))?;
         let seat = cfg.seat(&seat_name).ok_or_else(|| {
             format!(
-                "seat '{seat_name}' is not in {}",
+                "seat '{seat_name}' is not in {} (if it was removed on purpose, delete the `hook` commands naming it \
+                 from this folder's settings)",
                 paths::config_file().display()
             )
         })?;

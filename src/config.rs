@@ -524,8 +524,8 @@ pub struct SentinelOptions {
     /// Rules to silence: "rule" everywhere, "rule@<path>" for one project, "rule@<seat>" for one seat.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ignore: Vec<String>,
-    /// Leave out projects no seat has had a session in for this many days (never used counts as idle); 0 checks
-    /// every project. A start in a project always checks it.
+    /// Leave out projects with no session or prompt on record for this many days (never used counts as idle); 0
+    /// checks every project. A start in a project always checks it.
     pub idle_days: u32,
 }
 

@@ -7,6 +7,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- seatwise's own records follow one rule: only a missing file reads as empty; a damaged or unreadable one is reported
+  (`seat doctor` names it) and left as it is. Files are replaced whole, never written in place, and records two
+  commands can change at once are locked.
+- Messages that count or miss sessions say they mean what is still on disk: `seat sessions`, `seat clean`,
+  `seat usage --history`, the `mcp-unused` rule and a handoff whose worktree is gone. `seat clean` also says the
+  desktop app keeps its sessions unless told otherwise.
+
+### Fixed
+- `seat remove` now takes seatwise's guard hooks, status line and team tools out of the folder it leaves behind.
+  Before, the hooks stayed and blocked that folder from then on, because their seat was gone.
+- `seat desktop <seat> --restart` no longer quits the app and then refuses to open it (a disabled seat, a missing app
+  bundle, a damaged sandbox record): it checks first.
+- The sentinel no longer leaves out a project only because Claude Code has deleted its transcripts
+  (`cleanupPeriodDays`, 30 days by default): it also reads each seat's prompt history, so `sentinel.idle_days` (90)
+  reaches as far as it says.
+- `seat init` also proposes the folders only a seat's prompt history still names, so a seat isn't left out of a
+  folder it works in because its transcripts there are gone.
+- `seat handoff reply` no longer asks to resume a session whose transcript Claude Code has deleted: it starts a new one
+  with the brief and the follow-ups, and says so.
+
 ## [0.17.0] - 2026-12-04
 The guard closes the plain ways around it, sessions only read seatwise's setup, and a review's fixes to desktop
 updates, cleanup and the sentinel. Nothing new about the guard has been seen in a live session yet.

@@ -11,7 +11,7 @@
 use crate::config::{Agent, Apply, Config, Group, NONE, Seat};
 use crate::folders::{key, normalize};
 use crate::paths;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -235,19 +235,13 @@ pub fn add_hook(session: &mut Value, event: &str, entry: Value) {
 /// `apply = "project"`: merge the preset into `<root>/.claude/settings.local.json`. Returns whether it changed.
 pub fn write_project(root: &Path, preset: &Value) -> Result<bool> {
     let path = root.join(".claude").join("settings.local.json");
-    let mut s = match std::fs::read_to_string(&path) {
-        Ok(t) => serde_json::from_str(&t)
-            .with_context(|| format!("{} is not valid JSON; fix it first", path.display()))?,
-        Err(_) => json!({}),
-    };
+    let mut s = crate::store::read_settings(&path)?;
     let before = s.clone();
     merge_deep(&mut s, preset);
     if s == before {
         return Ok(false);
     }
-    std::fs::create_dir_all(path.parent().expect("has parent"))?;
-    std::fs::write(&path, serde_json::to_string_pretty(&s)? + "\n")
-        .with_context(|| format!("writing {}", path.display()))?;
+    crate::store::write_json(&path, &s)?;
     Ok(true)
 }
 

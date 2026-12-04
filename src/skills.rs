@@ -328,8 +328,7 @@ fn install_with(
     claude: impl Fn(&Seat, &[String]) -> Result<()>,
 ) -> Result<Installed> {
     for (path, text) in files(seat, exe) {
-        std::fs::create_dir_all(path.parent().expect("has parent"))?;
-        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+        crate::store::write(&path, text)?;
     }
     let mut done = Installed {
         dir: target(seat),
@@ -344,11 +343,7 @@ fn install_with(
         done.removed.push(dir);
     }
     let path = seat.hooks_file();
-    let mut settings = match std::fs::read_to_string(&path) {
-        Ok(t) => serde_json::from_str(&t)
-            .with_context(|| format!("{} is not valid JSON; fix it first", path.display()))?,
-        Err(_) => json!({}),
-    };
+    let mut settings = crate::store::read_settings(&path)?;
     let mut changed = false;
     let mut notes: Vec<String> = Vec::new();
     // Plugins of earlier versions: uninstall, disable, delete.
@@ -392,8 +387,7 @@ fn install_with(
             .insert(plugin_id(), json!(true));
     }
     if changed {
-        std::fs::write(&path, pretty(&settings))
-            .with_context(|| format!("writing {}", path.display()))?;
+        crate::store::write(&path, pretty(&settings))?;
         crate::sync::accept(seat, &cfg.track)?; // our own change is not drift
     }
     if !state(seat, exe).registered {

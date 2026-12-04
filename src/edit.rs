@@ -38,6 +38,8 @@ pub fn json_to_toml(v: &serde_json::Value) -> toml_edit::Value {
 pub struct ConfigFile {
     path: std::path::PathBuf,
     doc: DocumentMut,
+    /// The file's text as last read or written here; `None` when there was no file.
+    read: Option<String>,
 }
 
 impl ConfigFile {
@@ -47,17 +49,16 @@ impl ConfigFile {
     }
 
     pub fn open_at(path: &Path) -> Result<Self> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        let doc = text
+        let read = crate::store::read_text(path)?;
+        let doc = read
+            .as_deref()
+            .unwrap_or_default()
             .parse::<DocumentMut>()
             .with_context(|| format!("parsing {}", path.display()))?;
         Ok(Self {
             path: path.to_path_buf(),
             doc,
+            read,
         })
     }
 
@@ -75,15 +76,24 @@ impl ConfigFile {
         Config::parse(&self.doc.to_string())
     }
 
-    /// Check, then write.
-    pub fn save(&self) -> Result<()> {
+    /// Check, then write. Refused when the file is no longer the one that was read: someone else's change would
+    /// be lost.
+    pub fn save(&mut self) -> Result<()> {
         self.config()
             .context("the change would make the config invalid")?;
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
+        let _held = crate::store::lock(&self.path)?;
+        if crate::store::read_text(&self.path)? != self.read {
+            return Err(crate::error::UserError::new(format!(
+                "{} changed since it was read, so nothing was written",
+                self.path.display()
+            ))
+            .resolution("run it again: it will start from the file as it is now")
+            .into());
         }
-        std::fs::write(&self.path, self.doc.to_string())
-            .with_context(|| format!("writing {}", self.path.display()))
+        let text = self.doc.to_string();
+        crate::store::write(&self.path, &text)?;
+        self.read = Some(text);
+        Ok(())
     }
 
     fn tables(&mut self, key: &str) -> &mut ArrayOfTables {
@@ -620,6 +630,28 @@ impl ConfigFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_changed_since_it_was_read_is_not_overwritten() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("config.toml");
+        std::fs::write(&path, "[[seat]]\nname = \"work\"\nconfig_dir = \"~/.cw\"\n").unwrap();
+        let mut mine = ConfigFile::open_at(&path).unwrap();
+        mine.add_seat("home", "~/.ch", &[]).unwrap();
+        let mut theirs = ConfigFile::open_at(&path).unwrap();
+        theirs.add_seat("lab", "~/.cl", &[]).unwrap();
+        theirs.save().unwrap();
+        let err = format!("{:#}", mine.save().unwrap_err());
+        assert!(err.contains("changed since it was read"), "{err}");
+        assert!(Config::load_from(&path).unwrap().seat("lab").is_some());
+        // Its own writes don't count as someone else's.
+        theirs.add_seat("extra", "~/.ce", &[]).unwrap();
+        theirs.save().unwrap();
+        // Nor may one that vanished be put back from memory.
+        std::fs::remove_file(&path).unwrap();
+        assert!(theirs.save().is_err());
+        assert!(!path.exists());
+    }
 
     #[test]
     fn edits_keep_comments_and_validate() {

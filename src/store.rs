@@ -1,0 +1,222 @@
+//! How seatwise reads and writes its own state.
+//!
+//! Three rules, for every file whose content decides something:
+//! - Only a file that is not there reads as empty. One that cannot be read or parsed is an error naming it.
+//! - A write replaces the whole file at once, so a reader or a crash never leaves half of it.
+//! - A read followed by a write holds [`lock`], so two processes cannot undo each other's change.
+
+use anyhow::{Context, Result, anyhow};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The content of `path`; `None` only when there is no such file.
+pub fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// [`read`] for a text file.
+pub fn read_text(path: &Path) -> Result<Option<String>> {
+    read(path)?
+        .map(|b| String::from_utf8(b).map_err(|_| damaged(path, "it is not text")))
+        .transpose()
+}
+
+/// The JSON record in `path`; `None` only when there is no such file.
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    read(path)?
+        .map(|b| serde_json::from_slice(&b).map_err(|e| damaged(path, &e.to_string())))
+        .transpose()
+}
+
+fn damaged(path: &Path, why: &str) -> anyhow::Error {
+    anyhow!(
+        "{} is damaged ({why}). It was left as it is: fix it, or delete it to start over",
+        path.display()
+    )
+}
+
+/// Replace `path` with `data`. A link is followed, an existing file keeps its permissions, and a read-only one is
+/// refused.
+pub fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
+    replace(path, data.as_ref(), false)
+}
+
+/// [`write`] for a file only its owner may read.
+pub fn write_private(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
+    replace(path, data.as_ref(), true)
+}
+
+/// An agent's settings file (JSON), the user's as much as seatwise's: empty only when there is no such file.
+pub fn read_settings(path: &Path) -> Result<serde_json::Value> {
+    match read(path)? {
+        None => Ok(serde_json::json!({})),
+        Some(b) => serde_json::from_slice(&b)
+            .with_context(|| format!("{} is not valid JSON; fix it first", path.display())),
+    }
+}
+
+/// [`write`] a record as indented JSON.
+pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let mut text = serde_json::to_vec_pretty(value)?;
+    text.push(b'\n');
+    write(path, text)
+}
+
+/// The file a write to `path` has to replace: where its links lead, whether or not that exists yet.
+fn target(path: &Path) -> PathBuf {
+    let mut at = path.to_path_buf();
+    for _ in 0..32 {
+        let Ok(to) = fs::read_link(&at) else { break };
+        at = at.parent().unwrap_or(Path::new("")).join(to);
+    }
+    at
+}
+
+fn parent(path: &Path) -> Result<&Path> {
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir)
+}
+
+fn replace(path: &Path, data: &[u8], private: bool) -> Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let path = target(path);
+    let dir = parent(&path)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| anyhow!("{} is not a file", path.display()))?;
+    let tmp = dir.join(format!(
+        ".{}.{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| -> std::io::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        if !private && let Ok(old) = fs::metadata(&path) {
+            // A rename would go straight through the protection someone put on the file.
+            if old.permissions().readonly() {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            file.set_permissions(old.permissions())?;
+        }
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, &path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written.with_context(|| format!("writing {}", path.display()))
+}
+
+/// Held until dropped. Not re-entrant: never take the lock of a path twice in one call chain.
+#[must_use]
+pub struct Lock(#[allow(dead_code)] fs::File);
+
+/// Wait for the sole right to change `path`, among seatwise processes. Taken on `<name>.lock` next to it.
+pub fn lock(path: &Path) -> Result<Lock> {
+    // Next to the path as given: a linked config puts no lock file into the folder the link leads to.
+    parent(path)?;
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let name = PathBuf::from(name);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&name)
+        .and_then(|f| f.lock().map(|()| f))
+        .with_context(|| format!("locking {}", name.display()))?;
+    Ok(Lock(file))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_file_reads_as_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("list.json");
+        assert!(read_json::<Vec<String>>(&p).unwrap().is_none());
+        fs::write(&p, "[\"a\"").unwrap();
+        let err = read_json::<Vec<String>>(&p).unwrap_err().to_string();
+        assert!(err.contains("list.json is damaged"), "{err}");
+        // A folder where the file belongs: not readable, and not nothing.
+        assert!(read(t.path()).is_err());
+    }
+
+    #[test]
+    fn a_write_makes_the_folder_and_leaves_no_temporary_file() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("deep/er/x.json");
+        write_json(&p, &vec!["a"]).unwrap();
+        assert_eq!(read_json::<Vec<String>>(&p).unwrap().unwrap(), ["a"]);
+        assert_eq!(fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_keeps_links_and_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("dotfiles/config.toml");
+        let link = t.path().join("config.toml");
+        symlink("dotfiles/config.toml", &link).unwrap();
+        // Through a link to a file that is not there yet, then over it.
+        write(&link, "one").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        write(&link, "two").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "two");
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o440)).unwrap();
+        assert!(write(&link, "three").is_err(), "read-only stays");
+        assert_eq!(fs::read_to_string(&real).unwrap(), "two");
+        let secret = t.path().join("secrets.json");
+        write_private(&secret, "x").unwrap();
+        assert_eq!(
+            fs::metadata(&secret).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn a_lock_makes_the_second_change_wait() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("n");
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    let _held = lock(&p).unwrap();
+                    let n: u32 = read_text(&p).unwrap().map_or(0, |t| t.parse().unwrap());
+                    std::thread::yield_now();
+                    write(&p, (n + 1).to_string()).unwrap();
+                });
+            }
+        });
+        assert_eq!(fs::read_to_string(&p).unwrap(), "8");
+    }
+}

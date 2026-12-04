@@ -67,17 +67,20 @@ fn real_main() -> ExitCode {
             } else if let Some(m) = state["mcpServers"].as_object_mut() {
                 m.remove(&argv[5]);
             }
+            #[allow(clippy::disallowed_methods)] // the fake agent's own files
             let _ = std::fs::write(file, state.to_string());
         }
         // `claude plugin install <id>` records the plugin the way Claude Code does.
         if argv.get(1..3).is_some_and(|a| a == ["plugin", "uninstall"]) {
             let file =
                 PathBuf::from(var("CLAUDE_CONFIG_DIR")).join("plugins/installed_plugins.json");
+            #[allow(clippy::disallowed_methods)] // the fake agent's own files
             let _ = std::fs::write(file, "{\"plugins\": {}}");
         }
         if argv.get(1..3).is_some_and(|a| a == ["plugin", "install"]) {
             let dir = PathBuf::from(var("CLAUDE_CONFIG_DIR")).join("plugins");
             let _ = std::fs::create_dir_all(&dir);
+            #[allow(clippy::disallowed_methods)] // the fake agent's own files
             let _ = std::fs::write(
                 dir.join("installed_plugins.json"),
                 format!(

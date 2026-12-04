@@ -1,6 +1,9 @@
 //! seatwise: keep several Claude Code subscriptions ("seats") out of each other's work, each with its own
 //! config folder, organization and project folders, and optional hooks that guard the folders.
 
+// Tests set files up however they like; the program writes through `store` (clippy.toml).
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 pub mod blueprint;
 pub mod board;
 pub mod catalog;
@@ -53,6 +56,7 @@ pub mod shim;
 pub mod skills;
 pub mod status;
 pub mod statusline;
+pub mod store;
 pub mod suggest;
 pub mod sumup;
 pub mod sync;

@@ -59,6 +59,8 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
     handoffs (all off by default); `seat session move` is recorded there always. With tool calls on, it keeps the
     commands a session ran as written, so it can hold whatever a command held. Known account identifiers, UUIDs and
     email addresses are replaced; other secrets typed into a command can't be recognized. Keep it private or leave it off.
+- **Prompt history.** `seat init` and the sentinel (for `sentinel.idle_days`) read a Claude Code folder's
+  `history.jsonl` and keep only each entry's folder and time, in memory; what was typed is neither kept nor shown.
 - **Tokens.** seatwise never prints, stores or refreshes a login token. `seat usage` sends a seat's token only to
   Anthropic's usage endpoint, the host Claude Code itself sends it to, and refuses any other host. The headroom hint
   keeps percentages and reset times in the data folder for 10 minutes, and a call from an agent's team tools only reads

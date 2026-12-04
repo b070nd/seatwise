@@ -64,7 +64,7 @@ fn combined_file(content: &[u8]) -> Result<String> {
     let dir = crate::paths::data_dir().join("prompts");
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let file = dir.join(format!("{name}.md"));
-    std::fs::write(&file, content).with_context(|| format!("writing {}", file.display()))?;
+    crate::store::write(&file, content)?;
     Ok(file.display().to_string())
 }
 

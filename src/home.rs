@@ -34,7 +34,7 @@ fn write_new(path: &Path, text: &str) -> Result<bool> {
     if let Some(d) = path.parent() {
         fs::create_dir_all(d)?;
     }
-    fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+    crate::store::write(path, text)?;
     Ok(true)
 }
 
@@ -186,7 +186,7 @@ pub fn sync(cfg: &Config, seat: &Seat) -> Result<PathBuf> {
         ),
     };
     if new != text {
-        fs::write(&file, new).with_context(|| format!("writing {}", file.display()))?;
+        crate::store::write(&file, new)?;
     }
     Ok(file)
 }

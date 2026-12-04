@@ -506,15 +506,16 @@ impl Report {
                 s.seat,
                 paths::contract(&s.dir),
                 if sizes.is_empty() {
-                    "nothing yet".into()
+                    "nothing on disk".into()
                 } else {
                     sizes.join(" · ")
                 }
             ));
         }
         out.push(
-            "  Claude Code prunes old sessions itself: to keep less, set cleanupPeriodDays (default 30; in the \
-             desktop app, desktopSessionCleanupPeriodDays) in a seat's settings or a preset."
+            "  Claude Code deletes old terminal sessions itself (cleanupPeriodDays, default 30) and keeps the desktop \
+             app's at any age unless desktopSessionCleanupPeriodDays is set. Both go in a seat's settings or a preset; \
+             managed settings can override them."
                 .into(),
         );
         out.push(format!(
@@ -604,7 +605,7 @@ pub fn trash(path: &Path) -> Result<PathBuf> {
     let to = files.join(&free);
     let info = root.join("info").join(format!("{free}.trashinfo"));
     if !mac {
-        std::fs::write(&info, trash_info(path))?;
+        crate::store::write(&info, trash_info(path))?;
     }
     if let Err(e) = std::fs::rename(path, &to) {
         if !mac {
@@ -900,7 +901,7 @@ pub fn prune_apply(plan: &Prune) -> Result<PathBuf> {
     let empty = json.as_object().is_some_and(|o| o.is_empty());
     let to = trash(&plan.file)?;
     if !empty {
-        std::fs::write(&plan.file, serde_json::to_string_pretty(&json)? + "\n")?;
+        crate::store::write_json(&plan.file, &json)?;
     }
     Ok(to)
 }

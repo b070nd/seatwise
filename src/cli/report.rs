@@ -312,7 +312,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 }
                 if !idle.is_empty() {
                     outln!(
-                        "left out {} project(s) no seat has used in {} days (sentinel.idle_days; 0 checks them all)",
+                        "left out {} project(s) with no session or prompt on record in {} days (sentinel.idle_days; 0 checks them all)",
                         idle.len(),
                         cfg.sentinel.idle_days
                     );

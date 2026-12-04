@@ -125,7 +125,7 @@ enabled = false                      # check when a seat starts, at most once pe
 interval = "24h"                     # also used by `seat sentinel install` (launchd / systemd / Task Scheduler)
 notify = true                        # desktop notification when there are findings
 # ignore = ["mcp-unused", "allow-list@~/code/scratch", "plan-fit@work"]   # `seat sentinel ignore` adds them
-idle_days = 90                       # leave out projects no seat used in this many days (0: check them all)
+idle_days = 90                       # leave out projects with no session or prompt this recent (0: check them all)
 
 [shell]
 # `seat shell-init` defines <prefix><seat> for every seat and alias.

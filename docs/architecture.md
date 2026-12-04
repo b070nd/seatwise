@@ -26,6 +26,7 @@ one file per command area.
 | `config` | `config.toml`: seats, folders, presets, groups, sentinel options, and their validation |
 | `edit` | Changing `config.toml` from commands and the TUI while keeping the user's comments and layout |
 | `paths` | Where things live; every location can be moved with an environment variable |
+| `store` | How seatwise keeps its own state on disk: only a missing file reads as empty, a write replaces the whole file, and a read-modify-write holds a lock. `clippy.toml` keeps writes on it |
 | `folders` | Which seat owns a path: the longest configured folder that contains it |
 | `guard` | The hook decisions: folders a seat may touch, prompts in the wrong folder or org |
 | `claude` | Claude Code's and Codex's own files: the signed-in account, hooks in `settings.json` / `hooks.json` |

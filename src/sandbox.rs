@@ -16,6 +16,7 @@
 
 use crate::config::{Agent, Config, Seat};
 use crate::error::UserError;
+use crate::store;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -245,6 +246,9 @@ struct Applied {
     /// Codex: `sandbox_mode` before seatwise set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codex_before: Option<String>,
+    /// What an earlier change added, while a newer one is being written: taken back too if that was cut short.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Value>,
 }
 
 fn record_file(seat: &str) -> PathBuf {
@@ -253,16 +257,8 @@ fn record_file(seat: &str) -> PathBuf {
         .join(format!("{seat}.json"))
 }
 
-fn record(seat: &str) -> Option<Applied> {
-    serde_json::from_slice(&std::fs::read(record_file(seat)).ok()?).ok()
-}
-
-fn read_json(path: &std::path::Path) -> Result<Value> {
-    match std::fs::read_to_string(path) {
-        Ok(t) => serde_json::from_str(&t)
-            .with_context(|| format!("{} is not valid JSON; fix it first", path.display())),
-        Err(_) => Ok(json!({})),
-    }
+fn record(seat: &str) -> Result<Option<Applied>> {
+    store::read_json(&record_file(seat))
 }
 
 fn codex_file(seat: &Seat) -> PathBuf {
@@ -288,17 +284,22 @@ pub enum State {
     Differs(Level),
     /// No level any more, but what seatwise wrote is still there.
     Leftover,
+    /// The record of what seatwise wrote can't be read, so it can change nothing.
+    Unknown(String),
 }
 
 pub fn state(cfg: &Config, seat: &Seat) -> State {
     let want = of(cfg, seat).map(|e| e.level);
-    let had = record(&seat.name);
+    let had = match record(&seat.name) {
+        Ok(had) => had,
+        Err(e) => return State::Unknown(e.to_string()),
+    };
     match want {
         None if had.is_some() => State::Leftover,
         None => State::Current,
         Some(level) => {
             let ok = match seat.agent {
-                Agent::Claude => read_json(&seat.hooks_file())
+                Agent::Claude => store::read_settings(&seat.hooks_file())
                     .is_ok_and(|s| holds(&s, &claude_settings(cfg, seat, level))),
                 Agent::Codex => codex_mode(seat).as_deref() == Some(level.codex_mode()),
             };
@@ -318,42 +319,53 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
         return Ok(None);
     }
     let want = of(cfg, seat);
-    let had = record(&seat.name).unwrap_or_default();
+    let first = record(&seat.name)?;
+    let fresh = first.is_none();
+    let had = first.unwrap_or_default();
     match seat.agent {
         Agent::Claude => {
             let path = seat.hooks_file();
-            let mut settings = read_json(&path)?;
+            let mut settings = store::read_settings(&path)?;
             if !settings.is_object() {
                 bail!("{} is not a JSON object", path.display());
             }
-            take(&mut settings, &had.claude);
+            let mut earlier = had.earlier.clone();
+            earlier.push(had.claude.clone());
+            earlier.retain(|a| !a.is_null());
+            earlier.iter().for_each(|a| take(&mut settings, a));
             let want_settings = want
                 .as_ref()
                 .map(|e| claude_settings(cfg, seat, e.level))
                 .unwrap_or(Value::Null);
             let added = missing(&settings, &want_settings);
             add(&mut settings, &want_settings);
-            std::fs::create_dir_all(seat.config_dir())?;
-            std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")
-                .with_context(|| format!("writing {}", path.display()))?;
+            // What is about to be added is on record first: a change cut short can still be taken back.
+            save(
+                &seat.name,
+                Some(Applied {
+                    claude: added.clone(),
+                    earlier,
+                    ..Applied::default()
+                }),
+            )?;
+            store::write_json(&path, &settings)?;
             crate::sync::accept(seat, &cfg.track)?; // our own change is not drift
             save(
                 &seat.name,
                 want.as_ref().map(|e| Applied {
                     level: Some(e.level),
                     claude: added,
-                    codex_before: None,
+                    ..Applied::default()
                 }),
             )?;
         }
         Agent::Codex => {
             let path = codex_file(seat);
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let text = store::read_text(&path)?.unwrap_or_default();
             let mut doc: toml_edit::DocumentMut = text
                 .parse()
                 .with_context(|| format!("{} is not valid TOML; fix it first", path.display()))?;
-            let first = record(&seat.name).is_none();
-            let before = if first {
+            let before = if fresh {
                 doc.get("sandbox_mode")
                     .and_then(|v| v.as_str())
                     .map(String::from)
@@ -371,15 +383,20 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
                     }
                 },
             }
-            std::fs::create_dir_all(seat.config_dir())?;
-            std::fs::write(&path, doc.to_string())
-                .with_context(|| format!("writing {}", path.display()))?;
+            save(
+                &seat.name,
+                Some(Applied {
+                    codex_before: before.clone(),
+                    ..Applied::default()
+                }),
+            )?;
+            store::write(&path, doc.to_string())?;
             save(
                 &seat.name,
                 want.as_ref().map(|e| Applied {
                     level: Some(e.level),
-                    claude: Value::Null,
                     codex_before: before,
+                    ..Applied::default()
                 }),
             )?;
         }
@@ -398,11 +415,7 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
 fn save(seat: &str, a: Option<Applied>) -> Result<()> {
     let path = record_file(seat);
     match a {
-        Some(a) => {
-            std::fs::create_dir_all(path.parent().expect("has a parent"))?;
-            std::fs::write(&path, serde_json::to_vec_pretty(&a)?)
-                .with_context(|| format!("writing {}", path.display()))
-        }
+        Some(a) => store::write_json(&path, &a),
         None => match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),

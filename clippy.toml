@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::fs::write", reason = "it can leave half a file; use store::write (see PROTOCOL.md)" },
+]

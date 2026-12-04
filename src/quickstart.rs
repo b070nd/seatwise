@@ -38,8 +38,7 @@ fn save(r: &Record) -> Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&file, serde_json::to_vec_pretty(r)?)
-        .with_context(|| format!("writing {}", file.display()))
+    crate::store::write_json(&file, r)
 }
 
 /// What a run is about to do, checked.
@@ -445,7 +444,7 @@ pub fn demo(exe: &Path) -> Result<i32> {
         toml_edit::value(folder.clone()),
         blueprint.toml()
     );
-    std::fs::write(root.join("config.toml"), config)?;
+    crate::store::write(&root.join("config.toml"), config)?;
 
     let seat_cmd = |args: &[&str]| -> Result<String> {
         let out = std::process::Command::new(exe)

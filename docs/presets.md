@@ -245,7 +245,7 @@ sandbox and the seats themselves.
 |---|---|
 | `plan-fit` | Opus as the main model, in a seat's settings or a group's preset, on Pro or Team standard |
 | `instructions-size` | CLAUDE.md files over 40,000 characters, which are loaded into every session |
-| `mcp-unused` | project MCP servers that none of the last 20 sessions used |
+| `mcp-unused` | project MCP servers that none of the 20 newest sessions still on disk used |
 | `allow-list` | permission allow lists that repeat rules or have piled up past 40 entries |
 | `preset-drift` | project settings that differ from the group's preset |
 | `skill-listing-budget` | Skills whose names and descriptions likely don't fit the listing's share of the context (an estimate: a 200K window at about four characters a token, counting the seat's, its enabled plugins' and the project's Skills); a share above 0.05; a value that isn't a number greater than 0 and at most 1 |
@@ -257,9 +257,12 @@ everywhere; a relative folder (`@.`) is read from where you type it. It lands in
 lists it and `seat sentinel unignore` takes it back.
 Silencing is a person's to do, not a session's.
 
-A full run leaves out projects no seat has had a session in, or in a folder below, for `sentinel.idle_days` (a project
-never used counts as idle) and says how many it left out; Codex seats have no project checks, so none of theirs are
-counted. The default stays 90: the sentinel only advises, old projects would bury what matters, and the count keeps
+A full run leaves out projects with no session or prompt on record, there or in a folder below, for
+`sentinel.idle_days` (a project never used counts as idle) and says how many it left out; Codex seats have no project
+checks, so none of theirs are counted. The record is each Claude Code seat's transcripts and its prompt history
+(`history.jsonl`; only the folder and time of an entry are read). Claude Code deletes terminal transcripts after
+`cleanupPeriodDays` (30 days unless set) but keeps the history, so `idle_days` can reach further back. A use that
+left neither isn't seen: a `-p` run older than the transcripts, or a history that was cleared or not written. The default stays 90: the sentinel only advises, old projects would bury what matters, and the count keeps
 nothing hidden; `0` checks every project. A seat's start in a project always checks it.
 
 With `sentinel.enabled`, a seat's start checks that seat and project at most once per `sentinel.interval`. `seat

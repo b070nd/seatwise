@@ -1,5 +1,7 @@
 //! End-to-end: the real `seat` binary against a temp home, with a fake `claude` that prints what it got.
 
+#![allow(clippy::disallowed_methods)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -1673,6 +1675,28 @@ fn doctor_finds_missing_hooks_wrong_org_and_leaks_and_fixes_hooks() {
     assert!(read(&e.home.join(".seat-b/settings.json")).contains("hook tool b"));
 }
 
+/// Folders whose transcripts Claude Code has deleted are still proposed: its prompt history keeps them, so a seat that
+/// also worked somewhere isn't left out of that folder's owners.
+#[test]
+fn init_proposes_folders_only_the_prompt_history_still_names() {
+    let e = setup_with("");
+    fs::create_dir_all(e.home.join(".claude-x/projects")).unwrap();
+    fs::write(
+        e.home.join(".claude-x/.claude.json"),
+        r#"{"oauthAccount":{"organizationUuid":"org-x","emailAddress":"x@example.org"}}"#,
+    )
+    .unwrap();
+    let line = serde_json::json!({ "display": "hi", "project": e.home.join("proj-a"), "timestamp": 1_000 });
+    fs::write(e.home.join(".claude-x/history.jsonl"), line.to_string()).unwrap();
+    let out = e
+        .seat("", &["init", "--print"])
+        .env("SEATWISE_CONFIG", e.home.join("fresh/config.toml"))
+        .output()
+        .unwrap();
+    let t = ok(&out);
+    assert!(t.contains("path = \"~/proj-a\""), "{t}");
+}
+
 #[test]
 fn init_proposes_seats_pins_and_folders_from_history() {
     let e = setup_with("");
@@ -2720,7 +2744,42 @@ fn sentinel_counts_sessions_below_a_project_and_leaves_codex_seats_out() {
     assert!(!t.contains("[instructions-size] ~/proj-b"), "{t}");
     // Only proj-b: the Codex seat's project is never checked, so never counted.
     assert!(
-        t.contains("left out 1 project(s) no seat has used in 90 days (sentinel.idle_days; 0 checks them all)"),
+        t.contains("left out 1 project(s) with no session or prompt on record in 90 days (sentinel.idle_days; 0 checks them all)"),
+        "{t}"
+    );
+}
+
+/// Claude Code deletes terminal transcripts after `cleanupPeriodDays` (30 by default), well inside `idle_days`. The
+/// prompt history it keeps still says the project was used.
+#[test]
+fn sentinel_knows_a_project_was_used_after_its_transcripts_are_gone() {
+    let e = setup();
+    for repo in ["proj-a", "proj-b"] {
+        fs::create_dir_all(e.home.join(repo).join(".git")).unwrap();
+        fs::write(e.home.join(repo).join("CLAUDE.md"), "x".repeat(45_000)).unwrap();
+    }
+    let prompt = |cwd: PathBuf, days: u64| {
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+        let ms = at
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        serde_json::json!({ "display": "hi", "project": cwd, "timestamp": ms }).to_string()
+    };
+    // proj-a: used 45 days ago, from a folder below it. proj-b: 200 days ago, and a sibling with a longer name today.
+    let history = [
+        "not json".to_string(),
+        prompt(e.home.join("proj-a").join("sub"), 45),
+        prompt(e.home.join("proj-b"), 200),
+        prompt(e.home.join("proj-b-old"), 0),
+    ];
+    fs::create_dir_all(e.home.join(".seat-a")).unwrap();
+    fs::write(e.home.join(".seat-a/history.jsonl"), history.join("\n")).unwrap();
+    let t = ok(&e.seat("", &["sentinel"]).output().unwrap());
+    assert!(t.contains("[instructions-size] ~/proj-a"), "{t}");
+    assert!(!t.contains("[instructions-size] ~/proj-b"), "{t}");
+    assert!(
+        t.contains("left out 1 project(s) with no session or prompt on record in 90 days"),
         "{t}"
     );
 }
@@ -4091,7 +4150,7 @@ fn sentinel_reports_once_per_interval_and_can_be_silenced() {
     let t = ok(&e.seat("", &["sentinel"]).output().unwrap());
     assert!(!t.contains("[instructions-size]"), "{t}");
     assert!(
-        t.contains("left out 1 project(s) no seat has used in 90 days"),
+        t.contains("left out 1 project(s) with no session or prompt on record in 90 days"),
         "{t}"
     );
     // A session there makes it count.
@@ -4894,6 +4953,131 @@ fn seats_hand_tasks_along_a_chain_ask_for_rules_and_pause() {
         t["result"].as_str().unwrap().contains("without finishing"),
         "{t}"
     );
+}
+
+#[test]
+fn a_damaged_pause_file_keeps_the_seat_paused() {
+    let e = team_env();
+    ok(&e.seat("", &["team", "pause", "b"]).output().unwrap());
+    let file = e.home.join("data/team/paused/b.json");
+    fs::write(&file, "{").unwrap();
+    let (said, _) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "later"}),
+    );
+    let (no, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "claim", "id": task_id(&said)}),
+    );
+    assert!(err && no.contains("paused"), "{no}");
+    let (team, _) = e.tool("a", "team", serde_json::json!({}));
+    assert!(team.contains("paused by seatwise"), "{team}");
+    ok(&e.seat("", &["team", "resume", "b"]).output().unwrap());
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_task_left_claimed_by_a_crash_can_be_claimed() {
+    let e = team_env();
+    let (said, _) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "x"}),
+    );
+    let id = task_id(&said);
+    // A claim that stopped before the task said so.
+    fs::write(e.home.join(format!("data/team/tasks/{id}.claim")), "b").unwrap();
+    let (said, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "claim", "id": id}),
+    );
+    assert!(!err, "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worker_leaves_a_task_that_was_taken_from_it() {
+    let e = team_env();
+    let script = e.home.join("taken-claude");
+    executable(
+        &script,
+        format!(
+            r#"#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    "Team task "*)
+      for f in '{tasks}'/t-*.json; do
+        sed 's/"owner": "b"/"owner": "a"/' "$f" > "$f.new" && mv "$f.new" "$f"
+      done
+      exit 0 ;;
+  esac
+done
+exec '{fake}' "$@"
+"#,
+            tasks = e.home.join("data/team/tasks").display(),
+            fake = e.fake_claude.display(),
+        ),
+    );
+    let o = e
+        .seat("", &["team", "assign", "b", "write it"])
+        .output()
+        .unwrap();
+    let id = task_id(&ok(&o));
+    let o = e
+        .seat("", &["team", "work", "b", "--once"])
+        .env("SEATWISE_CLAUDE", &script)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success() && text(&o).contains("taken from it"),
+        "{}",
+        text(&o)
+    );
+    let t = task_json(&e, &id);
+    assert_eq!(t["status"], "claimed", "{t}");
+    assert_eq!(t["owner"], "a", "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_damaged_vault_index_is_refused_and_left_alone() {
+    let e = team_env();
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    fs::write(
+        &e.config,
+        format!("{cfg}\n[vault.TOKEN]\ngrant = [\"dev\"]\n"),
+    )
+    .unwrap();
+    let set = |args: &[&str]| e.seat("", args).output().unwrap();
+    let dir = e.home.join("data/vault");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("index.json"), "[\"OTHER\"").unwrap();
+    use std::io::Write;
+    let mut child = e
+        .seat("", &["vault", "set", "TOKEN"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "value").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("index.json is damaged"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("index.json")).unwrap(),
+        "[\"OTHER\""
+    );
+    assert!(!dir.join("secrets.json").exists(), "no value was stored");
+    let list = set(&["vault", "list"]);
+    assert!(text(&list).contains("unreadable"), "{}", text(&list));
 }
 
 #[cfg(unix)]
@@ -6159,6 +6343,44 @@ fn handoff_start_writes_a_brief_and_prints_the_terminal_line() {
 
 #[cfg(unix)]
 #[test]
+fn a_damaged_handoff_record_is_named_not_read_as_new() {
+    let e = setup();
+    repo(&e);
+    let (id, _) = handoff(&e, "damaged", &[]);
+    let status = e.home.join(format!("data/handoff/{id}/status.json"));
+    fs::write(&status, "{").unwrap();
+    let out = e
+        .seat("proj-a", &["handoff", "show", &id])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("status.json is damaged"),
+        "{}",
+        text(&out)
+    );
+    // The list can't show it, so doctor does.
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(t.contains("status.json is damaged"), "{t}");
+    assert_eq!(read(&status), "{");
+}
+
+#[test]
+fn a_damaged_sandbox_record_stops_the_change_and_is_left_alone() {
+    let e = team_env();
+    ok(&e.seat("", &["sandbox", "a", "write"]).output().unwrap());
+    let settings = read(&e.home.join(".seat-a/settings.json"));
+    let record = e.home.join("data/sandbox/a.json");
+    fs::write(&record, "{").unwrap();
+    // Without the record seatwise can't tell its own settings from the user's.
+    let t = text(&e.seat("", &["sandbox", "a", "off"]).output().unwrap());
+    assert!(t.contains("a.json is damaged"), "{t}");
+    assert_eq!(read(&record), "{");
+    assert_eq!(read(&e.home.join(".seat-a/settings.json")), settings);
+}
+
+#[cfg(unix)]
+#[test]
 fn handoff_worktree_follows_the_setting() {
     let e = setup();
     // Not a repository: nothing to branch from.
@@ -6521,6 +6743,46 @@ fn handoff_status_rebuilds_a_summary_the_session_never_wrote() {
     assert!(t.contains("stopped"), "{t}");
 }
 
+/// The transcript Claude Code writes for session `id` of seat a.
+#[cfg(unix)]
+fn keep_transcript(e: &Env, id: &str) {
+    let dir = e.home.join(".seat-a/projects/some-project");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{id}.jsonl")), "{}\n").unwrap();
+}
+
+/// Claude Code deletes transcripts (`cleanupPeriodDays`); a reply to a session it no longer has starts a new one with
+/// the brief and every follow-up, and says so.
+#[cfg(unix)]
+#[test]
+fn handoff_reply_starts_afresh_once_the_transcript_is_gone() {
+    let e = setup();
+    repo(&e);
+    let (id, _) = handoff(&e, "long ago", &["--worktree", "never"]);
+    handoff_hook(
+        &e,
+        &id,
+        "start",
+        serde_json::json!({"session_id": "gone", "source": "startup"}),
+    );
+    let out = e
+        .seat(
+            "proj-a",
+            &["handoff", "reply", &id, "and now this", "--print"],
+        )
+        .output()
+        .unwrap();
+    let t = ok(&out);
+    assert!(
+        !t.contains("'--resume'")
+            && t.contains("'--append-system-prompt-file'")
+            && t.contains("brief-2.md"),
+        "{t}"
+    );
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("transcript"), "{why}");
+}
+
 #[cfg(unix)]
 #[test]
 fn handoff_reply_writes_a_follow_up_and_resumes_by_name() {
@@ -6547,6 +6809,7 @@ fn handoff_reply_writes_a_follow_up_and_resumes_by_name() {
         "start",
         serde_json::json!({"session_id": "s", "source": "startup"}),
     );
+    keep_transcript(&e, "s");
     let t = ok(&e
         .seat(
             "proj-a",
@@ -6702,6 +6965,7 @@ fn handoff_facts_come_from_its_own_checkout_only() {
         !t.contains("own work") && t.contains("## Commits\nunavailable"),
         "{t}"
     );
+    assert!(t.contains("Its worktree is gone"), "{t}");
     // A session that wanders into another repository doesn't move the facts there.
     let (id, _) = handoff(&e, "wander", &["--worktree", "never"]);
     let other = e.home.join("proj-b");
@@ -9105,5 +9369,59 @@ fn a_prompt_file_that_is_not_utf8_still_gets_the_added_text() {
         bytes.starts_with(b"caf\xe9\n\nBefore you finish"),
         "{}",
         String::from_utf8_lossy(&bytes)
+    );
+}
+
+#[test]
+fn a_removed_seat_leaves_no_hooks_behind_to_block_its_folder() {
+    let e = setup();
+    ok(&e.seat("", &["install-hooks", "a"]).output().unwrap());
+    let settings = e.home.join(".seat-a/settings.json");
+    assert!(fs::read_to_string(&settings).unwrap().contains("hook tool"));
+    let out = e.seat("", &["remove", "a", "--yes"]).output().unwrap();
+    // Run as a person: the suite has no agent variables set.
+    let said = ok(&out);
+    let left = fs::read_to_string(&settings).unwrap();
+    assert!(!left.contains("hook tool"), "{left}\n{said}");
+    assert!(said.contains("guard hooks taken out"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_desktop_restart_that_cannot_reopen_does_not_quit_first() {
+    let e = setup();
+    let killed = e.home.join("killed");
+    let kill = e.home.join("fake-kill");
+    let ps = e.home.join("ps.txt");
+    executable(
+        &kill,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\n: > '{}'\n",
+            killed.display(),
+            ps.display()
+        ),
+    );
+    let data = e.home.join("Library/Application Support/Claude-b");
+    fs::write(
+        &ps,
+        format!(
+            "300\tSun Nov 22 23:00:00 2026\t/Applications/Claude.app/Contents/MacOS/Claude --user-data-dir={}\tPATH=/usr/bin\n",
+            data.display()
+        ),
+    )
+    .unwrap();
+    ok(&e.seat("", &["disable", "b"]).output().unwrap());
+    let t = text(
+        &e.seat("", &["desktop", "b", "--restart"])
+            .env("SEATWISE_OPEN", &e.fake_claude)
+            .env("SEATWISE_DESKTOP_PS", &ps)
+            .env("SEATWISE_KILL", &kill)
+            .output()
+            .unwrap(),
+    );
+    assert!(t.contains("is disabled"), "{t}");
+    assert!(
+        !killed.exists(),
+        "the app was quit although it can't be reopened: {t}"
     );
 }

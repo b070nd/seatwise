@@ -157,7 +157,7 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         None => cmd.env_remove("SEATWISE_HANDOFF"),
     };
     // Vault entries marked `export`: in this session's environment.
-    for (k, v) in crate::vault::session_env(cfg, &seat.name) {
+    for (k, v) in crate::vault::session_env(cfg, &seat.name)? {
         cmd.env(k, v);
     }
     let resolved = crate::preset::resolve(cfg, seat, &cwd);
@@ -287,7 +287,7 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     }
     // This process becomes the session, so its id tells whether the session still runs.
     if let Some(h) = handoff {
-        crate::handoff::started(h, std::process::id())?;
+        crate::handoff::started(&h, std::process::id())?;
     }
     // The count only: a session's arguments can be a prompt.
     if !probe_only && cfg.keeps_awake() {

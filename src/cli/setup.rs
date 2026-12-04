@@ -125,7 +125,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             if let Some(dir) = target.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::write(&target, proposal)?;
+            seatwise::store::write(&target, proposal)?;
             outln!("wrote {}", target.display());
             out!("{}", status::list(&cfg, &exe));
             outln!(
@@ -242,8 +242,16 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     return Ok(0);
                 }
             }
-            write_config(|file| plan.apply(file))?;
+            let after = write_config(|file| {
+                plan.apply(file)?;
+                file.config()
+            })?;
             outln!("seat '{}' removed", seat.name);
+            if !purge || plan.default_location {
+                for note in seatwise::remove::detach(&after, &seat, &exe) {
+                    outln!("{note}");
+                }
+            }
             if purge {
                 for note in seatwise::remove::purge(&plan, &seat)? {
                     outln!("{note}");

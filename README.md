@@ -219,7 +219,7 @@ seat sumup               # what waits for you and what runs, on one screen
 seat ps                  # sessions running now, by seat
 seat explain             # what a session here runs with, and why
 seat usage               # how much of each plan's limits is used, and where that is heading
-seat usage --history     # tokens and cost per seat, if you have ccusage
+seat usage --history     # tokens and cost per seat from the logs still kept, if you have ccusage
 seat log                 # what the guard stepped in on
 ```
 

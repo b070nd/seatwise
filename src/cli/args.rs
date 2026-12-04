@@ -257,7 +257,7 @@ pub(crate) enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Every project folder: its seat, preset, sessions and when it was last used
+    /// Every project folder: its seat, preset, kept sessions and when it was last used
     Projects {
         #[arg(long)]
         json: bool,

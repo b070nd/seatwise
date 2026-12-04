@@ -4,7 +4,7 @@
 use crate::claude::Account;
 use crate::config::{Config, Seat};
 use crate::usage::Usage;
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
 /// A subscription, as far as the account file tells.
@@ -261,15 +261,9 @@ pub fn apply(cfg: &Config, seat: &Seat, name: &str) -> Result<()> {
         );
     };
     let path = seat.config_dir().join("settings.json");
-    let mut settings: Value = match std::fs::read_to_string(&path) {
-        Ok(t) => serde_json::from_str(&t)
-            .with_context(|| format!("{} is not valid JSON; fix it first", path.display()))?,
-        Err(_) => json!({}),
-    };
+    let mut settings: Value = crate::store::read_settings(&path)?;
     merge(&mut settings, &profile);
-    std::fs::create_dir_all(seat.config_dir())?;
-    std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")
-        .with_context(|| format!("writing {}", path.display()))?;
+    crate::store::write_json(&path, &settings)?;
     crate::sync::accept(seat, &cfg.track)?;
     Ok(())
 }

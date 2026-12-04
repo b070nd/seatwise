@@ -1,7 +1,7 @@
 //! Reading and writing Claude Code's own files: the signed-in account and the hooks in settings.json.
 
 use crate::config::{Agent, Config, Enforcement, Seat};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -342,19 +342,14 @@ pub fn edit_settings(
     change: impl FnOnce(&mut Value) -> Result<()>,
 ) -> Result<()> {
     let path = seat.hooks_file();
-    let mut settings = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text)
-            .with_context(|| format!("{} is not valid JSON; fix it first", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
+    if !create && matches!(path.try_exists(), Ok(false)) {
+        return Ok(());
+    }
+    let mut settings = crate::store::read_settings(&path)?;
     let before = settings.clone();
     change(&mut settings)?;
     if settings != before {
-        std::fs::create_dir_all(seat.config_dir())?;
-        std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")
-            .with_context(|| format!("writing {}", path.display()))?;
+        crate::store::write_json(&path, &settings)?;
         crate::sync::accept(seat, &cfg.track)?; // our own change is not drift
     }
     Ok(())

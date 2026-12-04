@@ -14,6 +14,7 @@ use crate::{paths, preset};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// Instruction files over this many characters are flagged (they are loaded into every session).
 pub const INSTRUCTIONS_LIMIT: usize = 40_000;
@@ -437,7 +438,7 @@ pub fn check_project(cfg: &Config, seat: &Seat, root: &Path) -> Vec<Finding> {
                     rule: "mcp-unused",
                     scope: scope(),
                     message: format!(
-                        "MCP server(s) {} were not used in the last {} sessions of seat '{}'",
+                        "MCP server(s) {} were not used in the newest {} sessions still on disk for seat '{}'",
                         names.join(", "),
                         sessions.len(),
                         seat.name
@@ -541,23 +542,21 @@ fn transcripts(folder: &Path) -> impl Iterator<Item = (std::time::SystemTime, Pa
 }
 
 /// The newest session `seat` has in project `dir` or in a folder below it, if any.
-pub fn last_session(seat: &Seat, dir: &Path) -> Option<std::time::SystemTime> {
+fn last_session(seat: &Seat, dir: &Path) -> Option<std::time::SystemTime> {
     let own = sessions_dir(seat, dir);
     let newest = transcripts(&own).map(|(t, _)| t).max();
     let (Some(projects), Some(name)) = (own.parent(), own.file_name()) else {
         return newest;
     };
     let prefix = format!("{}-", name.to_string_lossy());
-    let root = folders::key(&folders::normalize(dir, &paths::home()));
+    let root = project_key(dir);
     // `proj-old` beside `proj` is named like a folder below it: only the folder a transcript names tells them apart.
     let is_below = |transcript: &Path| {
         transcript
             .canonicalize()
             .ok()
             .and_then(|t| crate::session::started_in(&t))
-            .is_some_and(|cwd| {
-                folders::key(&folders::normalize(&cwd, &paths::home())).starts_with(&root)
-            })
+            .is_some_and(|cwd| project_key(&cwd).starts_with(&root))
     };
     let below = std::fs::read_dir(projects)
         .into_iter()
@@ -578,13 +577,39 @@ pub fn last_session(seat: &Seat, dir: &Path) -> Option<std::time::SystemTime> {
     newest.max(below)
 }
 
-/// Whether no seat has had a session in project `dir` for `sentinel.idle_days` (never counts as idle).
-pub fn idle(cfg: &Config, dir: &Path) -> bool {
+fn project_key(dir: &Path) -> Vec<String> {
+    folders::key(&folders::normalize(dir, &paths::home()))
+}
+
+/// Every folder a Claude Code seat's prompt history names, with the newest time. It reaches further back than the
+/// transcripts, which Claude Code deletes (`cleanupPeriodDays`).
+fn prompts(cfg: &Config) -> Vec<(Vec<String>, SystemTime)> {
+    cfg.seats
+        .iter()
+        .filter(|s| s.agent == Agent::Claude)
+        .flat_map(|s| crate::session::prompted(&s.config_dir()))
+        .map(|(dir, at)| (project_key(&dir), at))
+        .collect()
+}
+
+/// Whether nothing on record puts a seat in project `dir`, or a folder below it, within `sentinel.idle_days`: no
+/// transcript and no entry in a prompt history (`prompts`). A project with neither counts as idle.
+fn idle(cfg: &Config, prompts: &[(Vec<String>, SystemTime)], dir: &Path) -> bool {
     let days = cfg.sentinel.idle_days;
     if days == 0 {
         return false;
     }
-    let newest = cfg.seats.iter().filter_map(|s| last_session(s, dir)).max();
+    let root = project_key(dir);
+    let typed = prompts
+        .iter()
+        .filter(|(p, _)| p.starts_with(&root))
+        .map(|(_, at)| *at);
+    let newest = cfg
+        .seats
+        .iter()
+        .filter_map(|s| last_session(s, dir))
+        .chain(typed)
+        .max();
     newest.is_none_or(|t| {
         t.elapsed()
             .is_ok_and(|age| age.as_secs() > u64::from(days) * 86_400)
@@ -603,6 +628,7 @@ pub struct Report {
 pub fn run(cfg: &Config, only: &[&Seat]) -> Report {
     let mut out = Vec::new();
     let mut idle_projects = Vec::new();
+    let prompts = prompts(cfg);
     for seat in cfg.seats.iter().filter(|s| cfg.is_enabled(s)) {
         if !only.is_empty() && !only.iter().any(|o| o.name == seat.name) {
             continue;
@@ -613,7 +639,7 @@ pub fn run(cfg: &Config, only: &[&Seat]) -> Report {
             continue;
         }
         for p in projects(cfg, seat) {
-            if idle(cfg, &p) {
+            if idle(cfg, &prompts, &p) {
                 idle_projects.push(p);
                 continue;
             }
@@ -674,7 +700,7 @@ pub fn counted(seat: Option<&str>) -> Option<Counted> {
 fn save_report(findings: &[Finding]) {
     let _ = std::fs::create_dir_all(dir());
     let text: String = findings.iter().map(|f| f.line() + "\n").collect();
-    let _ = std::fs::write(dir().join("report.txt"), text);
+    let _ = crate::store::write(&dir().join("report.txt"), text);
 }
 
 pub(crate) fn now() -> u64 {
@@ -697,7 +723,7 @@ fn due(cfg: &Config) -> bool {
         return false;
     }
     let _ = std::fs::create_dir_all(dir());
-    let _ = std::fs::write(&stamp, now().to_string());
+    let _ = crate::store::write(&stamp, now().to_string());
     true
 }
 
@@ -972,7 +998,7 @@ pub fn carry_out(s: &Schedule, install: bool) -> Result<()> {
             let _ = std::fs::remove_file(path);
         } else {
             std::fs::create_dir_all(path.parent().expect("has parent"))?;
-            std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+            crate::store::write(path, text)?;
         }
     }
     for (i, argv) in s.commands.iter().enumerate() {

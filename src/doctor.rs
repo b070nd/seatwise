@@ -102,7 +102,7 @@ pub fn remember(cfg: &Config, findings: &[Finding]) {
     };
     let _ = std::fs::create_dir_all(paths::data_dir());
     if let Ok(text) = serde_json::to_string(&kept) {
-        let _ = std::fs::write(kept_file(), text);
+        let _ = crate::store::write(&kept_file(), text);
     }
 }
 
@@ -245,8 +245,18 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 fix: Some(Fix::Wiring(n.clone())),
             });
         }
+        if let Some(why) = crate::wiring::damaged(seat) {
+            out.push(finding(
+                Level::Error,
+                format!("seat '{n}': team wiring can't be changed: {why}"),
+            ));
+        }
         match crate::sandbox::state(cfg, seat) {
             crate::sandbox::State::Current => {}
+            crate::sandbox::State::Unknown(why) => out.push(finding(
+                Level::Error,
+                format!("seat '{n}': its sandbox can't be checked or changed: {why}"),
+            )),
             crate::sandbox::State::Differs(l) => out.push(Finding {
                 level: Level::Warn,
                 message: format!(
@@ -265,15 +275,20 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         }
         if crate::team::is_member(cfg, n) {
             for (name, e) in crate::vault::of_seat(cfg, n) {
-                if crate::vault::has(e, name, Some(n)) == crate::vault::Has::Missing {
-                    out.push(finding(
-                        Level::Warn,
-                        format!(
-                            "seat '{n}': vault {} '{name}' has no value for it: `seat vault set {name}` (or seat tui)",
-                            e.kind.as_str()
-                        ),
-                    ));
-                }
+                let wrong = match crate::vault::has(e, name, Some(n)) {
+                    crate::vault::Has::Missing => "has no value for it: `seat vault set",
+                    crate::vault::Has::Unreadable => {
+                        "cannot be looked up, the vault's index is damaged: see `seat vault set"
+                    }
+                    _ => continue,
+                };
+                out.push(finding(
+                    Level::Warn,
+                    format!(
+                        "seat '{n}': vault {} '{name}' {wrong} {name}` (or seat tui)",
+                        e.kind.as_str()
+                    ),
+                ));
             }
         }
         let skills = crate::skills::state(seat, exe);
@@ -477,6 +492,13 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             )),
         }
     }
+    // Records no list can show.
+    out.extend(
+        crate::board::damaged()
+            .into_iter()
+            .chain(crate::handoff::damaged(cfg))
+            .map(|why| finding(Level::Warn, why)),
+    );
     out.extend(nested_seats(cfg));
     out.extend(unguarded_codex(cfg));
     out.sort_by_key(|f| f.level);

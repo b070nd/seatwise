@@ -1,10 +1,10 @@
 //! What happens in a team, kept in seatwise's data folder (`team/`): mailboxes, the task board, heartbeats, paused
 //! seats and requests. Any session of any seat may read and write it at the same time, so every item is its own file,
-//! written under a temporary name and renamed into place (readers never see half a file), and a task is claimed by
-//! creating its claim file, which only one seat can do. No lock, no server.
+//! written through [`store`], and whoever changes a task or a request holds its lock while reading and writing it.
+//! No server.
 
-use crate::paths;
-use anyhow::{Context, Result};
+use crate::{paths, store};
+use anyhow::Result;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -37,20 +37,6 @@ pub fn new_id(prefix: &str) -> String {
     )
 }
 
-/// Write `value` as JSON at `path` atomically.
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let dir = path.parent().context("no folder")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let tmp = dir.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("x"),
-        std::process::id()
-    ));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)
-        .with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
-}
-
 fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
@@ -76,22 +62,31 @@ fn list<T: DeserializeOwned>(dir: &Path) -> Vec<T> {
     files.iter().filter_map(|p| read_json(p)).collect()
 }
 
-/// How many of the entries in `dir` `list` leaves out because they can't be read; a folder that can't be listed counts
-/// as one.
-fn broken<T: DeserializeOwned>(dir: &Path) -> usize {
+/// Why each entry in `dir` that `list` leaves out can't be read; a folder that can't be listed is one entry.
+fn broken<T: DeserializeOwned>(dir: &Path) -> Vec<String> {
     match std::fs::read_dir(dir) {
         Ok(found) => found
             .flatten()
             .map(|e| e.path())
-            .filter(|p| entry(p) && read_json::<T>(p).is_none())
-            .count(),
-        Err(e) => usize::from(e.kind() != std::io::ErrorKind::NotFound),
+            .filter(|p| entry(p))
+            .filter_map(|p| store::read_json::<T>(&p).err().map(|e| format!("{e:#}")))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => vec![format!("{} can't be listed ({e})", dir.display())],
     }
 }
 
 /// Task and request files that can't be read, so are on no list.
+pub fn damaged() -> Vec<String> {
+    let mut out = broken::<Task>(&tasks_dir());
+    out.extend(broken::<Request>(&requests_dir()));
+    out.sort();
+    out
+}
+
+/// How many those are.
 pub fn unreadable() -> usize {
-    broken::<Task>(&tasks_dir()) + broken::<Request>(&requests_dir())
+    damaged().len()
 }
 
 /// A safe file name from an id or a seat name (they are already plain; this keeps a bad one from escaping).
@@ -130,7 +125,7 @@ fn mailbox(seat: &str) -> PathBuf {
 /// Put a copy of `msg` into each seat's mailbox.
 pub fn deliver(msg: &Message, to: &[String]) -> Result<()> {
     for seat in to {
-        write_json(
+        store::write_json(
             &mailbox(seat)
                 .join("new")
                 .join(format!("{}.json", file(&msg.id))),
@@ -234,39 +229,30 @@ fn tasks_dir() -> PathBuf {
     dir().join("tasks")
 }
 
+fn task_file(id: &str) -> PathBuf {
+    tasks_dir().join(format!("{}.json", file(id)))
+}
+
 pub fn save_task(t: &Task) -> Result<()> {
-    write_json(&tasks_dir().join(format!("{}.json", file(&t.id))), t)
+    store::write_json(&task_file(&t.id), t)
 }
 
 pub fn task(id: &str) -> Option<Task> {
-    read_json(&tasks_dir().join(format!("{}.json", file(id))))
+    read_json(&task_file(id))
+}
+
+/// [`task`] that says so when the record is there but can't be read.
+pub fn read_task(id: &str) -> Result<Option<Task>> {
+    store::read_json(&task_file(id))
 }
 
 pub fn tasks() -> Vec<Task> {
     list(&tasks_dir())
 }
 
-/// Claim a task for `seat`: true when this call got it.
-pub fn claim(id: &str, seat: &str) -> Result<bool> {
-    std::fs::create_dir_all(tasks_dir())?;
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(tasks_dir().join(format!("{}.claim", file(id))))
-    {
-        Ok(mut f) => {
-            use std::io::Write;
-            let _ = f.write_all(seat.as_bytes());
-            Ok(true)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Let a task be claimed again.
-pub fn release(id: &str) {
-    let _ = std::fs::remove_file(tasks_dir().join(format!("{}.claim", file(id))));
+/// The sole right to change a task. Who has it claimed is in the task itself.
+pub fn lock_task(id: &str) -> Result<store::Lock> {
+    store::lock(&task_file(id))
 }
 
 // ---- heartbeats ----
@@ -292,7 +278,7 @@ fn beat_file(seat: &str, pid: u32) -> PathBuf {
 }
 
 pub fn beat(b: &Beat) -> Result<()> {
-    write_json(&beat_file(&b.seat, b.pid), b)
+    store::write_json(&beat_file(&b.seat, b.pid), b)
 }
 
 pub fn my_beat(seat: &str, pid: u32) -> Option<Beat> {
@@ -335,12 +321,19 @@ fn pause_file(seat: &str) -> PathBuf {
     dir().join("paused").join(format!("{}.json", file(seat)))
 }
 
+/// A pause that can't be read still pauses: only no file means the seat is free.
 pub fn paused(seat: &str) -> Option<Pause> {
-    read_json(&pause_file(seat))
+    store::read_json(&pause_file(seat)).unwrap_or_else(|e| {
+        Some(Pause {
+            by: "seatwise".into(),
+            at: now(),
+            reason: Some(e.to_string()),
+        })
+    })
 }
 
 pub fn pause(seat: &str, by: &str, reason: Option<String>) -> Result<()> {
-    write_json(
+    store::write_json(
         &pause_file(seat),
         &Pause {
             by: by.into(),
@@ -395,12 +388,21 @@ fn requests_dir() -> PathBuf {
     dir().join("requests")
 }
 
+fn request_file(id: &str) -> PathBuf {
+    requests_dir().join(format!("{}.json", file(id)))
+}
+
 pub fn save_request(r: &Request) -> Result<()> {
-    write_json(&requests_dir().join(format!("{}.json", file(&r.id))), r)
+    store::write_json(&request_file(&r.id), r)
 }
 
 pub fn request(id: &str) -> Option<Request> {
-    read_json(&requests_dir().join(format!("{}.json", file(id))))
+    read_json(&request_file(id))
+}
+
+/// The sole right to decide a request.
+pub fn lock_request(id: &str) -> Result<store::Lock> {
+    store::lock(&request_file(id))
 }
 
 pub fn requests() -> Vec<Request> {

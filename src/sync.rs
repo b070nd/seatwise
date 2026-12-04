@@ -3,10 +3,10 @@
 //! is lost), a deleted file is restored. Copies, not symlinks, so it works the same on every OS.
 
 use crate::config::Seat;
-use crate::paths;
-use anyhow::{Context, Result, bail};
+use crate::{paths, store};
+use anyhow::{Result, bail};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn snapshot_dir(seat: &Seat) -> PathBuf {
     paths::data_dir().join("snapshots").join(&seat.name)
@@ -14,13 +14,6 @@ fn snapshot_dir(seat: &Seat) -> PathBuf {
 
 fn history_dir(seat: &Seat) -> PathBuf {
     paths::data_dir().join("history").join(&seat.name)
-}
-
-fn write(path: &Path, data: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    fs::write(path, data).with_context(|| format!("writing {}", path.display()))
 }
 
 /// Keep `data` as the newest history entry for `file`.
@@ -32,7 +25,7 @@ fn keep(seat: &Seat, file: &str, data: &[u8]) -> Result<PathBuf> {
     loop {
         let path = history_dir(seat).join(format!("{secs:012}-{n:03}-{file}"));
         if !path.exists() {
-            write(&path, data)?;
+            store::write(&path, data)?;
             return Ok(path);
         }
         n += 1;
@@ -45,11 +38,12 @@ pub fn reconcile(seat: &Seat, track: &[String]) -> Result<Vec<String>> {
     for file in track {
         let live = seat.config_dir().join(file);
         let snap = snapshot_dir(seat).join(file);
-        match (fs::read(&live).ok(), fs::read(&snap).ok()) {
-            (Some(l), None) => write(&snap, &l)?,
+        // A file that can't be read is not a deleted one: restoring the old copy over it would lose the newer.
+        match (store::read(&live)?, store::read(&snap)?) {
+            (Some(l), None) => store::write(&snap, &l)?,
             (Some(l), Some(s)) if l != s => {
                 let kept = keep(seat, file, &s)?;
-                write(&snap, &l)?;
+                store::write(&snap, &l)?;
                 notes.push(format!(
                     "{file} of seat '{}' changed since the last start; the previous version is kept at {} (undo: seat sync restore {})",
                     seat.name,
@@ -58,7 +52,7 @@ pub fn reconcile(seat: &Seat, track: &[String]) -> Result<Vec<String>> {
                 ));
             }
             (None, Some(s)) => {
-                write(&live, &s)?;
+                store::write(&live, &s)?;
                 notes.push(format!(
                     "{file} of seat '{}' was missing; restored the last known version",
                     seat.name
@@ -73,8 +67,8 @@ pub fn reconcile(seat: &Seat, track: &[String]) -> Result<Vec<String>> {
 /// Take the current files as the snapshot without a note (after seatwise itself changed them).
 pub fn accept(seat: &Seat, track: &[String]) -> Result<()> {
     for file in track {
-        if let Ok(data) = fs::read(seat.config_dir().join(file)) {
-            write(&snapshot_dir(seat).join(file), &data)?;
+        if let Some(data) = store::read(&seat.config_dir().join(file))? {
+            store::write(&snapshot_dir(seat).join(file), &data)?;
         }
     }
     Ok(())
@@ -104,11 +98,11 @@ pub fn restore(seat: &Seat, track: &[String]) -> Result<Vec<String>> {
         };
         let live = seat.config_dir().join(file);
         let old = fs::read(newest)?;
-        if let Ok(current) = fs::read(&live) {
+        if let Some(current) = store::read(&live)? {
             keep(seat, file, &current)?;
         }
-        write(&live, &old)?;
-        write(&snapshot_dir(seat).join(file), &old)?;
+        store::write(&live, &old)?;
+        store::write(&snapshot_dir(seat).join(file), &old)?;
         fs::remove_file(newest)?;
         notes.push(format!("restored {file} of seat '{}'", seat.name));
     }

@@ -216,10 +216,11 @@ pub fn seat_name(dir: &Path) -> String {
     }
 }
 
-/// The working folders recorded in a config folder's session logs (`projects/*/*.jsonl`, the `cwd` field).
+/// The working folders a config folder has on record: its session logs (`projects/*/*.jsonl`, the `cwd` field) and its
+/// prompt history, which still names a folder after Claude Code has deleted its logs.
 pub fn session_folders(dir: &Path) -> Vec<PathBuf> {
     let home = paths::home();
-    let mut found: Vec<PathBuf> = Vec::new();
+    let mut recorded: Vec<PathBuf> = crate::session::prompted(dir).into_keys().collect();
     for project in std::fs::read_dir(dir.join("projects"))
         .into_iter()
         .flatten()
@@ -232,12 +233,14 @@ pub fn session_folders(dir: &Path) -> Vec<PathBuf> {
             .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
             .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
         if let Some(cwd) = newest.and_then(|e| first_cwd(&e.path())) {
-            let p = normalize(Path::new(&cwd), &home);
-            if p != home && p.is_dir() && !p.starts_with(dir) && !transient(&p, &home) {
-                found.push(p);
-            }
+            recorded.push(PathBuf::from(cwd));
         }
     }
+    let mut found: Vec<PathBuf> = recorded
+        .iter()
+        .map(|cwd| normalize(cwd, &home))
+        .filter(|p| *p != home && p.is_dir() && !p.starts_with(dir) && !transient(p, &home))
+        .collect();
     found.sort();
     found.dedup();
     // Keep only the outermost: a session in ~/code/app/sub is covered by ~/code/app.

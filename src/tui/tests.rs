@@ -195,6 +195,22 @@ fn toggles_cycle_and_write_keeping_comments() {
 }
 
 #[test]
+fn writing_keeps_what_was_changed_elsewhere_meanwhile() {
+    let (t, mut a) = app(CFG);
+    a.key(KeyCode::Char(' ')); // seat w off, staged
+    let p = t.path().join("config.toml");
+    let theirs = std::fs::read_to_string(&p).unwrap()
+        + "\n[[seat]]\nname = \"new\"\nconfig_dir = \"~/.cn\"\n";
+    std::fs::write(&p, theirs).unwrap();
+    a.key(KeyCode::Char('w'));
+    assert!(!a.dirty, "{}", a.msg);
+    let back = Config::load_from(&p).unwrap();
+    assert!(!back.seats[0].enabled, "the staged change is written");
+    assert!(back.seat("new").is_some(), "the other change stays");
+    assert!(a.cfg.seat("new").is_some(), "and shows");
+}
+
+#[test]
 fn the_editor_only_takes_valid_settings() {
     let (t, mut a) = app(CFG);
     goto(&mut a, Tab::Presets);

@@ -660,6 +660,8 @@ fn source_call(cfg: &Config, seat: &str, args: &Value) -> Result<String> {
             std::fs::create_dir_all(parent)?;
             confined(&root, parent)?;
             let tmp = parent.join(format!(".seatwise-{}.tmp", std::process::id()));
+            // The person's shared files, not seatwise's state: no link may be followed out of the source.
+            #[allow(clippy::disallowed_methods)]
             std::fs::write(&tmp, content)?;
             std::fs::rename(&tmp, &path)?;
             crate::runlog::line(&format!("source write {name}:{rel} seat={seat}"));

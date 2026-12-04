@@ -27,7 +27,7 @@ pub fn copy_tree(src: &Path, dst: &Path) -> Result<usize> {
     if let Some(dir) = dst.parent() {
         fs::create_dir_all(dir)?;
     }
-    fs::write(dst, data).with_context(|| format!("writing {}", dst.display()))?;
+    crate::store::write(dst, data)?;
     Ok(1)
 }
 
@@ -109,7 +109,7 @@ pub fn copy_setup(from: &Seat, to: &Seat) -> Result<Vec<String>> {
             out = out.replace(&a, &b);
         }
         if out != text {
-            fs::write(file, out)?;
+            crate::store::write(file, out)?;
         }
         Ok(())
     };
@@ -129,7 +129,7 @@ pub fn copy_setup(from: &Seat, to: &Seat) -> Result<Vec<String>> {
         crate::claude::remove_hooks(&mut v);
         crate::statusline::remove(&mut v);
         if v != before {
-            fs::write(&settings, serde_json::to_string_pretty(&v)? + "\n")?;
+            crate::store::write_json(&settings, &v)?;
         }
     }
     Ok(copied)

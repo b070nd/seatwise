@@ -63,6 +63,8 @@ pub struct App {
     pub cfg: Config,
     pub tab: usize,
     pub dirty: bool,
+    /// The config changes not yet written, in order: replayed onto the file when it is.
+    staged: Vec<Intent>,
     pub msg: String,
     pub quit: bool,
     /// What the screen shows besides the config.
@@ -112,6 +114,7 @@ impl App {
             cfg,
             tab: 0,
             dirty: false,
+            staged: Vec::new(),
             msg: String::new(),
             quit: false,
             snap: Snapshot::default(),
@@ -307,6 +310,7 @@ impl App {
             Ok((done, cfg)) => {
                 self.file = next;
                 self.cfg = cfg;
+                self.staged.push(i.clone());
                 self.dirty = true;
                 self.msg = format!("{done} (w writes it)");
                 self.refresh();
@@ -317,6 +321,21 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Write the staged changes onto the file as it is now, so that what was changed elsewhere meanwhile stays.
+    fn write(&mut self) -> anyhow::Result<()> {
+        let mut file = self.file.reopen()?;
+        for i in &self.staged {
+            // Already so: someone else made the same change.
+            let _same = intent::edit_or_same(&mut file, i)?;
+        }
+        file.save()?;
+        self.cfg = file.config()?;
+        self.file = file;
+        self.staged.clear();
+        self.refresh();
+        Ok(())
     }
 
     /// Do what acts now. Whether it worked.
@@ -431,7 +450,7 @@ impl App {
                 true
             }
             Cmd::Seq(cmds) => cmds.into_iter().all(|c| self.exec(c)),
-            Cmd::Write => match self.file.save() {
+            Cmd::Write => match self.write() {
                 Ok(()) => {
                     self.dirty = false;
                     self.msg = format!("written to {}", paths::contract(self.file.path()));

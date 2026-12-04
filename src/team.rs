@@ -12,7 +12,7 @@ use crate::board::{self, Message, Request, Status, Task};
 use crate::config::{Config, Seat};
 use crate::error::{Code, UserError};
 use crate::paths;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -689,7 +689,14 @@ fn announce(cfg: &Config, task: &Task, addr: &Address) {
 }
 
 fn task_named(id: &str) -> Result<Task> {
-    board::task(id).ok_or_else(|| UserError::not_found(format!("no task '{id}'")).into())
+    board::read_task(id)?.ok_or_else(|| UserError::not_found(format!("no task '{id}'")).into())
+}
+
+/// A task as it is now, with the sole right to change it until the lock is dropped.
+fn locked_task(id: &str) -> Result<(crate::store::Lock, Task)> {
+    task_named(id)?;
+    let held = board::lock_task(id)?;
+    Ok((held, task_named(id)?))
 }
 
 /// Claim an open task addressed to the seat. Only one seat gets it.
@@ -700,12 +707,15 @@ pub fn task_claim(cfg: &Config, seat: &str, id: &str) -> Result<Task> {
                 .resolution(format!("Resume it: seat team resume {seat}"))
         );
     }
-    let task = task_named(id)?;
+    take_open(cfg, seat, id)?
+        .map_err(|now| UserError::new(format!("task {id} is {}, not open", now.as_str())).into())
+}
+
+/// Claim the task if it is still open; else what it is now.
+fn take_open(cfg: &Config, seat: &str, id: &str) -> Result<std::result::Result<Task, Status>> {
+    let (_held, mut task) = locked_task(id)?;
     if task.status != Status::Open {
-        bail!(UserError::new(format!(
-            "task {id} is {}, not open",
-            task.status.as_str()
-        )));
+        return Ok(Err(task.status));
     }
     if !Address::parse(cfg, &task.to).is_ok_and(|a| a.includes(cfg, seat)) {
         bail!(UserError::new(format!(
@@ -713,36 +723,26 @@ pub fn task_claim(cfg: &Config, seat: &str, id: &str) -> Result<Task> {
             task.to
         )));
     }
-    if !board::claim(id, seat)? {
-        bail!(UserError::new(format!(
-            "task {id} was just claimed by another seat"
-        )));
-    }
-    let mut task = task_named(id)?;
-    // It may have been cancelled or finished since it was looked at.
-    if task.status != Status::Open {
-        board::release(id);
-        bail!(UserError::new(format!(
-            "task {id} is {}, not open",
-            task.status.as_str()
-        )));
-    }
     task.status = Status::Claimed;
     task.owner = Some(seat.into());
     task.updated = board::now();
     board::save_task(&task)?;
-    Ok(task)
+    Ok(Ok(task))
 }
 
 /// The next open task for a seat, oldest first, claimed for it.
 pub fn claim_next(cfg: &Config, seat: &str) -> Result<Option<Task>> {
+    if board::paused(seat).is_some() {
+        return Ok(None);
+    }
     let mut open: Vec<Task> = board::tasks()
         .into_iter()
         .filter(|t| t.status == Status::Open && for_seat(cfg, t, seat))
         .collect();
     open.sort_by_key(|t| t.at);
     for t in open {
-        if let Ok(task) = task_claim(cfg, seat, &t.id) {
+        // Someone else may have taken it since it was listed.
+        if let Ok(task) = take_open(cfg, seat, &t.id)? {
             return Ok(Some(task));
         }
     }
@@ -758,7 +758,22 @@ pub fn task_finish(
     result: &str,
     ok: bool,
 ) -> Result<String> {
-    let mut task = task_named(id)?;
+    let (_held, task) = locked_task(id)?;
+    finish(cfg, caller, task, result, ok)
+}
+
+/// [`task_finish`] for the worker that claimed it: nothing happens to a task taken from it meanwhile.
+fn finish_own(cfg: &Config, seat: &str, id: &str, result: &str, ok: bool) -> Result<()> {
+    let (_held, task) = locked_task(id)?;
+    if task.status == Status::Claimed && task.owner.as_deref() == Some(seat) {
+        finish(cfg, &Caller::Seat(seat.into()), task, result, ok)?;
+    }
+    Ok(())
+}
+
+/// The caller holds the task's lock.
+fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool) -> Result<String> {
+    let id = &task.id.clone();
     if task.status != Status::Claimed && task.status != Status::Open {
         bail!(UserError::new(format!(
             "task {id} is already {}",
@@ -776,7 +791,6 @@ pub fn task_finish(
             ))
         })?;
     }
-    board::release(id);
     task.status = if ok { Status::Done } else { Status::Failed };
     task.result = Some(result.into());
     task.updated = board::now();
@@ -840,7 +854,7 @@ pub fn task_finish(
 
 /// Cancel (or reopen) a task: its creator, a manager of its seats, or you.
 pub fn task_set_open(cfg: &Config, caller: &Caller, id: &str, open: bool) -> Result<String> {
-    let mut task = task_named(id)?;
+    let (_held, mut task) = locked_task(id)?;
     if let Caller::Seat(s) = caller
         && task.from != *s
     {
@@ -848,7 +862,6 @@ pub fn task_set_open(cfg: &Config, caller: &Caller, id: &str, open: bool) -> Res
         let addr = Address::parse(cfg, &target)?;
         check(cfg, caller, Action::Manage, &addr)?;
     }
-    board::release(id);
     task.status = if open {
         Status::Open
     } else {
@@ -862,7 +875,7 @@ pub fn task_set_open(cfg: &Config, caller: &Caller, id: &str, open: bool) -> Res
 
 /// Hand a task to someone else (you only): it goes back on the board, open, for its new address.
 pub fn task_reassign(cfg: &Config, id: &str, to: &str) -> Result<String> {
-    let mut task = task_named(id)?;
+    let (_held, mut task) = locked_task(id)?;
     if matches!(task.status, Status::Done) {
         bail!(UserError::new(format!(
             "task {id} is done; reopen it first"
@@ -876,7 +889,6 @@ pub fn task_reassign(cfg: &Config, id: &str, to: &str) -> Result<String> {
             addr.label()
         )));
     }
-    board::release(id);
     task.to = addr.label();
     task.status = Status::Open;
     task.owner = None;
@@ -1092,24 +1104,25 @@ pub fn decide(
                 .code(Code::Refused)
         );
     }
-    let mut r =
-        board::request(id).ok_or_else(|| UserError::not_found(format!("no request '{id}'")))?;
+    let named =
+        || board::request(id).ok_or_else(|| UserError::not_found(format!("no request '{id}'")));
+    named()?;
+    let _held = board::lock_request(id)?;
+    let mut r = named()?;
     if r.status != board::Decision::Pending {
         bail!(UserError::new(format!(
             "request {id} is already {}",
             r.status.as_str()
         )));
     }
+    let mut written = None;
     if approve {
         let mut file = crate::edit::ConfigFile::open_at(config)?;
         let cfg = file.config()?;
         // Granted by hand in the meantime: approving it is still right, and changes nothing.
         if crate::intent::edit_or_same(&mut file, &crate::intent::of_request(&cfg, &r)?)?.is_ok() {
             file.save()?;
-            // A seat that couldn't take the change leaves the request pending, as before.
-            for note in crate::intent::settle(&file.config()?, exe).ok()? {
-                crate::runlog::line(&note);
-            }
+            written = Some(file.config()?);
         }
     }
     r.status = if approve {
@@ -1134,6 +1147,13 @@ pub fn decide(
         format!("Your {said}"),
         None,
     );
+    // The grant is in the config from the save on, so the request is decided even if a seat can't take it yet.
+    if let Some(cfg) = written {
+        let notes = crate::intent::settle(&cfg, exe).ok();
+        for note in notes.with_context(|| format!("request {id} is approved"))? {
+            crate::runlog::line(&note);
+        }
+    }
     Ok(said)
 }
 
@@ -1386,9 +1406,9 @@ fn run_task(
         .or_else(|| seat.home())
         .or_else(|| cfg.folders_of(&seat.name).into_iter().find(|p| p.is_dir()));
     let Some(dir) = dir else {
-        task_finish(
+        finish_own(
             cfg,
-            &Caller::Seat(seat.name.clone()),
+            &seat.name,
             &task.id,
             "no folder to work in: give the task a project, or the seat a folder",
             false,
@@ -1409,7 +1429,7 @@ fn run_task(
         Ok(tree) => tree,
         Err(e) => {
             let why = format!("no worktree: {e:#}");
-            task_finish(cfg, &Caller::Seat(seat.name.clone()), &task.id, &why, false)?;
+            finish_own(cfg, &seat.name, &task.id, &why, false)?;
             crate::outln!("seat '{}': {} failed: {why}", seat.name, task.id);
             return Ok(false);
         }
@@ -1470,7 +1490,9 @@ fn run_task(
         .as_ref()
         .ok()
         .and_then(std::process::ExitStatus::code);
-    let after = board::task(&task.id);
+    // Only what is still this worker's: it may have been cancelled, or handed to someone else, meanwhile.
+    let after =
+        board::read_task(&task.id)?.filter(|t| t.owner.as_deref() == Some(seat.name.as_str()));
     if after.as_ref().is_some_and(|t| t.status == Status::Claimed) {
         let mut why = match code {
             Some(c) => format!("the session ended (exit {c}) without finishing the task"),
@@ -1479,14 +1501,14 @@ fn run_task(
         if let Some(w) = &warning {
             why.push_str(&format!(" ({w})"));
         }
-        task_finish(
-            &Config::load()?,
-            &Caller::Seat(seat.name.clone()),
-            &task.id,
-            &why,
-            false,
-        )?;
+        finish_own(&Config::load()?, &seat.name, &task.id, &why, false)?;
         crate::outln!("seat '{}': {} failed: {why}", seat.name, task.id);
+    } else if after.is_none() {
+        crate::outln!(
+            "seat '{}': {} was taken from it; left as it is",
+            seat.name,
+            task.id
+        );
     } else {
         crate::outln!("seat '{}': {} finished", seat.name, task.id);
     }
@@ -1540,9 +1562,10 @@ fn report_branch(
         report = format!("{report}. {c}");
     }
     crate::outln!("seat '{}': {id}: {report}", seat.name);
-    let Some(mut task) = board::task(id) else {
+    if board::read_task(id)?.is_none() {
         return Ok(());
-    };
+    }
+    let (_held, mut task) = locked_task(id)?;
     let note = format!("[{report}]");
     task.result = Some(match task.result.take() {
         Some(r) => format!("{r}\n{note}"),

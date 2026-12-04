@@ -72,7 +72,8 @@ instructions. Only that session gets three more hooks:
 
 Git facts come from the handoff's own checkout only; if its worktree is gone, the summary says they are unavailable.
 The git commands behind them run no program the repository names (filters, fsmonitor, external diffs, signature
-checks). `reply` resumes the session; if none ever reported, it starts one with the brief and the follow-ups.
+checks). `reply` resumes the session; if none ever reported, or its transcript is gone, it starts one with the brief and the
+follow-ups.
 
 ```toml
 [handoff]

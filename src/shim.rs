@@ -4,7 +4,7 @@
 
 use crate::paths;
 use crate::quote;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::path::{Path, PathBuf};
 
 /// The folder that holds the shim (`<data dir>/bin`).
@@ -38,7 +38,7 @@ pub fn script(exe: &Path) -> String {
 pub fn install(exe: &Path) -> Result<PathBuf> {
     let f = file();
     std::fs::create_dir_all(dir())?;
-    std::fs::write(&f, script(exe)).with_context(|| format!("writing {}", f.display()))?;
+    crate::store::write(&f, script(exe))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

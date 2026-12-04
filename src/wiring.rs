@@ -78,11 +78,14 @@ fn record_file(seat: &str) -> PathBuf {
         .join(format!("{seat}.json"))
 }
 
-fn recorded(seat: &str) -> Vec<String> {
-    std::fs::read(record_file(seat))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+/// The servers seatwise has wired into the seat.
+fn recorded(seat: &str) -> Result<Vec<String>> {
+    Ok(crate::store::read_json(&record_file(seat))?.unwrap_or_default())
+}
+
+/// Why the record of what is wired can't be read: until it can, nothing is added or removed.
+pub fn damaged(seat: &Seat) -> Option<String> {
+    recorded(&seat.name).err().map(|e| format!("{e:#}"))
 }
 
 fn record(seat: &str, names: &[String]) -> Result<()> {
@@ -91,9 +94,7 @@ fn record(seat: &str, names: &[String]) -> Result<()> {
         let _ = std::fs::remove_file(f);
         return Ok(());
     }
-    std::fs::create_dir_all(f.parent().context("no folder")?)?;
-    std::fs::write(f, serde_json::to_vec_pretty(names)?)?;
-    Ok(())
+    crate::store::write_json(&f, &names)
 }
 
 /// The servers the seat's agent has now, as Claude Code's definitions (Codex's are read from its config.toml).
@@ -148,7 +149,7 @@ pub enum Wire {
 pub fn state(cfg: &Config, seat: &Seat, exe: &Path) -> Vec<(String, Wire)> {
     let want = desired(cfg, seat, exe);
     let have = present(seat);
-    let mine = recorded(&seat.name);
+    let mine = recorded(&seat.name).unwrap_or_default();
     let mut out: Vec<(String, Wire)> = want
         .iter()
         .map(|(n, w)| {
@@ -232,18 +233,32 @@ fn remove(seat: &Seat, name: &str) -> Result<()> {
 /// Bring the seat's wiring in line with the config: add what's missing or outdated, remove what seatwise added and
 /// is no longer wanted. Cheap when nothing changed (it only reads the agent's file).
 pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
-    let mine = recorded(&seat.name);
+    let mine = recorded(&seat.name)?;
     let want = desired(cfg, seat, exe);
     if want.is_empty() && mine.is_empty() {
         return Ok(Vec::new());
     }
+    let _lock = crate::store::lock(&record_file(&seat.name))?;
+    let mut known = recorded(&seat.name)?;
     let mut notes = Vec::new();
     let mut wired = Vec::new();
     for (name, state) in state(cfg, seat, exe) {
         match state {
             Wire::Current => wired.push(name),
             Wire::Missing => {
-                add(seat, &name, &want[&name])?;
+                // Recorded before it is added: a crash in between leaves a server seatwise still knows is its own.
+                let new = !known.contains(&name);
+                if new {
+                    known.push(name.clone());
+                    record(&seat.name, &known)?;
+                }
+                if let Err(e) = add(seat, &name, &want[&name]) {
+                    if new {
+                        known.retain(|n| n != &name);
+                        record(&seat.name, &known)?;
+                    }
+                    return Err(e);
+                }
                 notes.push(format!("wired '{name}' into seat '{}'", seat.name));
                 wired.push(name);
             }

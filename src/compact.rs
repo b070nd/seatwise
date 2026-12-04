@@ -115,11 +115,7 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<u64>> {
         return Ok(None);
     };
     let path = seat.hooks_file();
-    let mut settings: Value = match std::fs::read_to_string(&path) {
-        Ok(t) => serde_json::from_str(&t)
-            .with_context(|| format!("{} is not valid JSON; fix it first", path.display()))?,
-        Err(_) => json!({}),
-    };
+    let mut settings: Value = crate::store::read_settings(&path)?;
     if settings[SETTING] == json!(tokens) {
         return Ok(None);
     }
@@ -127,9 +123,7 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<u64>> {
         .as_object_mut()
         .with_context(|| format!("{} is not a JSON object", path.display()))?
         .insert(SETTING.into(), json!(tokens));
-    std::fs::create_dir_all(seat.config_dir())?;
-    std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")
-        .with_context(|| format!("writing {}", path.display()))?;
+    crate::store::write_json(&path, &settings)?;
     crate::sync::accept(seat, &cfg.track)?; // our own change is not drift
     Ok(Some(tokens))
 }

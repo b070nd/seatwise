@@ -11,9 +11,9 @@
 use crate::config::{Agent, Config, Owner, Seat, Worktree};
 use crate::error::{Code, UserError, refused};
 use crate::guard::{self, Barred, Unassigned};
-use crate::{folders, git, link, paths, runlog};
+use crate::{folders, git, link, paths, runlog, store};
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -144,21 +144,6 @@ pub fn summary_file(id: &str) -> PathBuf {
     folder(id).join("summary.md")
 }
 
-fn write_atomic(path: &Path, text: &[u8]) -> Result<()> {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("x");
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
-}
-
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    write_atomic(path, &serde_json::to_vec_pretty(value)?)
-}
-
-fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-}
-
 fn now() -> u64 {
     crate::board::now()
 }
@@ -169,11 +154,11 @@ pub fn load(id: &str) -> Result<Handoff> {
     if !valid_id(id) {
         return Err(missing().into());
     }
-    let meta: Meta = read_json(&folder(id).join("meta.json")).ok_or_else(missing)?;
+    let meta: Meta = store::read_json(&folder(id).join("meta.json"))?.ok_or_else(missing)?;
     if meta.id != id {
         return Err(missing().into());
     }
-    let status = read_json(&folder(id).join("status.json")).unwrap_or_default();
+    let status = store::read_json(&folder(id).join("status.json"))?.unwrap_or_default();
     Ok(Handoff { meta, status })
 }
 
@@ -186,6 +171,31 @@ pub fn all() -> Vec<Handoff> {
         .filter_map(|e| load(e.file_name().to_str()?).ok())
         .collect();
     out.sort_by(|a, b| (a.meta.created, &a.meta.id).cmp(&(b.meta.created, &b.meta.id)));
+    out
+}
+
+/// Handoffs whose records can't be read, so are on no list. Inside a seat's session, only that seat's.
+pub fn damaged(cfg: &Config) -> Vec<String> {
+    let here = here(cfg).map(|s| s.name.as_str());
+    let mut out: Vec<String> = std::fs::read_dir(root())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let id = e.file_name().into_string().ok().filter(|id| valid_id(id))?;
+            let why = load(&id).err()?;
+            // A folder without a record is one being made.
+            if why.downcast_ref::<UserError>().is_some() {
+                return None;
+            }
+            let meta: Option<Meta> = store::read_json(&folder(&id).join("meta.json"))
+                .ok()
+                .flatten();
+            let theirs = here.is_some_and(|s| meta.is_none_or(|m| m.seat != s));
+            (!theirs).then(|| format!("{why:#}"))
+        })
+        .collect();
+    out.sort();
     out
 }
 
@@ -223,12 +233,12 @@ pub fn open_for(cfg: &Config, id: &str) -> Result<Handoff> {
 }
 
 fn save(h: &Handoff) -> Result<()> {
-    write_json(&folder(&h.meta.id).join("meta.json"), &h.meta)?;
+    store::write_json(&folder(&h.meta.id).join("meta.json"), &h.meta)?;
     save_status(h)
 }
 
 fn save_status(h: &Handoff) -> Result<()> {
-    write_json(&folder(&h.meta.id).join("status.json"), &h.status)
+    store::write_json(&folder(&h.meta.id).join("status.json"), &h.status)
 }
 
 /// The seat a handoff from `dir` runs on: `--seat`, else the session's, else the folder's owner. From inside a
@@ -433,7 +443,7 @@ pub fn start(cfg: &Config, s: &Start) -> Result<(Handoff, Option<String>)> {
         },
         status: Status::default(),
     };
-    write_atomic(
+    store::write(
         &brief_file(&id),
         brief(&id, &seat.name, &goal, given.as_deref()).as_bytes(),
     )?;
@@ -524,8 +534,18 @@ pub fn for_run(seat: &Seat, id: &str) -> Result<Handoff> {
     Ok(h)
 }
 
-/// Remember the process that is about to become the session.
-pub fn started(mut h: Handoff, pid: u32) -> Result<()> {
+/// Remember the process that is about to become the session. One session at a time: asked under the lock, since the
+/// handoff may have been started or closed after [`for_run`] read it.
+pub fn started(h: &Handoff, pid: u32) -> Result<()> {
+    let id = &h.meta.id;
+    let _lock = lock(id)?;
+    let mut h = load(id)?;
+    if h.status.state == State::Closed {
+        bail!("handoff {id} is closed");
+    }
+    if h.status.pid != Some(pid) && live(&h) {
+        bail!("handoff {id}'s session is already running; end it first");
+    }
     h.status.pid = Some(pid);
     h.status.reason = None;
     h.status.ended_at = None;
@@ -723,7 +743,7 @@ pub fn hook(id: &str, event: Event, input: &Value) -> Result<Option<String>> {
                         message
                     }
                 };
-                write_atomic(&file, cut_middle(&text, LAST_CHARS).as_bytes())?;
+                store::write(&file, cut_middle(&text, LAST_CHARS).as_bytes())?;
             }
             h.status.turns += 1;
             h.status.last_turn_at = Some(now());
@@ -887,6 +907,9 @@ pub fn summary(h: &Handoff) -> String {
         .unwrap_or_else(|| "none stated".into());
     let _ = write!(out, "\n## Open questions\n{open}\n");
     let _ = write!(out, "\n## Continue\n- Folder: {}\n", paths::contract(&dir));
+    if h.meta.worktree && facts.is_none() {
+        out += "- Its worktree is gone, so its commits and changes can't be read; the folder is the project's own\n";
+    }
     if h.meta.worktree
         && let Some(branch) = facts
             .as_deref()
@@ -907,7 +930,7 @@ pub fn summary(h: &Handoff) -> String {
 }
 
 fn write_summary(h: &Handoff) -> Result<()> {
-    write_atomic(&summary_file(&h.meta.id), summary(h).as_bytes())
+    store::write(&summary_file(&h.meta.id), summary(h).as_bytes())
 }
 
 /// Whether the session's process still runs.
@@ -1040,16 +1063,31 @@ pub fn reply(h: &Handoff, text: &str) -> Result<PathBuf> {
     let file = reply_files(&h.meta.id)
         .find(|p| !p.exists())
         .context("too many replies")?;
-    write_atomic(&file, format!("{text}\n").as_bytes())?;
+    store::write(&file, format!("{text}\n").as_bytes())?;
     Ok(file)
 }
 
+/// Whether the session that last reported can't be resumed any more: the seat has no transcript of it.
+pub fn forgotten(h: &Handoff, seat: &Seat) -> bool {
+    h.meta.agent == Agent::Claude
+        && h.meta
+            .terminal_session
+            .as_deref()
+            .is_some_and(|s| !crate::session::resumable(&seat.config_dir(), s))
+}
+
 /// The agent's arguments to continue a handoff with a reply.
-pub fn resume_args(h: &Handoff, reply: &Path) -> Vec<String> {
+pub fn resume_args(h: &Handoff, seat: &Seat, reply: &Path) -> Vec<String> {
     match h.meta.agent {
-        // No session ever reported: there is none to resume, so one starts with the brief and the follow-ups.
-        Agent::Claude if h.meta.terminal_session.is_none() => {
+        // There is no session to resume, so one starts with the brief and the follow-ups.
+        Agent::Claude if h.meta.terminal_session.is_none() || forgotten(h, seat) => {
             let mut a = agent_args(h);
+            // An existing worktree is where the terminal opens; asking for it again is not needed.
+            if worktree_of(&h.meta).is_dir()
+                && let Some(at) = a.iter().position(|w| w == "-w")
+            {
+                a.drain(at..at + 2);
+            }
             if let Some(prompt) = a.last_mut() {
                 let replies: Vec<String> = reply_files(&h.meta.id)
                     .take_while(|p| p.exists())
@@ -1073,8 +1111,11 @@ pub fn resume_args(h: &Handoff, reply: &Path) -> Vec<String> {
 }
 
 /// Close a handoff; on request, remove its worktree too (git refuses while it has changes). Its branch stays.
-pub fn close(mut h: Handoff, remove_worktree: bool) -> Result<Vec<String>> {
-    let id = h.meta.id.clone();
+pub fn close(h: Handoff, remove_worktree: bool) -> Result<Vec<String>> {
+    let id = h.meta.id;
+    // Held to the end, and read again under it: a session may have started since the caller looked.
+    let _lock = lock(&id)?;
+    let mut h = load(&id)?;
     if live(&h) {
         bail!("handoff {id}'s session is still running; end it first");
     }

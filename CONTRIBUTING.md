@@ -41,6 +41,8 @@ run the `seat` binary against temporary folders with fake `claude` and `codex` b
 
 ## Conventions
 
+- Read [PROTOCOL.md](PROTOCOL.md) first: how to judge evidence and state in this codebase, and what has gone wrong
+  before.
 - Keep pull requests small and focused. One change per pull request is easier to review than several.
 - Add tests for every behavior change, at the level a user sees it when you can (`tests/cli.rs`).
 - Keep seatwise generic. A feature has to make sense for any set of seats and folders, not one particular setup.

@@ -99,6 +99,12 @@ impl Plan {
             }
         };
         list(&mut out, "its shell commands go", &self.commands);
+        if !purge || self.default_location {
+            out.push(
+                "  seatwise's guard hooks, status line and team tools come out of its folder"
+                    .into(),
+            );
+        }
         list(&mut out, "folders it owns lose their owner", &self.folders);
         list(&mut out, "it leaves the roles", &self.roles);
         list(&mut out, "rules naming it go", &self.rules);
@@ -156,6 +162,45 @@ pub fn in_use(cfg: &Config, seat: &Seat) -> Vec<String> {
         ));
     }
     out
+}
+
+/// Take what seatwise put into a removed seat's files out of them again, so its folder keeps working: the guard hooks
+/// would block every tool call there for a seat the config no longer has, and the team tools could no longer start.
+/// `after` is the config without the seat, `seat` the seat as it was. Run after the config is written; what can't be
+/// taken out is said, with how to do it.
+pub fn detach(after: &Config, seat: &Seat, exe: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    let file = paths::contract(&seat.hooks_file());
+    let mut taken = Vec::new();
+    let edited = crate::claude::edit_settings(after, seat, false, |settings| {
+        let before = settings.clone();
+        crate::claude::remove_hooks(settings);
+        if *settings != before {
+            taken.push("guard hooks");
+        }
+        if crate::statusline::remove(settings) {
+            taken.push("status line");
+        }
+        Ok(())
+    });
+    match edited {
+        Ok(()) => {
+            for what in taken {
+                notes.push(format!("{what} taken out of {file}"));
+            }
+        }
+        Err(e) => notes.push(format!(
+            "seatwise's entries are still in {file} ({e:#}): delete the `hook` commands that name `seat` from it"
+        )),
+    }
+    match crate::wiring::ensure(after, seat, exe) {
+        Ok(done) => notes.extend(done),
+        Err(e) => notes.push(format!(
+            "its team tools are still wired ({e:#}): remove them with `{} mcp remove`",
+            seat.agent.binary()
+        )),
+    }
+    notes
 }
 
 /// A folder `--purge` may delete: inside the home folder and not the home folder itself.

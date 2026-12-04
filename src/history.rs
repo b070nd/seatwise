@@ -174,7 +174,7 @@ pub fn show(seats: &[&Seat]) -> Result<i32> {
         }
         outln!(
             "  {:<12} {:>10} {:>10}",
-            format!("all {} days", days.len()),
+            format!("{} days kept", days.len()),
             tokens(all_tokens),
             format!("${all_cost:.2}")
         );

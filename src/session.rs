@@ -9,9 +9,10 @@ use crate::error::{Code, UserError, refused};
 use crate::guard::Unassigned;
 use crate::{claude, folders, guard, paths};
 use anyhow::{Context, Result, bail};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How many files a session may bring with it.
 const MAX_FILES: usize = 20_000;
@@ -130,6 +131,21 @@ fn matching<'a>(seat: &'a Seat, id: &str) -> Vec<Found<'a>> {
     found
 }
 
+/// Whether Claude Code in `config_dir` may still resume `session`: false only once its transcript is plainly gone
+/// (`cleanupPeriodDays` deletes them). A folder that can't be read says nothing either way.
+pub fn resumable(config_dir: &Path, session: &str) -> bool {
+    let name = format!("{session}.jsonl");
+    if Path::new(&name).file_name() != Some(name.as_ref()) {
+        return false;
+    }
+    match std::fs::read_dir(config_dir.join("projects")) {
+        Ok(projects) => projects
+            .flatten()
+            .any(|p| p.path().join(&name).try_exists().unwrap_or(true)),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 /// A session a seat has, as `seat sessions` lists it.
 #[derive(Debug)]
 pub struct Listed {
@@ -159,6 +175,37 @@ pub(crate) fn started_in(transcript: &Path) -> Option<PathBuf> {
         .map_while(std::result::Result::ok)
         .find_map(|line| serde_json::from_slice::<Line>(&line).ok()?.cwd)
         .map(PathBuf::from)
+}
+
+#[derive(serde::Deserialize)]
+struct Prompt {
+    project: PathBuf,
+    timestamp: u64,
+}
+
+/// The folders the prompt history in `config_dir` names, each with the newest time it records. Claude Code keeps
+/// `history.jsonl` after it has deleted a session's transcript (`cleanupPeriodDays`, 30 days by default). Only an
+/// entry's folder and time are read: what was typed is never kept.
+pub(crate) fn prompted(config_dir: &Path) -> HashMap<PathBuf, SystemTime> {
+    let mut newest = HashMap::new();
+    let Some(file) = std::fs::canonicalize(config_dir)
+        .ok()
+        .and_then(|dir| open_plain(&dir.join("history.jsonl")).ok())
+    else {
+        return newest;
+    };
+    for line in std::io::BufReader::new(file)
+        .split(b'\n')
+        .map_while(std::result::Result::ok)
+    {
+        if let Ok(p) = serde_json::from_slice::<Prompt>(&line)
+            && let Some(at) = UNIX_EPOCH.checked_add(Duration::from_millis(p.timestamp))
+        {
+            let seen = newest.entry(p.project).or_insert(at);
+            *seen = at.max(*seen);
+        }
+    }
+    newest
 }
 
 /// The sessions of `seat`, or of every Claude Code seat, the latest first, with a note for each place not looked into.

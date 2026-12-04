@@ -98,7 +98,7 @@ pub(crate) fn list_sessions(cfg: &Config, seat: Option<&str>, json: bool) -> Res
         return Ok(());
     }
     if sessions.is_empty() {
-        outln!("no sessions");
+        outln!("no sessions on disk");
     }
     for s in sessions {
         let folder = match &s.folder {
@@ -293,12 +293,19 @@ pub(crate) fn run_handoff(cmd: HandoffCmd, exe: &std::path::Path) -> Result<()> 
                 );
                 return Ok(());
             }
+            let seat = cfg.seat_named(&h.meta.seat)?;
+            if handoff::forgotten(&h, seat) {
+                errln!(
+                    "Claude Code no longer has that session's transcript (`cleanupPeriodDays`): a new session starts \
+                     with the brief and the follow-ups."
+                );
+            }
             let words = seatwise::term::handoff_words(
                 exe,
                 &h.meta.seat,
                 &profiles(with, h.meta.agent),
                 &id,
-                &handoff::resume_args(&h, &file),
+                &handoff::resume_args(&h, seat, &file),
             );
             open_handoff(&cfg, &handoff::work_dir(&h), &words, print)
         }

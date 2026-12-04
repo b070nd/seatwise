@@ -12,7 +12,7 @@ readme = "README.md"
 keywords = ["claude-code", "codex", "multi-account", "isolation", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 
-exclude = ["/.github", "/build.sh", "/scripts", "/.gitattributes"]
+exclude = ["/.github", "/build.sh", "/scripts", "/.gitattributes", "/CLAUDE.md", "/PROTOCOL.md"]
 
 [[bin]]
 name = "seat"

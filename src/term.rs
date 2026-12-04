@@ -84,7 +84,7 @@ pub fn open(cfg: &Config, dir: &Path, line: &str) -> Result<()> {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let file = dir_s.join(format!("seat-{secs}.command"));
-        std::fs::write(
+        crate::store::write(
             &file,
             format!(
                 "#!/bin/sh\nrm -f {}\n{line}\n",

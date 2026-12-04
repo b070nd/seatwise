@@ -69,7 +69,7 @@ fn mark(file: &Path) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(file, "")
+    std::fs::File::create(file).map(drop)
 }
 
 /// One hook call. Returns what to answer: only a `Stop` that calls the session back answers anything.

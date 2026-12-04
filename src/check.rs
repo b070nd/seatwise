@@ -120,7 +120,7 @@ fn save(seat: &Seat, cache: &Cache) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(text) = serde_json::to_string(cache) {
-        let _ = std::fs::write(file, text);
+        let _ = crate::store::write(&file, text);
     }
 }
 
@@ -617,7 +617,7 @@ pub fn keep_for_session(lines: &[String]) -> Option<u32> {
     }
     let id = std::process::id();
     std::fs::create_dir_all(&dir).ok()?;
-    std::fs::write(start_note(id), lines.join("\n")).ok()?;
+    crate::store::write(&start_note(id), lines.join("\n")).ok()?;
     Some(id)
 }
 

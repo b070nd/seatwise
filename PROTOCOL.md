@@ -1,0 +1,145 @@
+# PROTOCOL: briefing for whoever works here next
+
+Welcome. You are new, you are capable, and nobody will tell you where to look. Read this once before you change
+anything. [CONTRIBUTING.md](CONTRIBUTING.md) has the commands, [docs/architecture.md](docs/architecture.md) the module map.
+This page is about judgement.
+
+`seat` keeps several Claude Code and Codex accounts apart on one computer. It runs inside another program's world: that
+program writes, moves and deletes the files `seat` reads, and it changes without asking us. Most serious mistakes here
+come from forgetting that.
+
+## 1. When the instructions and the code disagree, the code wins
+
+A doc, a comment, a task list, an issue, a memory note or this page may say one thing while the code does another.
+
+- To know what happens, read the code and run it. Never answer from the description.
+- Fix the wrong text in the same change.
+- If the code's behaviour is the wrong one, that is a bug. Say so, and change the code with a test. Until then, the
+  text does not make it true.
+
+## 2. You own the whole thing
+
+A task is where you start, not where your responsibility ends. When you see a problem next to your change, fix it if it
+is small and covered by a test, otherwise write it down in section 6 or an issue and say it in your report.
+
+## 3. The miss that wrote this page
+
+Claude Code deletes terminal transcripts after `cleanupPeriodDays` (30 by default). It keeps the desktop app's sessions
+unless `desktopSessionCleanupPeriodDays` is set, and managed settings can override both. Typed prompts stay in
+`history.jsonl`. Parts of `seat` took "no transcript" to mean "never happened": an idle seat, an unused folder, a reply
+to a session that no longer existed. `seat clean` even said sessions are pruned after 30 days, while another module
+looked further back than that.
+
+A careful review of the diff and the task list did not find it. Both compared the code with itself and with what it was
+asked to do. Neither asked what the host does to the data over time, and every test fixture lived forever.
+
+## 4. Questions for every piece of evidence
+
+Ask these of each file, process list, timestamp or cached answer the code reads:
+
+1. **Who writes it?** seatwise, the agent, the desktop app, the user, a managed policy?
+2. **Who deletes it, and when?** Look it up in the vendor's current documentation. Do not rely on memory.
+3. **How far back is its absence meaningful?** Beyond that, "nothing found" means "unknown". Say what you looked at:
+   "no sessions on disk", not "never used".
+4. **What if it cannot be read?** Unknown is not empty, not "off", not "nothing running", not "allowed".
+5. **What if it is stale?** Another account, another version, a reused process id, a clock set back.
+6. **Can a test say that?** A test of anything evidence-based must delete, expire, damage or race the evidence. A
+   fixture that only ever adds files proves little.
+
+### How to look when nobody says where
+
+Review diffs, and also, before a release or when asked to audit, sweep the whole codebase by assumption:
+
+```sh
+git grep -nE 'unwrap_or_default\(\)|\.ok\(\)\?|unwrap_or\(false\)' -- src     # a failure that turns into "nothing"
+git grep -nE 'modified\(\)|history\.jsonl|projects' -- src                        # evidence the host owns
+git grep -nE 'enum (State|Status|Mode|Wire|Pending)|\.exists\(\)|rename\(' -- src   # state machines, named or not
+```
+
+For each hit ask section 4. For each thing `seat` writes ask: what removes it again, and what happens if the process
+dies halfway?
+
+## 5. State on disk
+
+Every file whose content decides something goes through `src/store.rs`:
+
+1. Only a missing file reads as empty. A file that cannot be read or parsed is an error that names it, and stays as it is.
+2. A write replaces the whole file at once.
+3. A read followed by a write holds `store::lock`.
+
+`clippy.toml` rejects `std::fs::write` outside tests. The other two rules are on you. We do not put lock files into a
+seat's config folder: the agent would not honour them.
+
+Caches are the exception: a damaged cache may be thrown away, but only if losing it can't allow or delete anything.
+
+## 6. The state machines
+
+Most are not types. They are files whose presence, folder or fields mean a state. Before touching one, write down its
+states, who moves it, and how it gets out of each one.
+
+| Machine | States | Where |
+|---|---|---|
+| Task | open → claimed → done, failed or cancelled | `board`, `team` |
+| Task worktree | none → made → committed or left → removed | `worktree`, `commit` |
+| Mail | new → read, by moving the file | `board::take` |
+| Presence | beating, or silent past the limit | `board`, `mcp` |
+| Pause | file present or absent; damaged counts as paused | `board` |
+| Request | pending → approved or denied → settled into config | `team`, `intent` |
+| Handoff | open → working ⇄ idle → done or closed; stopped when the process is gone | `handoff` |
+| Guard | off, warn or strict | `config`, `guard` |
+| Hooks | missing, current or stale | `claude` |
+| Team and connector wiring | current, missing, stale, extra or taken | `wiring` |
+| Sandbox level | current, differs, leftover or unknown | `sandbox` |
+| Vault grant | placeholder → stored → granted → wired | `vault`, `wiring` |
+| Config settling | written → each seat brought in line | `intent::settle_seat` |
+| Preset | resolved → applied to a session or merged into the project | `preset`, `launch` |
+| Compact window | unset → enforced in the seat's settings | `compact` |
+| Settings snapshot | taken → drifted → restored or accepted | `sync` |
+| Session move | listed → staged → in the other seat | `session` |
+| Callback comments | edited → asked for → given | `comments` |
+| Seat | enabled or disabled; linked or not; planned → removed → purged | `edit`, `remove` |
+| First setup | init → quickstart record → teardown | `init`, `quickstart` |
+| Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
+| Desktop update | staged → all quit → one runs alone → updated → others restarted | `desktop::update` |
+| Shim and shared copies | absent, current or out of date | `shim`, `share` |
+| Start check and sentinel | result cached or stamped → fresh → due | `check`, `sentinel` |
+| TUI | stacked input modes; a draft that differs from the file | `tui` |
+
+### Known holes
+
+Open as of 2026-12-04. Remove a line only with the fix and its test.
+
+- A failed process listing reads as "nothing running" (`remove::in_use`, `desktop`, `ps::runs`). `seat remove --purge`
+  relies on it.
+- A handoff can stay live if another agent process gets its process id.
+- A Codex handoff has no hooks, so it never reaches done, and watching one that never started loops.
+- A preset applied to a project is merged into `.claude/settings.local.json` and never taken back.
+- Turning an enforced compact window off leaves the value in the seat's settings.
+- Mail is marked read before the answer carrying it is delivered.
+- The sentinel stamps a run before running it, and runs share one report file.
+- `seat desktop --update` interrupted from outside leaves no record of what to start again.
+- A claimed task has no lease: if its worker dies, it stays claimed.
+- A failed usage lookup is not remembered, so each caller waits for it again.
+- Usage and doctor caches don't record which account they were taken for, and the start check doesn't notice a sign-out.
+- `init --force` keeps no backup of the config it replaces.
+
+## 7. How to work here
+
+- Write the failing test first, at the level a user sees it (`tests/cli.rs`). See it fail for the reason you expect.
+- Before saying it works: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`,
+  `cargo test --locked`.
+- A guard behaviour counts as proven only after it has been seen in a live session. A person runs that check. Until
+  then the docs say it has not been seen.
+- Never work around the guard or override seatwise's variables from an agent session, and never run state-changing
+  `seat` commands against a real setup. Tests use temporary folders and fakes.
+- Never read a user's config, credentials or transcripts to debug, and never print account identifiers. The
+  conversation leaves their computer.
+- This repository is public. No identifiers, private notes or live configuration in files or history.
+- No attribution or co-author lines in commits or pull requests. Dates are UTC. Merge with `scripts/merge-pr.sh`.
+- Commit, push and release only when asked.
+- Report what you did not check as plainly as what you did.
+
+## 8. When you learn something
+
+If someone had to tell you where to look, the instructions failed. Fix the bug, then add the question that would have
+found it to section 4, or the machine or hole to section 6. Keep this page short enough to be read.

@@ -13,7 +13,7 @@
 
 use crate::config::{Config, Seat};
 use crate::error::UserError;
-use crate::paths;
+use crate::{paths, store};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -98,6 +98,8 @@ pub fn of_seat<'a>(cfg: &'a Config, seat: &str) -> Vec<(&'a str, &'a Entry)> {
 // ---- where secret values live ----
 
 const SERVICE: &str = "seatwise-vault";
+/// What `security` exits with when there is no such item.
+const NOT_IN_KEYCHAIN: i32 = 44;
 
 fn account(name: &str, seat: Option<&str>) -> String {
     match seat {
@@ -116,55 +118,38 @@ fn vault_dir() -> PathBuf {
 
 /// Which values exist (names only, never values), so the screen can say "own", "shared" or "missing" without
 /// reading a secret.
-fn index() -> Vec<String> {
-    std::fs::read(vault_dir().join("index.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+fn index_file() -> PathBuf {
+    vault_dir().join("index.json")
+}
+
+fn index() -> Result<Vec<String>> {
+    Ok(store::read_json(&index_file())?.unwrap_or_default())
 }
 
 fn save_index(mut accounts: Vec<String>) -> Result<()> {
     accounts.sort();
     accounts.dedup();
-    std::fs::create_dir_all(vault_dir())?;
-    std::fs::write(
-        vault_dir().join("index.json"),
-        serde_json::to_vec_pretty(&accounts)?,
-    )?;
-    Ok(())
+    store::write_json(&index_file(), &accounts)
 }
 
 fn file_store() -> PathBuf {
     vault_dir().join("secrets.json")
 }
 
-fn read_file_store() -> BTreeMap<String, String> {
-    std::fs::read(file_store())
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+fn read_file_store() -> Result<BTreeMap<String, String>> {
+    Ok(store::read_json(&file_store())?.unwrap_or_default())
 }
 
 fn write_file_store(map: &BTreeMap<String, String>) -> Result<()> {
-    std::fs::create_dir_all(vault_dir())?;
-    let path = file_store();
-    let tmp = vault_dir().join(".secrets.json.tmp");
-    {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        use std::io::Write;
-        let mut f = opts.open(&tmp)?;
-        f.write_all(&serde_json::to_vec_pretty(map)?)?;
-    }
-    std::fs::rename(&tmp, &path)?;
-    Ok(())
+    store::write_private(&file_store(), serde_json::to_vec_pretty(map)?)
 }
 
 /// Keep a secret's value (the seat's own, or the shared one).
 pub fn store(name: &str, seat: Option<&str>, value: &str) -> Result<()> {
     let acct = account(name, seat);
+    let _held = store::lock(&index_file())?;
+    // Read first: a value must not be stored that the index then cannot name.
+    let mut idx = index()?;
     if keychain() {
         // Through stdin and as hex, so the value is never on a command line.
         let hex: String = value.bytes().map(|b| format!("{b:02x}")).collect();
@@ -191,52 +176,63 @@ pub fn store(name: &str, seat: Option<&str>, value: &str) -> Result<()> {
             );
         }
     } else {
-        let mut map = read_file_store();
+        let mut map = read_file_store()?;
         map.insert(acct.clone(), value.into());
         write_file_store(&map)?;
     }
-    let mut idx = index();
     idx.push(acct);
     save_index(idx)
 }
 
 /// A secret's value, read only where it is used (a connector starting, an exported variable).
-fn fetch(name: &str, seat: Option<&str>) -> Option<String> {
+fn fetch(name: &str, seat: Option<&str>) -> Result<Option<String>> {
     let acct = account(name, seat);
-    if !index().contains(&acct) {
-        return None;
+    if !index()?.contains(&acct) {
+        return Ok(None);
     }
-    if keychain() {
-        let out = std::process::Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", SERVICE, "-a", &acct, "-w"])
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        out.status.success().then(|| {
-            String::from_utf8_lossy(&out.stdout)
-                .trim_end_matches('\n')
-                .to_string()
-        })
+    if !keychain() {
+        return Ok(read_file_store()?.get(&acct).cloned());
+    }
+    let out = std::process::Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", SERVICE, "-a", &acct, "-w"])
+        .output()
+        .context("running security")?;
+    if out.status.success() {
+        let value = String::from_utf8_lossy(&out.stdout);
+        Ok(Some(value.trim_end_matches('\n').to_string()))
+    } else if out.status.code() == Some(NOT_IN_KEYCHAIN) {
+        Ok(None)
     } else {
-        read_file_store().get(&acct).cloned()
+        bail!(
+            "the keychain didn't give the value of {name}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
     }
 }
 
 /// Drop a value; true when there was one.
 pub fn forget(name: &str, seat: Option<&str>) -> Result<bool> {
     let acct = account(name, seat);
-    let mut idx = index();
+    let _held = store::lock(&index_file())?;
+    let mut idx = index()?;
     if !idx.contains(&acct) {
         return Ok(false);
     }
     if keychain() {
-        let _ = std::process::Command::new("/usr/bin/security")
+        let out = std::process::Command::new("/usr/bin/security")
             .args(["delete-generic-password", "-s", SERVICE, "-a", &acct])
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+            .output()
+            .context("running security")?;
+        // Keeping it in the index says it is still there.
+        if !out.status.success() && out.status.code() != Some(NOT_IN_KEYCHAIN) {
+            bail!(
+                "the keychain didn't drop the value: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
     } else {
-        let mut map = read_file_store();
+        let mut map = read_file_store()?;
         map.remove(&acct);
         write_file_store(&map)?;
     }
@@ -253,6 +249,8 @@ pub enum Has {
     Missing,
     /// Connectors have no value of their own.
     NotNeeded,
+    /// The record of which values exist is damaged or cannot be read.
+    Unreadable,
 }
 
 impl Has {
@@ -262,6 +260,7 @@ impl Has {
             Has::Shared => "shared value",
             Has::Missing => "no value",
             Has::NotNeeded => "-",
+            Has::Unreadable => "unreadable",
         }
     }
 }
@@ -279,7 +278,9 @@ pub fn has(e: &Entry, name: &str, seat: Option<&str>) -> Has {
             }
         }
         Kind::Secret => {
-            let idx = index();
+            let Ok(idx) = index() else {
+                return Has::Unreadable;
+            };
             if seat.is_some_and(|s| idx.contains(&account(name, Some(s)))) {
                 Has::Own
             } else if idx.contains(&account(name, None)) {
@@ -292,13 +293,18 @@ pub fn has(e: &Entry, name: &str, seat: Option<&str>) -> Has {
 }
 
 /// A seat's value of a placeholder or secret granted to it.
-fn value_for(cfg: &Config, name: &str, seat: &str) -> Option<String> {
-    let e = cfg.vault.get(name).filter(|e| granted(cfg, e, seat))?;
-    match e.kind {
+fn value_for(cfg: &Config, name: &str, seat: &str) -> Result<Option<String>> {
+    let Some(e) = cfg.vault.get(name).filter(|e| granted(cfg, e, seat)) else {
+        return Ok(None);
+    };
+    Ok(match e.kind {
         Kind::Placeholder => e.values.get(seat).or(e.value.as_ref()).cloned(),
-        Kind::Secret => fetch(name, Some(seat)).or_else(|| fetch(name, None)),
+        Kind::Secret => match fetch(name, Some(seat))? {
+            Some(own) => Some(own),
+            None => fetch(name, None)?,
+        },
         Kind::Connector => None,
-    }
+    })
 }
 
 /// The `${NAME}` references in a text.
@@ -326,7 +332,7 @@ pub fn placeholders_in(cfg: &Config, seat: &str, text: &str) -> String {
             .vault
             .get(&r)
             .is_some_and(|e| e.kind == Kind::Placeholder)
-            && let Some(v) = value_for(cfg, &r, seat)
+            && let Ok(Some(v)) = value_for(cfg, &r, seat)
         {
             out = out.replace(&format!("${{{r}}}"), &v);
         }
@@ -338,7 +344,7 @@ pub fn placeholders_in(cfg: &Config, seat: &str, text: &str) -> String {
 fn expand(cfg: &Config, seat: &str, text: &str) -> Result<String> {
     let mut out = text.to_string();
     for r in refs(text) {
-        let v = value_for(cfg, &r, seat).ok_or_else(|| {
+        let v = value_for(cfg, &r, seat)?.ok_or_else(|| {
             UserError::new(format!("seat '{seat}' has no value for ${{{r}}}")).resolution(format!(
                 "Grant it and set one: seat tui (Vault tab), or seat vault set {r} --seat {seat}"
             ))
@@ -349,12 +355,17 @@ fn expand(cfg: &Config, seat: &str, text: &str) -> Result<String> {
 }
 
 /// What the seat's sessions get in their environment: the granted entries marked `export`.
-pub fn session_env(cfg: &Config, seat: &str) -> Vec<(String, String)> {
-    of_seat(cfg, seat)
-        .into_iter()
-        .filter(|(_, e)| e.export && e.kind != Kind::Connector)
-        .filter_map(|(n, _)| value_for(cfg, n, seat).map(|v| (n.to_string(), v)))
-        .collect()
+pub fn session_env(cfg: &Config, seat: &str) -> Result<Vec<(String, String)>> {
+    let mut env = Vec::new();
+    for (n, e) in of_seat(cfg, seat) {
+        if e.export
+            && e.kind != Kind::Connector
+            && let Some(v) = value_for(cfg, n, seat)?
+        {
+            env.push((n.to_string(), v));
+        }
+    }
+    Ok(env)
 }
 
 /// The seat a connector or header helper is started for: the one named, and the environment must not say otherwise

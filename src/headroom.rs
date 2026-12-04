@@ -43,7 +43,7 @@ pub fn remember(seat: &Seat, usage: &Usage) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(text) = serde_json::to_string(&kept) {
-        let _ = std::fs::write(file, text);
+        let _ = crate::store::write(&file, text);
     }
 }
 

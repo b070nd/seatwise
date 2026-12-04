@@ -37,13 +37,13 @@ How every command reads its arguments:
 
 | Command | What it does |
 |---|---|
-| `seat init [--print] [--force]` | Finds the Claude Code config folders on this machine (a folder with `projects/` or a Claude Code or Codex state file; other tools' folders and `*-backup` are skipped) and proposes a config: one seat per folder, each one's account, and folders taken from session history. Writes it when there's no config yet. `--print` only shows it; `--force` replaces an existing config |
+| `seat init [--print] [--force]` | Finds the Claude Code config folders on this machine (a folder with `projects/` or a Claude Code or Codex state file; other tools' folders and `*-backup` are skipped) and proposes a config: one seat per folder, each one's account, and folders taken from each seat's transcripts and prompt history. Writes it when there's no config yet. `--print` only shows it; `--force` replaces an existing config |
 | `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex]` | Adds a seat. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands and plugins, never its login. It also installs the seatwise skills and the guard hooks, and prints the seat's shell commands (`claude-<name>`, one per alias) |
 | `seat login <seat>` | Runs `claude auth login` in the seat's environment, then pins the account if none is pinned yet, and offers the usage profile that fits the plan |
 | `seat pin <seat>` | Records the org and email the seat is signed into, so a later login to the wrong one is caught |
 | `seat config-path` | Prints where the config file is |
 | `seat enable <target>` / `seat disable <target>` | Turns a seat (`acme`), agent (`agent:codex`), preset (`preset:review`), folder group (`group:legacy`), one of your commands (`command:cq`) or the `sentinel` on or off. The config stays |
-| `seat remove <seat> [--purge] [--yes] [--dry-run]` | Takes a seat out of the config with everything that names it: its folder entries, its places in roles, rules and vault grants, its own vault values, the commands that start it, and `default_seat`. It shows all that first and asks. Its config folder stays (so `seat add` takes it back) unless `--purge`: then the agent signs out first, so the login leaves the keychain too, and the folder and the seat's desktop app data are deleted. Refused while a session or its desktop app runs, and from inside a session |
+| `seat remove <seat> [--purge] [--yes] [--dry-run]` | Takes a seat out of the config with everything that names it: its folder entries, its places in roles, rules and vault grants, its own vault values, the commands that start it, and `default_seat`. It shows all that first and asks. Its config folder stays (so `seat add` takes it back), without seatwise's guard hooks, status line and team tools in it, unless `--purge`: then the agent signs out first, so the login leaves the keychain too, and the folder and the seat's desktop app data are deleted. Refused while a session or its desktop app runs, and from inside a session |
 | `seat clean [--apply [--orphans] [--stale] [--yes]] [--json]` | What builds up around the seats; only reports without `--apply`. See [Cleaning up](#cleaning-up) |
 | `seat clean --project <dir> [--apply [--yes]] [--json]` | A project's piled-up allow list (`.claude/settings.local.json`): what pruning would drop, the exact Bash commands and repeated rules. `--apply` moves the file to the trash and writes it back without them; rules with a wildcard and other settings stay |
 | `seat clean --keychain [--json]` | macOS: Claude Code's login items in the keychain, and the seat or folder each belongs to. Only names are read; nothing is removed |
@@ -83,7 +83,7 @@ Ending it for good, once the contract is over:
 
 ```sh
 seat remove globex --dry-run  # what it touches: folders, roles, rules, vault, commands
-seat remove globex            # asks, then takes it out of the config; ~/.claude-globex stays
+seat remove globex            # asks, then takes it out of the config; ~/.claude-globex stays, hooks taken out
 seat remove globex --purge    # also signs it out and deletes ~/.claude-globex (cannot be undone)
 ```
 
@@ -114,8 +114,10 @@ seat clean --project ~/old      # what pruning a project's allow list would drop
   doesn't look like a config folder, or anything a link leads outside your home folder. A seat's sessions stay when
   its `projects` folder is shared or a link. With a relative `config_dir` in the config, `--orphans` moves nothing.
 - seatwise can't tell whether a session someone started by hand uses an unused folder: close such sessions first.
-- A configured seat's data is only reported by size. Claude Code prunes old sessions itself: set
-  `cleanupPeriodDays` (in the desktop app, `desktopSessionCleanupPeriodDays`) in a seat's settings or a preset.
+- A configured seat's data is only reported by size. Claude Code deletes old terminal sessions itself
+  (`cleanupPeriodDays`, 30 days by default) and keeps the desktop app's at any age unless
+  `desktopSessionCleanupPeriodDays` is set. Both go in a seat's settings or a preset; managed settings can override
+  them.
 - `--apply` asks first (`--yes` doesn't) and is refused from inside a session.
 - `--project <dir>` is for the allow list a project collects one "always allow" at a time, which the sentinel's
   `allow-list` rule flags. It drops the exact Bash commands and repeated rules from `.claude/settings.local.json`,
@@ -419,12 +421,12 @@ $ seat sandbox frontier write        # or read, full, off
 | `seat sumup [--json]` | Where things stand, on one screen. See [Catching up](#catching-up) |
 | `seat list [--json]` | Every seat: config folder, account, plan, identity check, enforcement, hooks, link mode, profile, folders |
 | `seat show <seat> [--json]` | One seat in full: account, plan, identity, isolation, links, desktop app, and its projects |
-| `seat projects [--json]` | Every project folder: its seat, preset, sessions and when it was last used |
+| `seat projects [--json]` | Every project folder: its seat, preset, sessions and when it was last used. Sessions are counted from the transcripts still on disk, so those Claude Code has deleted (`cleanupPeriodDays`) are not in the count |
 | `seat ps [--json]` | The agent sessions running now, by seat, with each one's settings fingerprint |
 | `seat explain [path] [--seat s] [--with p] [--json]` | What a session in a folder would run with: group, preset, each settings layer, and which layer set each value |
 | `seat check [seat] [--json]` | Looks one seat over for the folder you are in; exits 1 when a check fails. See [Checks before a session](#checks-before-a-session) |
 | `seat usage [seats]...` | How much of each seat's 5-hour and weekly limits is used, and where that is heading (see [Plans and usage](presets.md#plans-and-usage)). For a seat near its limit, the [other seats with room](presets.md#a-seat-with-headroom) here |
-| `seat usage --history [seats]...` | Tokens and cost per seat (one seat: per day), read by [ccusage](https://github.com/ccusage/ccusage) from that seat's logs. seatwise doesn't install it |
+| `seat usage --history [seats]...` | Tokens and cost per seat (one seat: per day), read by [ccusage](https://github.com/ccusage/ccusage) from the logs that seat still keeps: totals don't reach past what Claude Code has deleted. seatwise doesn't install it |
 | `seat statusline [--seat s] [--then cmd]` | Claude Code's status line: seat, preset or profile, 5-hour, weekly and context use, from what Claude Code passes in (no API calls). See [Status line](#status-line) |
 | `seat statusline install <seat>` / `uninstall <seat>` | Sets it in the seat's `settings.json`, or puts the previous status line back |
 
@@ -729,7 +731,7 @@ result back.
 | `seat handoff list [--json]` | All handoffs; inside a seat's session, that seat's |
 | `seat handoff show <id>` | The summary: report, commits, changes, commands run, open questions, how to continue |
 | `seat handoff watch <id> [--interval s]` | Prints new calls and turns until the session ends |
-| `seat handoff reply <id> [message] [--brief-file f] [--with p] [--print]` | Writes a follow-up. A session that ended is resumed with it; for one that still runs, prints the line to send it |
+| `seat handoff reply <id> [message] [--brief-file f] [--with p] [--print]` | Writes a follow-up. A session that ended is resumed with it (once Claude Code has deleted its transcript, a new one starts with the brief and the follow-ups); for one that still runs, prints the line to send it |
 | `seat handoff close <id> [--remove-worktree]` | Done with it. `--remove-worktree` removes its git worktree, unless it has uncommitted changes; the branch stays |
 
 ```sh

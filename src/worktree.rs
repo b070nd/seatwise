@@ -312,7 +312,7 @@ fn ignore_holder(common: &Path) -> Result<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))
+    crate::store::write(&file, text)
 }
 
 /// Check the task's branch out at `path`: `kept` when it is there already, else made from `head`.

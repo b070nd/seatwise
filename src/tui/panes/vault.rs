@@ -157,7 +157,7 @@ impl Pane for Vault {
                 Span::raw(format!("  {:<12}", s.name)),
                 Span::styled(
                     shown,
-                    Style::new().fg(if h == Has::Missing {
+                    Style::new().fg(if matches!(h, Has::Missing | Has::Unreadable) {
                         Color::Yellow
                     } else {
                         Color::Reset

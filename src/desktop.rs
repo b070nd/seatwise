@@ -467,8 +467,9 @@ fn adopted(cfg: &Config, i: &Instance, adopt: Option<&str>) -> bool {
         .is_some_and(|s| runs_default_for(cfg, i, s))
 }
 
-/// Start a seat's desktop app, unless it already runs. Returns what happened, one line per point.
-pub fn open(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
+/// What can refuse to start a seat's desktop app, as far as it shows without changing anything. [`restart`] asks
+/// before it quits, so a refusal doesn't leave the app closed.
+fn openable(cfg: &Config, seat: &Seat) -> Result<()> {
     if seat.agent != crate::config::Agent::Claude {
         bail!(
             "seat '{}' runs Codex, which has no desktop app here",
@@ -482,6 +483,31 @@ pub fn open(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
             seat.name
         );
     }
+    if std::env::var_os("SEATWISE_OPEN").is_none() {
+        if !cfg!(target_os = "macos") {
+            bail!("`seat desktop` supports macOS only for now");
+        }
+        let app = app(seat);
+        if !app.is_dir() {
+            bail!(
+                "{} doesn't exist; set `app` in [seat.desktop] for seat '{}'",
+                app.display(),
+                seat.name
+            );
+        }
+    }
+    if let crate::sandbox::State::Unknown(why) = crate::sandbox::state(cfg, seat) {
+        bail!(
+            "seat '{}': sandbox not set, so not opened: {why}",
+            seat.name
+        );
+    }
+    Ok(())
+}
+
+/// Start a seat's desktop app, unless it already runs. Returns what happened, one line per point.
+pub fn open(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
+    openable(cfg, seat)?;
     let mut notes = Vec::new();
     if let Some(t) = crate::compact::enforce(cfg, seat)? {
         notes.push(format!(
@@ -499,17 +525,7 @@ pub fn open(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
         Err(e) => notes.push(format!("team wiring not updated: {e:#}")),
     }
     let opener = std::env::var_os("SEATWISE_OPEN").map(PathBuf::from);
-    if opener.is_none() && !cfg!(target_os = "macos") {
-        bail!("`seat desktop` supports macOS only for now");
-    }
     let app = app(seat);
-    if opener.is_none() && !app.is_dir() {
-        bail!(
-            "{} doesn't exist; set `app` in [seat.desktop] for seat '{}'",
-            app.display(),
-            seat.name
-        );
-    }
     let data = data_dir_or_default(seat);
     let running = running(cfg);
     if default_folder_seat(cfg, &running).as_deref() == Some(seat.name.as_str()) {
@@ -663,6 +679,7 @@ fn quit_pid(cfg: &Config, pid: u32, label: &str, who: &str) -> Result<()> {
 /// Quit a seat's desktop app if it runs, then start it on the seat: the fix for a window opened from the Dock on
 /// the seat's data folder, or one running with an older setup.
 pub fn restart(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
+    openable(cfg, seat)?;
     let mut out = quit(cfg, seat)?;
     out.extend(open(cfg, seat, exe)?);
     Ok(out)
@@ -768,7 +785,7 @@ fn repoint(dir: &Path, old: &Path, new: &Path) -> usize {
                 && e.metadata().is_ok_and(|m| m.len() < 16 << 20)
                 && let Ok(text) = std::fs::read_to_string(&p)
                 && text.contains(&old)
-                && std::fs::write(&p, text.replace(&old, &new)).is_ok()
+                && crate::store::write(&p, text.replace(&old, &new)).is_ok()
             {
                 changed += 1;
             }

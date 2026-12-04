@@ -652,8 +652,9 @@ pub(crate) fn sandbox_cmd(seat: Option<String>, level: Option<String>) -> Result
         };
         for s in seats {
             let pending = match sandbox::state(&cfg, s) {
-                sandbox::State::Current => "",
-                _ => " (not in its settings yet: its next start, or `seat doctor --fix`)",
+                sandbox::State::Current => String::new(),
+                sandbox::State::Unknown(why) => format!(" (unknown: {why})"),
+                _ => " (not in its settings yet: its next start, or `seat doctor --fix`)".into(),
             };
             outln!("{:<8} {}{pending}", s.name, sandbox::label(&cfg, s));
         }

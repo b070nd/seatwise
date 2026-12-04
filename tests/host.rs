@@ -9,6 +9,8 @@
 //! the agent reads them (the workflow then validates Claude Code's settings.json against its published schema).
 //! Whether a signed-in session fires the hooks is checked by hand before a release (see CONTRIBUTING.md).
 
+#![allow(clippy::disallowed_methods)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
