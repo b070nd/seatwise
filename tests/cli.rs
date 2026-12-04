@@ -936,6 +936,8 @@ fn settings_files_take_only_harmless_changes_from_a_session() {
         "rm -rf .claude",
         "jq . x.json | tee .claude/settings.local.json",
         "sed -i '' s/a/b/ .claude/settings.json",
+        "sed -Ei.bak s/a/b/ .claude/settings.json",
+        "perl -pi -e 's/a/b/' .claude/settings.json",
         "cp /tmp/settings.json .claude/",
         "cp x .claude/settings.json 2>/dev/null",
         "bash -c 'echo > .claude/settings.json'",
@@ -947,6 +949,8 @@ fn settings_files_take_only_harmless_changes_from_a_session() {
     for read in [
         "cat .claude/settings.json",
         "cp .claude/settings.json backup.json",
+        "mv notes.md .claude/",
+        "perl -Mstrict -ne print .claude/settings.json",
         "grep '>' .claude/settings.json",
         "jq . .claude/settings.json > out.json",
         "rm -rf target",

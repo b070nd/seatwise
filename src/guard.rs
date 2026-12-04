@@ -588,17 +588,31 @@ impl Shell {
                 self.reached.push(normalize(Path::new(w), dir));
             }
         }
-        let in_place = rest
-            .iter()
-            .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
+        // `-i` also hides in a cluster of switches: `sed -Ei`, `perl -pi`.
+        let switches: &[char] = if base.eq_ignore_ascii_case("perl") {
+            &[
+                'p', 'l', 'n', 'a', 'w', 's', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+            ]
+        } else {
+            &['n', 'E', 'r', 's', 'z']
+        };
+        let in_place = rest.iter().any(|w| {
+            w.starts_with("--in-place")
+                || w.strip_prefix('-')
+                    .is_some_and(|f| f.trim_start_matches(switches).starts_with('i'))
+        });
         match base.to_ascii_lowercase().as_str() {
-            "rm" | "mv" | "tee" | "truncate" | "shred" | "unlink" | "remove-item"
-            | "set-content" | "add-content" | "clear-content" | "out-file" | "move-item" => {
+            "rm" | "tee" | "truncate" | "shred" | "unlink" | "remove-item" | "set-content"
+            | "add-content" | "clear-content" | "out-file" => {
                 self.written.extend(args.iter().map(|w| at(dir, w)));
             }
             "sed" | "perl" if in_place => self.written.extend(args.iter().map(|w| at(dir, w))),
-            "cp" | "install" | "ln" | "rsync" | "copy-item" => {
+            verb @ ("cp" | "install" | "ln" | "rsync" | "copy-item" | "mv" | "move-item") => {
                 if let Some((to, from)) = args.split_last() {
+                    // Moving a file away changes it too.
+                    if matches!(verb, "mv" | "move-item") {
+                        self.written.extend(from.iter().map(|w| at(dir, w)));
+                    }
                     let to = at(dir, to);
                     if to.is_dir() {
                         self.written.extend(
