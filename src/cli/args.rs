@@ -731,6 +731,18 @@ pub(crate) enum GroupCmd {
     },
     /// Remove a group
     Remove { name: String },
+    /// The start-up check (`[check]`) in a group's folders: on, off, or inherit (the seat's and `[check]`'s).
+    /// Without a state, show what applies here
+    Check {
+        #[arg(value_parser = ["on", "off", "inherit"])]
+        state: Option<String>,
+        /// The group (default: the group of this folder)
+        #[arg(long)]
+        group: Option<String>,
+        /// How much a start says: quiet (only what is wrong), summary, full (every check and the settings)
+        #[arg(long, value_parser = ["quiet", "summary", "full"])]
+        output: Option<String>,
+    },
 }
 
 #[derive(clap::Args)]

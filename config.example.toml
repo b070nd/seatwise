@@ -98,7 +98,8 @@ preset_apply = "session"
 # output = "summary"                 # quiet (only problems) | summary | full
 # interval = "1h"                    # how long slow results (login, version, doctor, sentinel) are reused
 # checks = ["seat", "folder", "identity", "login", "skills", "version", "hooks", "settings", "doctor", "sentinel"]
-# A seat can override it in its [[seat]]: check = { enabled = false }
+# A seat can override it in its [[seat]]: check = { enabled = false }, and a folder group in its [[group]] for its
+# folders only (`seat group check on`), over the seat.
 
 # When a seat is near its 5-hour or weekly limit, name other seats that may do the same work and have room
 # (`seat usage` does among the seats you asked about). Advice only: seatwise never switches seats.

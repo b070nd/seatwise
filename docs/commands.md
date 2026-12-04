@@ -520,6 +520,22 @@ interval = "1h"        # how long slow results (login, version, doctor, sentinel
 [[seat]]
 name = "personal"
 check = { output = "quiet" }   # a seat can override enabled, checks and output
+
+[[group]]
+name = "shop"
+paths = ["~/code/shop"]
+preset = "build"
+check = { enabled = true }     # so can a folder group, for its folders only; it wins over the seat
+```
+
+For one project, give its folder group the check instead:
+
+```sh
+seat group check on                   # the group of this folder; --group <name> for another
+seat group check on --output full     # every check, and what `seat explain` would print
+seat group check off                  # off here even when [check] is on
+seat group check inherit              # back to what the seat and [check] say
+seat group check                      # what the group sets
 ```
 
 It never fails a start: refusing stays the guard's job. Cheap checks run every time. Slow ones are reused for
@@ -616,6 +632,7 @@ seat run --home acme
 | `seat preset options <name> [words]... [--experimental]` | What the preset can take now, with values |
 | `seat group add [path] [--name n] [--preset p\|none] [--apply session\|project] [--sources user,local]` | Gives a folder a preset. On a terminal it asks for what isn't given |
 | `seat group list` / `seat group remove <name>` | Folder groups |
+| `seat group check [on\|off\|inherit] [--group n] [--output quiet\|summary\|full]` | The start-up check in a group's folders; without a state, what the group sets |
 | `seat settings search [words]... [--experimental] [--env] [--all]` | Every Claude Code setting and environment variable, from the settings catalog |
 | `seat settings show <key>` | What a setting does, where Claude Code honors it, and how to set it in a preset |
 | `seat settings check [name] [--file f] [--target session\|local\|user]` | Checks a preset, profile or settings JSON file against the catalog |

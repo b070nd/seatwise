@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Folder groups can carry the start-up check: `check = { enabled = true }` on a `[[group]]` turns it on (or off) for
+  that group's folders only, over the seat's and `[check]`'s setting. `seat group check on|off|inherit [--group <name>]
+  [--output quiet|summary|full]` sets it without editing the config, and `seat group list` shows it.
+
 ## [0.16.3] - 2026-12-04
 Housekeeping: silence sentinel suggestions by command, leave idle projects out of its runs, and prune a project's
 piled-up allow list.

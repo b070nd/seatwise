@@ -302,6 +302,9 @@ pub struct Group {
     /// E.g. `["user"]` ignores the project's own settings files. Unset: all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<String>>,
+    /// The start-up check in these folders: what it sets replaces the seat's and `[check]`'s value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<SeatCheck>,
     /// A disabled group is skipped; its folders fall back to a parent group.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
@@ -393,7 +396,7 @@ impl Default for CheckOptions {
     }
 }
 
-/// A seat's own `check`: what it sets replaces the `[check]` value.
+/// A seat's or folder group's own `check`: what it sets replaces the `[check]` value (a group's also the seat's).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeatCheck {
@@ -403,6 +406,17 @@ pub struct SeatCheck {
     pub checks: Option<Vec<CheckKind>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<CheckOutput>,
+}
+
+impl SeatCheck {
+    /// Put what this sets over `o`.
+    pub fn over(&self, o: &mut CheckOptions) {
+        o.enabled = self.enabled.unwrap_or(o.enabled);
+        o.output = self.output.unwrap_or(o.output);
+        if let Some(c) = &self.checks {
+            o.checks = c.clone();
+        }
+    }
 }
 
 /// The "next seat with headroom" hint: advice when a seat is near its limits.
@@ -1151,11 +1165,7 @@ impl Config {
     pub fn check_of(&self, seat: &Seat) -> CheckOptions {
         let mut o = self.check.clone();
         if let Some(s) = &seat.check {
-            o.enabled = s.enabled.unwrap_or(o.enabled);
-            o.output = s.output.unwrap_or(o.output);
-            if let Some(c) = &s.checks {
-                o.checks = c.clone();
-            }
+            s.over(&mut o);
         }
         o
     }

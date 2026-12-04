@@ -3451,6 +3451,71 @@ fn folder_groups_apply_presets_per_session_or_into_the_project() {
 }
 
 #[test]
+fn a_folder_group_turns_the_start_check_on_for_its_folders_only() {
+    let e = setup_with("");
+    ok(&e
+        .seat("proj-a", &["group", "add", "--preset", "build"])
+        .output()
+        .unwrap());
+    let t = ok(&e.seat("proj-a", &["group", "check"]).output().unwrap());
+    assert!(t.contains("group 'proj-a': check inherit"), "{t}");
+
+    let t = ok(&e
+        .seat("proj-a", &["group", "check", "on", "--output", "quiet"])
+        .output()
+        .unwrap());
+    assert!(t.contains("check on"), "{t}");
+    assert!(
+        read(&e.config).contains(r#"check = { enabled = true, output = "quiet" }"#),
+        "{}",
+        read(&e.config)
+    );
+    let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(
+        e.home.join("data/check/a.json").exists(),
+        "the group's folder is checked: {t}"
+    );
+    let t = text(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    assert!(
+        !t.contains("check:"),
+        "a folder outside the group isn't: {t}"
+    );
+    assert!(!e.home.join("data/check/b.json").exists(), "{t}");
+
+    // Off beats a global on; inherit removes the group's own setting.
+    let config = read(&e.config).replacen("[[group]]", "[check]\nenabled = true\n\n[[group]]", 1);
+    fs::write(&e.config, config).unwrap();
+    ok(&e
+        .seat("", &["group", "check", "off", "--group", "proj-a"])
+        .output()
+        .unwrap());
+    fs::remove_dir_all(e.home.join("data/check")).ok();
+    let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(!e.home.join("data/check/a.json").exists(), "{t}");
+    ok(&e
+        .seat("proj-a", &["group", "check", "inherit"])
+        .output()
+        .unwrap());
+    let t = ok(&e.seat("proj-a", &["group", "check"]).output().unwrap());
+    assert!(t.contains("check inherit"), "{t}");
+    assert!(
+        read(&e.config).contains(r#"check = { output = "quiet" }"#),
+        "inherit drops only on/off: {}",
+        read(&e.config)
+    );
+
+    let out = e
+        .seat("proj-b", &["group", "check", "on"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("in no folder group"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
 fn sentinel_reports_once_per_interval_and_can_be_silenced() {
     let e = setup_with(
         r#"[sentinel]
