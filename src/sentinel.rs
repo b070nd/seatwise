@@ -598,12 +598,9 @@ pub struct Report {
     pub idle: Vec<PathBuf>,
 }
 
-/// Every check for the enabled seats (`only`: just these seats).
-pub fn check_all(cfg: &Config, only: &[&Seat]) -> Vec<Finding> {
-    check_all_report(cfg, only).findings
-}
-
-fn check_all_report(cfg: &Config, only: &[&Seat]) -> Report {
+/// `seat sentinel`: every check for the enabled seats (`only`: just these seats), now; the report is kept for
+/// `seat tui`.
+pub fn run(cfg: &Config, only: &[&Seat]) -> Report {
     let mut out = Vec::new();
     let mut idle_projects = Vec::new();
     for seat in cfg.seats.iter().filter(|s| cfg.is_enabled(s)) {
@@ -627,6 +624,7 @@ fn check_all_report(cfg: &Config, only: &[&Seat]) -> Report {
     out.dedup();
     idle_projects.sort();
     idle_projects.dedup();
+    save_report(&out);
     Report {
         findings: out,
         idle: idle_projects,
@@ -739,18 +737,6 @@ pub fn on_start(cfg: &Config, seat: &Seat, cwd: &Path) {
     if cfg.sentinel.notify {
         notify(&findings);
     }
-}
-
-/// `seat sentinel`: run now; the report is kept for `seat tui`.
-pub fn run(cfg: &Config, only: &[&Seat]) -> Vec<Finding> {
-    run_report(cfg, only).findings
-}
-
-/// [`run`], with the projects it left out as idle.
-pub fn run_report(cfg: &Config, only: &[&Seat]) -> Report {
-    let report = check_all_report(cfg, only);
-    save_report(&report.findings);
-    report
 }
 
 /// The `sentinel.ignore` entry for `entry` (`rule`, `rule@<folder>` or `rule@<seat>`), checked and spelled the way

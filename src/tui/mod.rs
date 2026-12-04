@@ -403,7 +403,7 @@ impl App {
                 true
             }
             Cmd::Sentinel => {
-                let found = crate::sentinel::run(&self.cfg, &[]);
+                let found = crate::sentinel::run(&self.cfg, &[]).findings;
                 self.msg = format!("sentinel: {} suggestion(s)", found.len());
                 self.snap.report = crate::sentinel::last_report();
                 self.snap.generation += 1;

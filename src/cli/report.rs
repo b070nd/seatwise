@@ -291,7 +291,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 } else {
                     pick_seats(&cfg, &args.seats)?
                 };
-                seatwise::sentinel::run_report(&cfg, &only)
+                seatwise::sentinel::run(&cfg, &only)
             };
             let seatwise::sentinel::Report { findings, idle } = findings;
             if args.notify {

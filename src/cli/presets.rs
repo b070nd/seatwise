@@ -505,7 +505,7 @@ fn group_check(
             .check
             .as_ref()
             .and_then(|c| c.output)
-            .map(|o| format!(", output {}", output_name(o)))
+            .map(|o| format!(", output {}", o.as_str()))
             .unwrap_or_default();
         outln!("group '{name}': check {own}{out}");
         return Ok(0);
@@ -518,29 +518,9 @@ fn group_check(
         None => {}
     }
     if let Some(o) = output.as_deref() {
-        c.output = Some(match o {
-            "quiet" => seatwise::config::CheckOutput::Quiet,
-            "full" => seatwise::config::CheckOutput::Full,
-            _ => seatwise::config::CheckOutput::Summary,
-        });
+        c.output = Some(seatwise::config::CheckOutput::parse(o).unwrap_or_default());
     }
-    let value = (c != seatwise::config::SeatCheck::default()).then(|| {
-        let mut t = toml_edit::InlineTable::new();
-        if let Some(e) = c.enabled {
-            t.insert("enabled", e.into());
-        }
-        if let Some(o) = c.output {
-            t.insert("output", output_name(o).into());
-        }
-        if let Some(k) = &c.checks {
-            t.insert(
-                "checks",
-                toml_edit::Value::Array(k.iter().map(|k| k.as_str()).collect()),
-            );
-        }
-        toml_edit::Value::InlineTable(t)
-    });
-    write_config(|file| file.set_group(&name, "check", value))?;
+    write_config(|file| file.set_group_check(&name, &c))?;
     let said = match c.enabled {
         Some(true) => "on: every start in its folders shows the check",
         Some(false) => "off in its folders",
@@ -548,14 +528,6 @@ fn group_check(
     };
     outln!("group '{name}': check {said}");
     Ok(0)
-}
-
-fn output_name(o: seatwise::config::CheckOutput) -> &'static str {
-    match o {
-        seatwise::config::CheckOutput::Quiet => "quiet",
-        seatwise::config::CheckOutput::Summary => "summary",
-        seatwise::config::CheckOutput::Full => "full",
-    }
 }
 
 /// A draft of a preset to change: yours, or a built-in one (changing it writes your own copy).

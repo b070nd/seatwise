@@ -377,6 +377,27 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// A folder group's own `check`; one that sets nothing is removed.
+    pub fn set_group_check(&mut self, name: &str, c: &crate::config::SeatCheck) -> Result<()> {
+        let value = (*c != crate::config::SeatCheck::default()).then(|| {
+            let mut t = toml_edit::InlineTable::new();
+            if let Some(e) = c.enabled {
+                t.insert("enabled", e.into());
+            }
+            if let Some(o) = c.output {
+                t.insert("output", o.as_str().into());
+            }
+            if let Some(k) = &c.checks {
+                t.insert(
+                    "checks",
+                    toml_edit::Value::Array(k.iter().map(|k| k.as_str()).collect()),
+                );
+            }
+            toml_edit::Value::InlineTable(t)
+        });
+        self.set_group(name, "check", value)
+    }
+
     pub fn add_group(&mut self, g: &crate::config::Group) -> Result<()> {
         if self.group_table(&g.name).is_some() {
             bail!("group '{}' already exists", g.name);

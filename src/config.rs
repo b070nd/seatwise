@@ -373,6 +373,22 @@ pub enum CheckOutput {
     Full,
 }
 
+impl CheckOutput {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quiet => "quiet",
+            Self::Summary => "summary",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Quiet, Self::Summary, Self::Full]
+            .into_iter()
+            .find(|o| o.as_str() == name)
+    }
+}
+
 /// `[check]`: what a start looks at before the agent runs. It only reports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
