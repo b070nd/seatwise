@@ -6,7 +6,8 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 
 ## Everyday notes
 
-- <a id="changes-are-yours"></a>**Changes are yours, sessions read.** Inside a session, `seat` refuses (exit 3)
+- <a id="changes-are-yours"></a>**Changes are yours, sessions read** (not yet seen in a live session). Inside a
+  session, `seat` refuses (exit 3)
   every command that changes seats, folders or the guard: `link`, `unlink`, `import`, `enable`, `disable`,
   `install-hooks`, `doctor --fix`, `share`, `skills install`, `desktop --own-folder`, `sentinel ignore` and `unignore`, `init`, `add`, `remove`, `login`, `pin`, `home init`, `hybrid --link` and
   `--preset`, `share --adopt`, setting a `profile`, `compact` or `sandbox`, changing presets, folder groups, shell
@@ -36,9 +37,10 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 - Enforcement is off unless you turn it on. Without it, folders only decide which seat `seat run auto` picks.
 - The guard catches mistakes. It doesn't stop a session that is trying to get around it.
 - File tools (Read, Edit, Write, Glob, Grep, LS, NotebookEdit) are checked against the folders, nested ones included,
-  and symlinks are followed. A path that uses `..` after a symlink can be judged wrong.
-- Shell commands (Bash, PowerShell) are scanned for absolute and home-relative paths only. Relative paths such as
-  `../other`, paths built at runtime, wildcards, and what a script or another program opens are not caught.
+  and symlinks are followed; on macOS and Linux before a `..` that comes after them (not yet seen in a live session).
+- Shell commands (Bash, PowerShell) are scanned for absolute and home-relative paths. Relative paths written plainly,
+  such as `../other`, and `cd` are followed too (not yet seen in a live session). Paths built at runtime, wildcards,
+  and what a script or another program opens are not caught.
 - MCP tool calls are checked only for values that are a path as a whole (absolute, home-relative or `file://`) and
   for plain `path` and `file_path` keys, not for what the server reads on its own (not yet seen in a live session).
 - Not checked: other tools, files attached to a prompt with `@`, and commands a skill runs while it loads. A
@@ -53,11 +55,15 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   `effortLevel`, `theme`, `language` and `outputStyle` and add `permissions.deny` or `ask` rules; any other change,
   a plain shell command that writes one and any change to Codex's is refused (`strict`) or asked (`warn`; not yet seen
   in a live session). Writes by a script, another program or an MCP server aren't caught.
-- seatwise tells a session from you by environment variables the agent sets. A command that removes them isn't
-  recognised, including where seatwise says only a person may do something.
-- The guard's variables (`SEATWISE_FORCE` and others) are only recognised when a command sets or clears them plainly.
-- Claude Code settings, a repository's included, can turn hooks off, and an agent started from inside a session can be
-  started without them.
+- seatwise tells a session from you by environment variables the agent sets. A guarded seat's tool hook recognises
+  plain commands that remove them (not yet seen in a live session); other ways aren't recognised, including where
+  seatwise says only a person may do something.
+- The guard's variables (`SEATWISE_FORCE` and others) are only recognised when a command sets or clears them in a
+  plain form. A command that builds them at runtime, or hands them to a script, an interpreter or a shell's input,
+  isn't read.
+- Claude Code settings, a repository's included, can turn hooks off, and an agent can be started without them. The
+  hook refuses the plain command-line forms of that (not yet seen in a live session), not what a script does or what a
+  settings file passed on the command line holds.
 - Under `warn`, a hook that can't start, crashes or runs out of time doesn't stop the call: Claude Code lets it
   through. Under `strict` the hooks ask Claude Code to block then (`onFailure`, Claude Code 2.1.295 and later; not yet
   seen in a live session). Starting clean again is yours to do, from your own terminal.

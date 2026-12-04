@@ -9,10 +9,10 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
 
 - **Folders.** With enforcement on (`warn` or `strict`), the `PreToolUse` hook checks file tool calls (Read, Edit,
   Write, Glob, Grep, LS, NotebookEdit) against the folders, nested ones included, and scans shell commands for absolute
-  and home-relative paths. The other seats' setup folders, seatwise's config and data and every login file are closed
-  too, and settings files take only a few harmless changes (closed files and settings files: not yet seen in a live
-  session). On Claude Code, `warn` asks you first; `strict` blocks. It is not complete: see
-  [Limits](limits.md#limits-what-is-enforced-and-what-isnt).
+  and home-relative paths, plain relative ones and `cd`. The other seats' setup folders, seatwise's config and data and
+  every login file are closed too, and settings files take only a few harmless changes (relative paths, `cd`, closed
+  files and settings files: not yet seen in a live session). On Claude Code, `warn` asks you first; `strict` blocks.
+  It is not complete: see [Limits](limits.md#limits-what-is-enforced-and-what-isnt).
 - **Checked at start.** A guarded seat starts only with its hooks in place. Missing or outdated hooks (another `seat`
   binary, seat name or hook contract) are put back before the session starts; a `strict` seat whose hooks can't be
   put back doesn't start. A hook that fails to run later is a [limit](limits.md#limits-what-is-enforced-and-what-isnt).
@@ -21,7 +21,9 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   a terminal it is ignored, and the hooks of a forced session still check it. The tool hook treats a shell command
   that sets or clears `SEATWISE_FORCE`, `SEATWISE_SEAT`, `SEATWISE_CONFIG`, `SEATWISE_REVEAL`, `CLAUDE_CONFIG_DIR` or
   `CODEX_HOME` (`VAR=1 claude`, `env -u`, `export`, `unset`, `bash -c '...'`, PowerShell's `$env:`) like a reach
-  into another seat's folder. It reads the command as written, so other ways of writing it get past.
+  into another seat's folder, and so does a plain command that removes the variables telling a session from you or
+  starts an agent without its hooks (not yet seen in a live session). It reads the command as written, so other ways
+  of writing it get past.
 - **Environment.** Logins and identities from whatever started seatwise (`ANTHROPIC_API_KEY`, `*_TOKEN`,
   `CLAUDE_CODE_ACCOUNT_UUID`, `CLAUDE_CODE_USER_EMAIL`, `CLAUDE_CODE_ORGANIZATION_UUID`, ...) never reach the agent,
   nor the other agent's config folder. Started from inside an agent session (a desktop Code session, for one), none
@@ -93,7 +95,7 @@ guard. It does not protect against:
 
 - **A hostile program, or a session working against the guard.** The guard is not a sandbox. A sandbox
   (`seat sandbox`), the agent's own, limits what commands can write; it doesn't stop them reading.
-- **Everything the hooks don't see or can't read**, such as relative or runtime-built shell paths, what an MCP server
+- **Everything the hooks don't see or can't read**, such as runtime-built shell paths, what an MCP server
   reads on its own and, below `strict`, a hook that fails to run. The list is in [Limits](limits.md#limits-what-is-enforced-and-what-isnt).
 - **The agent binary.** seatwise trusts the `claude` and `codex` it finds on `PATH` (or in `SEATWISE_CLAUDE` /
   `SEATWISE_CODEX`). It doesn't verify them.

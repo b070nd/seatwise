@@ -965,6 +965,58 @@ fn settings_files_take_only_harmless_changes_from_a_session() {
 }
 
 #[test]
+fn shell_commands_are_followed_through_relative_paths_cd_and_links() {
+    use serde_json::json;
+    let e = setup();
+    let cwd = e.home.join("proj-a");
+    fs::create_dir_all(cwd.join("src")).unwrap();
+    fs::create_dir_all(e.home.join("proj-b/sub")).unwrap();
+    let code = |tool: &str, ti: serde_json::Value| {
+        e.hook(
+            "tool",
+            "a",
+            json!({ "tool_name": tool, "tool_input": ti, "cwd": p(&cwd) }),
+        )
+        .status
+        .code()
+    };
+    let bash = |c: &str| code("Bash", json!({ "command": c }));
+    for out in [
+        "cat ../proj-b/x",
+        "cd .. && cat proj-b/x",
+        "cd ~ && cat proj-b/x",
+        "cd ~; cd proj-b",
+        "bash -c 'cat ../proj-b/x'",
+        "ls --color=never ../proj-b/",
+    ] {
+        assert_eq!(bash(out), Some(2), "{out}");
+    }
+    assert_eq!(
+        code("Grep", json!({ "pattern": "x", "glob": "../proj-b/*" })),
+        Some(2)
+    );
+    for fine in [
+        "cat src/../src/main.rs",
+        "cd src && cat ../Cargo.toml",
+        "ls .. && git log origin/main",
+        "sed s/a/b/ src/main.rs",
+        "curl https://example.com/../x",
+        "cat > notes.txt <<'EOF'\ncd ..\ncat proj-b/x\nEOF",
+    ] {
+        assert_eq!(bash(fine), Some(0), "{fine}");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(e.home.join("proj-b/sub"), cwd.join("link")).unwrap();
+        assert_eq!(bash("cat link/../x"), Some(2));
+        assert_eq!(
+            code("Read", json!({ "file_path": p(&cwd.join("link/../x")) })),
+            Some(2)
+        );
+    }
+}
+
+#[test]
 fn a_handoff_session_reads_its_own_brief_in_seatwises_data() {
     let e = setup();
     for (id, seat) in [("h-0101-mine", "a"), ("h-0101-theirs", "b")] {

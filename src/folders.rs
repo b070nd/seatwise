@@ -17,6 +17,13 @@ pub fn normalize(p: &Path, cwd: &Path) -> PathBuf {
         match c {
             Component::CurDir => {}
             Component::ParentDir => {
+                // Unix follows a link before it goes up; Windows takes `..` off the path as written.
+                if cfg!(unix)
+                    && clean.is_symlink()
+                    && let Ok(target) = std::fs::canonicalize(&clean)
+                {
+                    clean = target;
+                }
                 clean.pop();
             }
             other => clean.push(other.as_os_str()),

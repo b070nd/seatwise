@@ -273,6 +273,7 @@ pub fn hook_tool(cfg: &Config, seat: &Seat, input: &Value) -> Verdict {
     }
     let mut shell = Shell::default();
     shell.read(&input["tool_input"]["command"], &cwd, 0);
+    paths.append(&mut shell.reached);
     let check = check_command(&input["tool_input"]["command"])
         .and_then(|()| {
             paths.iter().try_for_each(|p| {
@@ -521,9 +522,10 @@ fn only_adds_restrictions(old: Option<&Value>, new: Option<&Value>) -> bool {
     })
 }
 
-/// What a shell command writes to, as far as it can be read.
+/// What a shell command reaches by a relative path or `cd`, and what it writes to, as far as it can be read.
 #[derive(Default)]
 struct Shell {
+    reached: Vec<PathBuf>,
     written: Vec<PathBuf>,
 }
 
@@ -568,8 +570,23 @@ impl Shell {
             let to = args.first().map_or("~", |w| w.as_str());
             if !to.contains(['$', '*', '?']) {
                 *dir = normalize(&shell_path(to), dir);
+                self.reached.push(dir.clone());
             }
             return;
+        }
+        for w in &words[h..] {
+            let w = match w.split_once('=') {
+                Some((flag, value)) if flag.starts_with('-') => value,
+                _ => w,
+            };
+            if (w.contains('/') || w == "..")
+                && !w.starts_with('-')
+                && !w.contains("://")
+                && !w.contains(|c: char| c.is_whitespace() || "$*?[{<\u{1}".contains(c))
+                && !shell_path(w).has_root()
+            {
+                self.reached.push(normalize(Path::new(w), dir));
+            }
         }
         let in_place = rest
             .iter()
@@ -640,102 +657,33 @@ fn without_heredocs(cmd: &str) -> String {
 }
 
 /// A shell command (a string, or a command vector as Codex sends it) must not set or clear a [`GUARD_VARS`]
-/// variable. Only assignments that take effect count: words at the start of a command (`VAR=1 claude`), after
-/// `env`, `export`, `declare`, `typeset`, `local`, `readonly`, `unset`, `setenv`, `set -x`, and PowerShell's
-/// `$env:VAR`. Quoted words with spaces are read as commands too (`bash -c '...'`, `eval "..."`).
+/// variable, remove the variables that tell a session from you, or start an agent without its hooks.
 pub fn check_command(command: &Value) -> Result<(), Refusal> {
     let found = match command {
-        Value::String(s) => command_sets(s, 0),
+        Value::String(s) => command_gets_around(s, 0),
         Value::Array(a) => {
             let words: Vec<String> = a
                 .iter()
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
-            words_set(&words, 0)
+            words_get_around(&words, 0)
         }
         _ => None,
     };
     match found {
         None => Ok(()),
-        Some(var) => Err(Refusal::new(format!(
-            "this command sets or clears {var}, which would get around the seat's guard."
+        Some(what) => Err(Refusal::new(format!(
+            "this command {what}, which would get around the seat's guard."
         ))
         .resolve("Run it in your own terminal if you mean to.".into())),
     }
 }
 
-fn command_sets(cmd: &str, depth: usize) -> Option<&'static str> {
+fn command_gets_around(cmd: &str, depth: usize) -> Option<String> {
     simple_commands(cmd)
         .iter()
-        .find_map(|w| words_set(w, depth))
-}
-
-/// The guard variable one simple command sets or clears, if any.
-fn words_set(words: &[String], depth: usize) -> Option<&'static str> {
-    let var_of = |w: &str| {
-        let name = w.split_once('=').map_or(w, |(n, _)| n);
-        GUARD_VARS.iter().copied().find(|v| *v == name)
-    };
-    let ps_env = |w: &str| {
-        let lower = w.to_ascii_lowercase();
-        ["$env:", "env:"]
-            .iter()
-            .find_map(|p| lower.starts_with(p).then(|| var_of(&w[p.len()..])))
-            .flatten()
-    };
-    if let Some(v) = words.iter().find_map(|w| ps_env(w)) {
-        return Some(v);
-    }
-    let mut i = 0;
-    // Assignments and wrappers in front of the command: `VAR=1`, `env [-u VAR] [VAR=1]`, `sudo`, `exec`, ...
-    while let Some(w) = words.get(i) {
-        if w.contains('=') && !w.starts_with('-') {
-            if let Some(v) = var_of(w) {
-                return Some(v);
-            }
-            i += 1;
-            continue;
-        }
-        let base = w.rsplit(['/', '\\']).next().unwrap_or(w);
-        match base {
-            "env" | "sudo" | "doas" | "exec" | "command" | "builtin" | "nohup" | "nice"
-            | "time" => {
-                i += 1;
-                while let Some(o) = words.get(i).filter(|o| o.starts_with('-')) {
-                    if base == "env" && matches!(o.as_str(), "-u" | "--unset") {
-                        if let Some(v) = words.get(i + 1).and_then(|n| var_of(n)) {
-                            return Some(v);
-                        }
-                        i += 1;
-                    } else if let Some(v) = o.strip_prefix("--unset=").and_then(var_of) {
-                        return Some(v);
-                    }
-                    i += 1;
-                }
-            }
-            _ => break,
-        }
-    }
-    let head = words.get(i)?;
-    let rest = &words[i + 1..];
-    let base = head.rsplit(['/', '\\']).next().unwrap_or(head);
-    match base {
-        "export" | "declare" | "typeset" | "local" | "readonly" | "unset" | "setenv" | "set" => {
-            rest.iter().find_map(|w| var_of(w))
-        }
-        "eval" if depth < 3 => command_sets(&rest.join(" "), depth + 1),
-        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "pwsh" | "powershell" if depth < 3 => {
-            rest.iter()
-                .position(|o| {
-                    o.eq_ignore_ascii_case("-command")
-                        || (o.starts_with('-') && !o.starts_with("--") && o.ends_with('c'))
-                })
-                .and_then(|at| rest.get(at + 1))
-                .and_then(|script| command_sets(script, depth + 1))
-        }
-        _ => None,
-    }
+        .find_map(|w| words_get_around(w, depth))
 }
 
 fn base_name(word: &str) -> &str {
@@ -794,6 +742,99 @@ fn inline_script<'a>(base: &str, rest: &'a [String]) -> Option<&'a String> {
         .and_then(|at| rest.get(at + 1))
 }
 
+/// How one simple command would get around the guard, if it does.
+fn words_get_around(words: &[String], depth: usize) -> Option<String> {
+    let var_in = |list: &[&'static str], w: &str| {
+        let name = w.split_once('=').map_or(w, |(n, _)| n);
+        list.iter().copied().find(|v| *v == name)
+    };
+    let guard = |w: &str| var_in(&GUARD_VARS, w);
+    let marker = |w: &str| var_in(&crate::privacy::AGENT_VARS, w);
+    let sets = |v: &str| format!("sets or clears {v}");
+    let removes = |v: &str| format!("removes {v}, which tells a session from you");
+    let simple = |w: &str| {
+        w.strip_prefix("CLAUDE_CODE_SIMPLE=")
+            .is_some_and(|v| !v.is_empty() && v != "0")
+    };
+    let no_hooks = || "starts an agent without the seat's hooks".to_string();
+    let ps_env = |w: &str| {
+        let lower = w.to_ascii_lowercase();
+        ["$env:", "env:"]
+            .iter()
+            .find_map(|p| lower.starts_with(p).then(|| guard(&w[p.len()..])))
+            .flatten()
+    };
+    if let Some(v) = words.iter().find_map(|w| ps_env(w)) {
+        return Some(sets(v));
+    }
+    let h = program(words);
+    let (front, command) = words.split_at(h);
+    if let Some(v) = front.iter().find_map(|w| guard(w)) {
+        // A bare name here is the value of `env -u`, or of another wrapper's option.
+        return Some(sets(v));
+    }
+    if front.iter().any(|w| simple(w)) {
+        return Some(no_hooks());
+    }
+    if let Some(env) = front.iter().position(|w| base_name(w) == "env") {
+        for (n, o) in front.iter().enumerate().skip(env + 1) {
+            let unset = match o.as_str() {
+                "-u" | "--unset" => front.get(n + 1).map(String::as_str),
+                _ => o.strip_prefix("--unset="),
+            };
+            if let Some(v) = unset.and_then(guard) {
+                return Some(sets(v));
+            }
+            if let Some(v) = unset.and_then(marker) {
+                return Some(removes(v));
+            }
+            let emptied = matches!(o.as_str(), "-i" | "-" | "--ignore-environment");
+            let agent = command
+                .iter()
+                .flat_map(|w| w.split_whitespace())
+                .any(|w| matches!(base_name(w), "seat" | "claude" | "codex"));
+            if emptied && agent {
+                return Some(removes("every variable"));
+            }
+        }
+    }
+    let (head, rest) = command.split_first()?;
+    let base = base_name(head);
+    match base {
+        "export" | "declare" | "typeset" | "local" | "readonly" | "unset" | "setenv" | "set" => {
+            if let Some(v) = rest.iter().find_map(|w| guard(w)) {
+                return Some(sets(v));
+            }
+            if (base == "unset" || rest.iter().any(|w| w == "-n"))
+                && let Some(v) = rest.iter().find_map(|w| marker(w))
+            {
+                return Some(removes(v));
+            }
+            rest.iter().any(|w| simple(w)).then(no_hooks)
+        }
+        "eval" if depth < 3 => command_gets_around(&rest.join(" "), depth + 1),
+        _ if base == "seat" || base == "claude" || base.starts_with("claude-") => {
+            let without = rest.iter().enumerate().any(|(n, w)| {
+                let (flag, value) = match w.split_once('=') {
+                    Some((f, v)) => (f, Some(v)),
+                    None => (w.as_str(), rest.get(n + 1).map(String::as_str)),
+                };
+                match flag {
+                    "--bare" | "--safe-mode" => true,
+                    "--setting-sources" => {
+                        value.is_some_and(|v| !v.split(',').any(|s| s.trim() == "user"))
+                    }
+                    "--settings" => value.is_some_and(|v| v.contains("disableAllHooks")),
+                    _ => false,
+                }
+            });
+            without.then(no_hooks)
+        }
+        _ if depth < 3 => inline_script(base, rest).and_then(|s| command_gets_around(s, depth + 1)),
+        _ => None,
+    }
+}
+
 /// Marks an output redirection among a simple command's words; quoted text can't produce it.
 const TO: &str = "\u{1}>";
 
@@ -845,7 +886,7 @@ fn simple_commands(cmd: &str) -> Vec<Vec<String>> {
 }
 
 /// Every path a tool call would touch, as far as can be told from its input.
-/// Shell commands are scanned for absolute and home-relative paths only (best effort, see docs/security-model.md).
+/// Shell commands are scanned here for absolute and home-relative paths; [`Shell`] follows relative ones.
 pub fn tool_paths(tool: &str, input: &Value, cwd: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for key in ["file_path", "path", "notebook_path"] {
@@ -858,6 +899,14 @@ pub fn tool_paths(tool: &str, input: &Value, cwd: &Path) -> Vec<PathBuf> {
     {
         let fixed = &pattern[..pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len())];
         out.push(normalize(&shell_path(fixed), cwd));
+    }
+    if tool == "Grep"
+        && let Some(glob) = input["glob"].as_str()
+        && glob.contains("..")
+    {
+        let fixed = &glob[..glob.find(['*', '?', '[', '{']).unwrap_or(glob.len())];
+        let base = normalize(&shell_path(input["path"].as_str().unwrap_or(".")), cwd);
+        out.push(normalize(&shell_path(fixed), &base));
     }
     if let Some(cmd) = input["command"].as_str() {
         for t in tokens(cmd) {
@@ -999,7 +1048,7 @@ mod tests {
         assert!(found.iter().any(|p| p.ends_with("hosts")), "{found:?}");
         assert!(
             !found.iter().any(|p| p.ends_with("x")),
-            "relative words are not scanned"
+            "relative words are followed by Shell, not here"
         );
     }
 
@@ -1108,6 +1157,42 @@ mod tests {
         assert!(!sets("printenv CLAUDE_CONFIG_DIR"));
         assert!(!sets("set -euo pipefail"));
         assert!(!sets("FOO=1 make"));
+        for around in [
+            "if SEATWISE_FORCE=1 claude -p hi; then :; fi",
+            "{ SEATWISE_FORCE=1 claude; }",
+            "! SEATWISE_FORCE=1 claude",
+            "for i in 1; do SEATWISE_FORCE=1 claude; done",
+            "timeout -k 5 60 env SEATWISE_FORCE=1 claude",
+            "echo hi | xargs -I x env SEATWISE_FORCE=1 claude x",
+            "script -q /dev/null env SEATWISE_FORCE=1 claude",
+            "script -qc 'SEATWISE_FORCE=1 claude' /dev/null",
+            "env -u CLAUDECODE seat sandbox a off",
+            "env -i HOME=/h seat sandbox a off",
+            "unset CLAUDECODE; seat sandbox a off",
+            "export -n CLAUDECODE",
+            "claude --bare -p hi",
+            "claude -p hi --safe-mode",
+            "claude --setting-sources project",
+            "claude --setting-sources=project,local",
+            r#"claude --settings '{"disableAllHooks":true}'"#,
+            "CLAUDE_CODE_SIMPLE=1 claude",
+            "seat run a -- --bare",
+        ] {
+            assert!(sets(around), "{around}");
+        }
+        for fine in [
+            "env -i PATH=/bin make",
+            "env -u FOO claude -p hi",
+            "unset FOO",
+            "git init --bare repo.git",
+            "claude --setting-sources user,project",
+            "claude --settings ci.json -p hi",
+            "timeout 60 cargo test",
+            "echo --bare claude",
+            "echo $CLAUDECODE",
+        ] {
+            assert!(!sets(fine), "{fine}");
+        }
         assert!(check_command(&json!(null)).is_ok());
     }
 

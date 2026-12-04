@@ -312,7 +312,7 @@ seatwise wrote.
 
 **Is the guard a sandbox?**
 No. It catches mistakes and an agent wandering off. It has
-[known gaps](docs/limits.md#limits-what-is-enforced-and-what-isnt), such as shell commands with relative paths. Setting
+[known gaps](docs/limits.md#limits-what-is-enforced-and-what-isnt), such as shell paths built at runtime. Setting
 `sandbox = "read"` or `"write"` on the seat has the agent's own sandbox limit what commands can write; it doesn't stop
 them reading.
 

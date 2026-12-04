@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 /// Set by Claude Code (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`), by Codex in its sandboxed commands, and by
 /// seatwise for the sessions it starts (`SEATWISE_SEAT`).
-const AGENT_VARS: [&str; 5] = [
+pub(crate) const AGENT_VARS: [&str; 5] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CODEX_SANDBOX",
