@@ -25,6 +25,8 @@ pub struct Snapshot {
     /// For each vault entry: its shared value (None) and each seat's own.
     pub has: HashMap<(String, Option<String>), Has>,
     pub desktops: Vec<Instance>,
+    /// The desktop app's version and its updater's state, read with the processes.
+    pub updater: Option<crate::desktop::Updater>,
     pub sessions: Vec<Session>,
     pub team: Vec<Member>,
     pub requests: Vec<Request>,
@@ -60,6 +62,7 @@ impl Snapshot {
     pub fn world(&mut self, cfg: &Config, processes: bool) {
         if processes {
             self.desktops = crate::desktop::running(cfg);
+            self.updater = crate::desktop::Updater::read();
             self.sessions = crate::ps::sessions(cfg).unwrap_or_default();
         }
         self.team = crate::team::roster(cfg);

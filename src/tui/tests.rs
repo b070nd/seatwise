@@ -296,6 +296,58 @@ fn the_running_tab_starts_and_asks_before_it_quits() {
 }
 
 #[test]
+fn the_running_tab_shows_the_desktop_apps_updates_and_windows_without_a_seat() {
+    let (_t, mut a) = app(CFG);
+    goto(&mut a, Tab::Running);
+    // Nothing read about the app, nothing without a seat: no row for it.
+    assert_eq!(a.rows().len(), 1, "{:?}", a.rows());
+    a.snap.updater = Some(desktop::Updater {
+        installed: Some("1.0".into()),
+        staged: Some("2.0".into()),
+        last_install: Some("2026-12-04 07:46:02".into()),
+    });
+    a.snap.generation += 1;
+    assert!(a.rows()[1].contains("update 2.0 waits"), "{:?}", a.rows());
+    a.go(Cmd::Select(ItemId::App));
+    let d = a.detail();
+    assert!(d.contains("version 1.0; 2.0 is downloaded"), "{d}");
+    assert!(
+        d.contains("last update installed 2026-12-04 07:46:02"),
+        "{d}"
+    );
+    a.key(KeyCode::Char('x')); // nothing without a seat: nothing to quit
+    assert!(
+        a.msg.contains("no desktop window runs without a seat"),
+        "{}",
+        a.msg
+    );
+    // The updater relaunched the app without a seat.
+    a.snap.desktops = vec![desktop::Instance {
+        pid: 77,
+        started: "Fri Dec  4 07:46:46 2026".into(),
+        app: desktop::DEFAULT_APP.into(),
+        data_dir: None,
+        seat: None,
+        config_dir: None,
+        browser: None,
+    }];
+    a.snap.generation += 1;
+    assert!(a.rows()[1].contains("1 without a seat"), "{:?}", a.rows());
+    let d = a.detail();
+    assert!(
+        d.contains("relaunched by the updater after the update"),
+        "{d}"
+    );
+    a.key(KeyCode::Char('x'));
+    assert!(a.msg.contains("x again"), "{}", a.msg);
+    a.key(KeyCode::Char('x'));
+    assert_eq!(
+        a.recorded.as_deref().unwrap().last().map(String::as_str),
+        Some("quit the desktop windows without a seat")
+    );
+}
+
+#[test]
 fn the_mouse_clicks_tabs_rows_actions_and_buttons() {
     let (_t, mut a) = app(TEAM);
     let mut t = term();

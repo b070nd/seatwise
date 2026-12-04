@@ -11,6 +11,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             restart,
             update,
             yes,
+            anyway,
             timeout,
         } => {
             let cfg = Config::load()?;
@@ -26,6 +27,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                         exe: &exe,
                     },
                     yes,
+                    anyway,
                     std::time::Duration::from_secs(timeout.saturating_mul(60)),
                     &mut |line| outln!("{line}"),
                 )?;

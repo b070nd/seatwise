@@ -128,6 +128,10 @@ pub(crate) enum Cmd {
         /// With --update: do it
         #[arg(long, requires = "update")]
         yes: bool,
+        /// With --update: go ahead although no update is downloaded yet (when downloads keep failing while several
+        /// seats run, one seat alone can fetch it)
+        #[arg(long, requires = "update")]
+        anyway: bool,
         /// With --update: how many minutes to wait for the new version
         #[arg(
             long,

@@ -59,6 +59,8 @@ pub enum ItemId {
         seat: String,
     },
     Suggestion(usize),
+    /// The desktop app itself: its version, a waiting update, windows without a seat (Running tab).
+    App,
 }
 
 #[derive(Clone)]
@@ -105,6 +107,8 @@ pub enum Act {
     Quit,
     Restart,
     Term(PathBuf),
+    /// Quit the desktop windows that run without a seat (the seat is ignored).
+    QuitWithoutSeat,
 }
 
 /// What an action, a drop or a finished prompt does. The App carries it out.

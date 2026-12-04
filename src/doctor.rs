@@ -739,9 +739,13 @@ fn unused_default_and_logins(cfg: &Config) -> Vec<Finding> {
                 Level::Warn,
                 format!(
                     "{} holds settings or sessions but no seat uses it: something started Claude Code without a seat \
-                     (a plain `claude`, or the desktop app from the Dock or Finder). Sessions there have no seat, \
-                     hooks or pinned org",
-                    paths::contract(&default_dir)
+                     (a plain `claude`, the desktop app from the Dock or Finder, or the app's updater relaunching it \
+                     after an update{}). Sessions there have no seat, hooks or pinned org",
+                    paths::contract(&default_dir),
+                    crate::desktop::Updater::read()
+                        .and_then(|u| u.last_install)
+                        .map(|t| format!(", last at {t}"))
+                        .unwrap_or_default()
                 ),
             ));
         } else {

@@ -467,10 +467,27 @@ impl App {
                 "open a terminal on seat '{seat}' in {}",
                 paths::contract(dir)
             ),
+            Act::QuitWithoutSeat => "quit the desktop windows without a seat".into(),
         };
         if let Some(log) = self.recorded.as_mut() {
             log.push(what.clone());
             self.msg = what;
+            return;
+        }
+        if let Act::QuitWithoutSeat = act {
+            let mut said = Vec::new();
+            for i in self.snap.desktops.iter().filter(|i| i.seat.is_none()) {
+                match desktop::quit_without_seat(&self.cfg, i) {
+                    Ok(lines) => said.extend(lines),
+                    Err(e) => said.push(self::said(&e)),
+                }
+            }
+            self.msg = if said.is_empty() {
+                "no desktop window runs without a seat".into()
+            } else {
+                said.join("; ")
+            };
+            self.world();
             return;
         }
         let Some(s) = self.cfg.seat(&seat).cloned() else {
@@ -486,6 +503,7 @@ impl App {
                 crate::term::open(&self.cfg, &dir, &crate::term::shell_line(&dir, &words))
                     .map(|()| vec![format!("{what}: done")])
             }
+            Act::QuitWithoutSeat => unreachable!("handled above"),
         };
         self.msg = match result {
             Ok(lines) => lines.join("; "),

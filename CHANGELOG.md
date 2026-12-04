@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- `seat desktop --update` looks first whether the app's updater has a newer version downloaded, and does nothing when
+  none waits (`--anyway` goes ahead regardless). After the update it quits the window the updater relaunches without a
+  seat.
+- `seat doctor` names a window without a seat that started right after an install as the updater's relaunch, and notes
+  a downloaded update that waits; its `~/.claude` warning names the updater as one of the causes.
+- The TUI's Running tab has an `app` row: the desktop app's version, a waiting update, when the last one was installed,
+  and the windows running without a seat (`x` quits them).
+- `scripts/build.sh`: builds and installs the latest release, a given one, origin's main or the checkout, then
+  refreshes the seats' skills.
 - `[sumup] usage = true`: what `seat usage` reads is remembered for 10 minutes, so `seat sumup` can show a seat near its
   limit without the headroom hint. Off unless set, and it makes seatwise ask for nothing more.
 

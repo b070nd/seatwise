@@ -37,6 +37,143 @@ fn desktop_word(c: &Ctx, s: &Seat) -> (&'static str, Health) {
     }
 }
 
+/// Windows of the desktop app that run without a seat: opened from the Dock or Finder, or relaunched by the updater.
+fn without_seat<'a>(c: &'a Ctx) -> Vec<&'a desktop::Instance> {
+    c.snap
+        .desktops
+        .iter()
+        .filter(|i| i.seat.is_none())
+        .collect()
+}
+
+/// How many seats' desktop windows run.
+fn seats_up(c: &Ctx) -> usize {
+    c.cfg
+        .seats
+        .iter()
+        .filter(|s| s.agent == Agent::Claude && desktop_of(c, s).is_some())
+        .count()
+}
+
+/// The desktop app's own row: shown when its updater could be read, or a window runs without a seat.
+fn app_row(c: &Ctx) -> Option<Item> {
+    if c.snap.updater.is_none() && without_seat(c).is_empty() {
+        return None;
+    }
+    let staged = c.snap.updater.as_ref().and_then(|u| u.staged.clone());
+    let plain = without_seat(c).len();
+    let (word, health) = if plain > 0 {
+        (format!("{plain} without a seat"), Health::Notice)
+    } else if let Some(v) = &staged {
+        (format!("update {v} waits"), Health::Notice)
+    } else {
+        ("up to date".to_string(), Health::Good)
+    };
+    let version = c
+        .snap
+        .updater
+        .as_ref()
+        .and_then(|u| u.installed.clone())
+        .unwrap_or_default();
+    Some(Item {
+        id: ItemId::App,
+        line: Line::from(vec![
+            dot(health),
+            Span::styled(format!("{:<10}", "app"), bold()),
+            Span::styled(format!("{word:<20}"), Style::new().fg(color(health))),
+            Span::styled(version, dim()),
+        ]),
+    })
+}
+
+fn app_card(c: &Ctx) -> Vec<Line<'static>> {
+    let mut out = vec![section("desktop app")];
+    let updater = c.snap.updater.clone();
+    match &updater {
+        Some(u) => {
+            out.push(Line::from(format!("  {}", u.line())));
+            out.push(Line::from(match &u.last_install {
+                Some(t) => format!("  last update installed {t}"),
+                None => "  no update installed yet, as far as the updater's log goes".into(),
+            }));
+        }
+        None => out.push(hint("  the updater's state couldn't be read here")),
+    }
+    let up = seats_up(c);
+    out.push(Line::from(format!("  {up} seat window(s) running")));
+    if updater.as_ref().is_some_and(|u| u.staged.is_some()) {
+        out.push(Line::from(Span::styled(
+            if up > 1 {
+                "  several seats' windows share one updater, so it can't install: from macOS Terminal (not a panel                  inside the app), `seat desktop --update --yes` lets one install it alone"
+                    .to_string()
+            } else {
+                "  it installs when the app quits".to_string()
+            },
+            Style::new().fg(Color::Yellow),
+        )));
+    }
+    out.push(Line::default());
+    let plain = without_seat(c);
+    out.push(section(&format!(
+        "windows without a seat ({})",
+        plain.len()
+    )));
+    if plain.is_empty() {
+        out.push(hint("  none"));
+    }
+    let installed = updater.as_ref().and_then(|u| u.last_install.clone());
+    for i in &plain {
+        let why = if desktop::relaunched_by_updater(i, installed.as_deref()) {
+            "relaunched by the updater after the update"
+        } else {
+            "opened from the Dock or Finder, or relaunched by the updater"
+        };
+        out.push(Line::from(format!("  {}", i.label())));
+        out.push(Line::from(Span::styled(format!("    {why}"), dim())));
+    }
+    if !plain.is_empty() {
+        out.push(Line::from(Span::styled(
+            "  their Code sessions use ~/.claude without a seat, hooks or pinned org: x quits them",
+            Style::new().fg(Color::Yellow),
+        )));
+    }
+    out
+}
+
+fn app_actions(c: &Ctx) -> Vec<Action> {
+    let plain = without_seat(c).len();
+    let quit = if plain == 0 {
+        Action::refuse('x', "no desktop window runs without a seat")
+    } else {
+        Action::new(
+            'x',
+            "quit windows without a seat",
+            Cmd::Confirm {
+                ask: format!(
+                    "quit the {plain} desktop window(s) without a seat? x again or y does it, n doesn't"
+                ),
+                key: 'x',
+                yes: Box::new(Cmd::Run {
+                    seat: String::new(),
+                    act: Act::QuitWithoutSeat,
+                }),
+            },
+        )
+    };
+    vec![
+        quit,
+        Action::new(
+            'U',
+            "how to update",
+            Cmd::Say(
+                "from macOS Terminal (not a panel inside the app): `seat desktop --update` says what it would do, \
+                 --yes does it"
+                    .into(),
+            ),
+        ),
+    ]
+}
+
 /// Where a terminal opens for a seat: its most recently used project, else the home folder.
 pub fn term_dir(c: &Ctx, seat: &str) -> PathBuf {
     c.snap
@@ -75,10 +212,14 @@ impl Pane for Running {
                     ]),
                 }
             })
+            .chain(app_row(c))
             .collect()
     }
 
     fn card_title(&self, c: &Ctx, id: &ItemId) -> (String, Color) {
+        if *id == ItemId::App {
+            return (" desktop app · updates ".into(), ACCENT);
+        }
         (
             seat(c, id).map_or(" running ".into(), |s| format!(" {} · running ", s.name)),
             ACCENT,
@@ -86,6 +227,9 @@ impl Pane for Running {
     }
 
     fn card(&self, c: &Ctx, id: &ItemId) -> Vec<Line<'static>> {
+        if *id == ItemId::App {
+            return app_card(c);
+        }
         let Some(s) = seat(c, id) else {
             return Vec::new();
         };
@@ -130,6 +274,9 @@ impl Pane for Running {
     }
 
     fn actions(&self, c: &Ctx, id: Option<&ItemId>) -> Vec<Action> {
+        if id == Some(&ItemId::App) {
+            return app_actions(c);
+        }
         let Some(s) = id.and_then(|id| seat(c, id)) else {
             return Vec::new();
         };

@@ -142,10 +142,18 @@ seat still uses the usual folder, and `seat desktop <seat>` refuses to call a Do
 
 - **App updates need turns.** All instances share one updater cache
   (`~/Library/Caches/com.anthropic.claudefordesktop.ShipIt`), so an update fails while several run, and `seat doctor`
-  says so. `seat desktop --update` shows the plan; with `--yes`, from your own terminal, it quits every seat's window,
-  starts the first one alone, waits up to 10 minutes (`--timeout`) for the version on disk to change (accept
-  "Relaunch to update" if the app offers it), restarts that window on its seat and starts the others again. Quit
-  windows that run without a seat first. If no new version arrives, everything is started again anyway.
+  says so, with the version that waits. `seat desktop --update` first looks whether the updater has a newer version
+  downloaded (the bundle `ShipItState.plist` names in that cache); if none waits, it says so and does nothing, unless
+  `--anyway` (when the instances keep breaking each other's downloads, one alone can fetch it). Otherwise it shows the
+  plan; with `--yes`, from your own terminal, it quits every seat's window, starts the first one alone, waits up to 10
+  minutes (`--timeout`) for the version on disk to change (accept "Relaunch to update" if the app offers it), restarts
+  that window on its seat and starts the others again. Quit windows that run without a seat first. If no new version
+  arrives, everything is started again anyway.
+- **The updater relaunches the app without a seat.** After it installs an update, the updater starts the app again
+  with launchd's environment, so on no seat: a window whose Code sessions use `~/.claude`. `seat desktop --update`
+  quits that window itself; `seat doctor` names it as the updater's when it started within 5 minutes of the last
+  install (`ShipIt_stderr.log`), and the TUI's Running tab shows the app's version, a waiting update and these windows
+  on its `app` row (`x` quits them).
 - **One instance per seat.** If the seat's instance already runs, `seat desktop` says so instead of starting a second
   one on the same data folder.
 - **Signing in while other instances run.** A Google sign-in answers through a `claude://` link, which macOS hands to

@@ -2822,6 +2822,9 @@ fn several_seat_desktops_get_a_doctor_note_and_an_update_that_only_plans_without
     fs::write(&e.config, config).unwrap();
     let support = e.home.join("Library/Application Support");
     let ps = e.home.join("ps.txt");
+    // The updater's cache, with nothing downloaded yet.
+    let shipit = e.home.join("shipit");
+    fs::create_dir_all(&shipit).unwrap();
     let window = |pid: u32, seat: &str| {
         format!(
             "{pid}\tSun Nov 22 23:00:00 2026\t{}/Contents/MacOS/Claude --user-data-dir={}\tSEATWISE_SEAT={seat}\n",
@@ -2835,6 +2838,7 @@ fn several_seat_desktops_get_a_doctor_note_and_an_update_that_only_plans_without
             .env("SEATWISE_DESKTOP_PS", &ps)
             .env("SEATWISE_OPEN", &e.fake_claude)
             .env("SEATWISE_KILL", &e.fake_claude)
+            .env("SEATWISE_SHIPIT", &shipit)
             .output()
             .unwrap()
     };
@@ -2849,7 +2853,29 @@ fn several_seat_desktops_get_a_doctor_note_and_an_update_that_only_plans_without
         "{t}"
     );
 
+    // Nothing downloaded: nothing to quit or wait for.
     let t = ok(&run(&["desktop", "--update"], &two));
+    assert!(t.contains("nothing to update"), "{t}");
+    assert!(!t.contains("would quit"), "{t}");
+
+    // The updater has a newer version waiting.
+    let staged = shipit.join("update.ABC/Claude.app");
+    fs::create_dir_all(staged.join("Contents")).unwrap();
+    fs::write(
+        staged.join("Contents/Info.plist"),
+        "<dict><key>CFBundleShortVersionString</key><string>1.3.0</string></dict>",
+    )
+    .unwrap();
+    fs::write(
+        shipit.join("ShipItState.plist"),
+        format!(
+            "{{\"updateBundleURL\": \"file://{}/\"}}",
+            staged.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let t = ok(&run(&["desktop", "--update"], &two));
+    assert!(t.contains("version 1.3.0 is downloaded"), "{t}");
     assert!(t.contains("would quit the desktop app of: a, b"), "{t}");
     assert!(t.contains("version 1.2.3"), "{t}");
     assert!(t.contains("nothing done"), "{t}");
