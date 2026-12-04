@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.5] - 2026-12-04
+The start-up check stays on screen in Claude Code sessions.
+
 ### Fixed
 - The start-up check is visible in Claude Code sessions: Claude Code cleared the screen as it started, so the lines
   printed before it were gone. The session now shows them as a message at its top, once, through a SessionStart hook
@@ -599,7 +602,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.16.4...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.16.5...HEAD
+[0.16.5]: https://github.com/b070nd/seatwise/compare/v0.16.4...v0.16.5
 [0.16.4]: https://github.com/b070nd/seatwise/compare/v0.16.3...v0.16.4
 [0.16.3]: https://github.com/b070nd/seatwise/compare/v0.16.2...v0.16.3
 [0.16.2]: https://github.com/b070nd/seatwise/compare/v0.16.1...v0.16.2
