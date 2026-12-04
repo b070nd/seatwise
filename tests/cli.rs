@@ -2175,6 +2175,78 @@ fn what_only_a_person_may_do_is_refused_with_exit_3_from_a_session() {
 }
 
 #[test]
+fn every_change_to_seats_folders_and_the_guard_is_a_persons() {
+    let e = setup();
+    let before = fs::read_to_string(&e.config).unwrap();
+    let changes: &[&[&str]] = &[
+        &["link", "a"],
+        &["link", "--from", "list"],
+        &["unlink", "../proj-a"],
+        &["unlink", "--missing"],
+        &["import", "projects", "list"],
+        &["enable", "a"],
+        &["disable", "a"],
+        &["disable", "sentinel"],
+        &["install-hooks", "a"],
+        &["doctor", "--fix"],
+        &["init"],
+        &["add", "c"],
+        &["login", "a"],
+        &["pin", "a"],
+        &["home", "init", "a"],
+        &["hybrid", "--seat", "a", "--link", "--no-open"],
+        &["hybrid", "--seat", "a", "--preset", "review", "--no-open"],
+        &["share", "--adopt"],
+        &["profile", "a", "pro"],
+        &["compact", "a", "lazy"],
+        &["preset", "set", "review", "model", "x"],
+        &["group", "add"],
+        &["group", "check", "off"],
+        &["command", "add", "cq", "a"],
+        &["command", "seat", "a", "off"],
+        &["shim", "install"],
+        &["statusline", "install", "a"],
+        &["sync", "restore", "a"],
+        &["sentinel", "install"],
+        &["vault", "grant", "x", "a"],
+        &["tui"],
+    ];
+    for args in changes {
+        let o = e
+            .seat("start", args)
+            .env("CLAUDECODE", "1")
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(3), "{args:?}: {}", text(&o));
+        assert!(
+            text(&o).contains("not from a session"),
+            "{args:?}: {}",
+            text(&o)
+        );
+    }
+    assert_eq!(fs::read_to_string(&e.config).unwrap(), before);
+    // Reading stays open to a session.
+    let reads: &[&[&str]] = &[
+        &["owner"],
+        &["list"],
+        &["compact"],
+        &["profile", "a"],
+        &["command", "list"],
+        &["group", "list"],
+        &["preset", "list"],
+        &["hybrid", "--seat", "a", "--link", "--check"],
+    ];
+    for args in reads {
+        let o = e
+            .seat("start", args)
+            .env("CLAUDECODE", "1")
+            .output()
+            .unwrap();
+        assert_ne!(o.status.code(), Some(3), "{args:?}: {}", text(&o));
+    }
+}
+
+#[test]
 fn clean_apply_is_a_persons_to_run_and_asks_first() {
     let e = messy();
     // Not from a session.

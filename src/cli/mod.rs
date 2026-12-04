@@ -34,7 +34,82 @@ pub(crate) use presets::*;
 pub(crate) use shared::*;
 pub(crate) use team::*;
 
+/// What a command changes about seats, folders or the guard. Every such change is a person's: sessions only read, and
+/// no setting hands it back. Commands that only sometimes change something (`remove`, `clean`, `sandbox`, `team`) ask
+/// `by_a_person` themselves.
+fn change(cmd: &Cmd) -> Option<&'static str> {
+    Some(match cmd {
+        Cmd::Link { .. } | Cmd::Unlink { .. } | Cmd::Import { .. } => {
+            "changing which seat owns a folder"
+        }
+        Cmd::Enable { .. } | Cmd::Disable { .. } => "turning something on or off",
+        Cmd::InstallHooks { .. } | Cmd::Doctor { fix: true, .. } => "changing the guard hooks",
+        Cmd::Init { print: false, .. }
+        | Cmd::Add { .. }
+        | Cmd::Login { .. }
+        | Cmd::Pin { .. }
+        | Cmd::Home(HomeCmd::Init { .. }) => "setting up a seat",
+        Cmd::Hybrid {
+            link,
+            preset,
+            check: false,
+            json: false,
+            ..
+        } if *link || preset.is_some() => "giving a project to a seat or a preset",
+        Cmd::Share { adopt: true, .. } => "changing what seats share",
+        Cmd::Profile { name: Some(_), .. }
+        | Cmd::Compact { value: Some(_), .. }
+        | Cmd::Statusline { cmd: Some(_), .. }
+        | Cmd::Sync(SyncCmd::Restore { .. }) => "changing a seat's settings",
+        Cmd::Preset(
+            PresetCmd::New { .. }
+            | PresetCmd::Edit { .. }
+            | PresetCmd::Set { .. }
+            | PresetCmd::Unset { .. }
+            | PresetCmd::Profiles { .. },
+        ) => "changing a preset",
+        Cmd::Group(
+            GroupCmd::Add { .. }
+            | GroupCmd::Remove { .. }
+            | GroupCmd::Check { state: Some(_), .. }
+            | GroupCmd::Check {
+                output: Some(_), ..
+            },
+        ) => "changing a folder group",
+        Cmd::Command {
+            cmd:
+                Some(
+                    CommandCmd::Add { .. }
+                    | CommandCmd::Remove { .. }
+                    | CommandCmd::Set { .. }
+                    | CommandCmd::Seat { .. },
+                ),
+            ..
+        }
+        | Cmd::Shim(_) => "changing the shell commands",
+        Cmd::Sentinel(SentinelArgs {
+            cmd:
+                Some(
+                    SentinelCmd::Install { dry_run: false }
+                    | SentinelCmd::Uninstall { dry_run: false },
+                ),
+            ..
+        }) => "scheduling the sentinel",
+        Cmd::Vault(
+            VaultCmd::Add { .. }
+            | VaultCmd::Set { .. }
+            | VaultCmd::Grant { .. }
+            | VaultCmd::Revoke { .. },
+        ) => "changing the vault",
+        Cmd::Tui => "changing settings",
+        _ => return None,
+    })
+}
+
 pub(crate) fn run(cmd: Cmd) -> Result<i32> {
+    if let Some(what) = change(&cmd) {
+        by_a_person(what)?;
+    }
     let exe = std::env::current_exe()?;
     match cmd {
         Cmd::Tui => seatwise::tui::run(&exe).map(|()| 0),

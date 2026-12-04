@@ -125,12 +125,15 @@ seat clean --project ~/old      # what pruning a project's allow list would drop
 
 ## Give folders to seats
 
+Changing folders, as every change to seats and the guard, is yours to do in your own terminal: a session only reads
+([which commands](limits.md#changes-are-yours)).
+
 | Command | What it does |
 |---|---|
 | `seat link <seat\|any\|none> [path]` | Gives a folder to a seat. `any` makes it a shared start folder (you pick the seat there); `none` closes it to every seat under `warn`/`strict` |
 | `seat link --from <file>` | Many at once: one `<owner> <path>` per line, `#` comments allowed. Nothing is written unless every line is valid |
 | `seat unlink [path]` | Removes a folder's entry |
-| `seat unlink --missing` | Removes every entry whose folder is gone, including folders on a drive that isn't mounted. It names no paths, so it works inside a guarded session too |
+| `seat unlink --missing` | Removes every entry whose folder is gone, including folders on a drive that isn't mounted. It names no paths |
 | `seat owner [path] [--json]` | Which seat owns a folder, and which seat `seat run auto` starts there |
 | `seat import projects <file>` | The same as `link --from`, for an older launcher's `projects` file |
 

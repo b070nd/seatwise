@@ -11,7 +11,8 @@ repos, one per line: `- name (what it is): path. Clone from <remote> if missing.
 1. Find the repo the task needs in "Other repos". Open files there by their path.
 2. If its folder is missing and the line names a remote, clone it to exactly that path. Don't clone anything else.
 3. Work only in the home repo and the listed repos. A folder that isn't listed may belong to another seat: don't
-   read it; tell the user, who can add it with `"{{seat}}" link <seat> <path>`.
+   read it; tell the user, who can add it in their own terminal with `"{{seat}}" link <seat> <path>` (refused inside a
+   session).
 4. After the user adds or removes repos, refresh the list: `"{{seat}}" home sync <seat>`.
 
 Shared skills go in the home repo's `skills/` folder (Codex: `.agents/skills/`). seatwise copies them into the

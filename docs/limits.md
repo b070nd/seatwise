@@ -6,11 +6,13 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 
 ## Everyday notes
 
-- **Managing other seats from inside a seat's session.** With enforcement on, the guard stops a command that names
-  another seat's folder, or one closed to all seats, as an absolute or home-relative path; that includes `seat unlink
-  <other seat's path>`. It doesn't stop every change to seats and folders from a session (see
-  [Limits](#limits-what-is-enforced-and-what-isnt)). Make such changes from your own terminal. Commands that name no
-  paths run, such as `seat unlink --missing`, `seat list` and `seat doctor`.
+- <a id="changes-are-yours"></a>**Changes are yours, sessions read.** Inside a session, `seat` refuses (exit 3)
+  every command that changes seats, folders or the guard: `link`, `unlink`, `import`, `enable`, `disable`,
+  `install-hooks`, `doctor --fix`, `init`, `add`, `remove`, `login`, `pin`, `home init`, `hybrid --link` and
+  `--preset`, `share --adopt`, setting a `profile`, `compact` or `sandbox`, changing presets, folder groups, shell
+  commands or the vault, `shim`, `statusline install`, `sync restore`, `sentinel install` and `tui`. No setting hands
+  them back. Commands that only read run, such as `seat list`, `owner` and `doctor`. This holds with enforcement off
+  too.
 - **Exit codes** say why a command failed: 1 failure, 2 usage error, 3 refused by the isolation guard (wrong or closed
   folder, wrong org), 4 no such seat, preset or group. An error may add a `resolution:` line with what to do.
 - **Logs.** Every `seat run` and every failing command writes a run log in `<data dir>/logs` (the newest 50 are kept;
@@ -41,8 +43,6 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   `@`, and commands a skill runs while it loads.
 - The folder guard covers the folders in your config. It doesn't close other seats' setup folders (their logins,
   settings and history), seatwise's own config and data, or the settings files that hold the hooks.
-- Inside a session, commands that change seats, folders and the guard (`seat link`, `unlink`, `enable`, `disable`,
-  `install-hooks`) are not refused as such. A session can change which seat owns a folder.
 - seatwise tells a session from you by environment variables the agent sets. A command that removes them isn't
   recognised, including where seatwise says only a person may do something.
 - The guard's variables (`SEATWISE_FORCE` and others) are only recognised when a command sets or clears them plainly.

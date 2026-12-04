@@ -27,16 +27,19 @@ setup and opens the terminal. It refuses to cross into another seat's folders.
    each `ok`, `change` or `open`), and in `choices` only what is still up to the user. Steps marked `change` (the
    seat's skills, for one) happen without asking.
 
+   Changing who owns a folder or which preset it gets is the user's alone: `--link` and `--preset` are refused
+   inside a session. When the user picks such an option, give them the command to run in their own terminal.
+
 3. Ask the user about each entry in `choices`, and nothing else. Offer its `options` with their `label`s; an option
    with `"experimental": true` turns on experimental Claude Code features (`--with experimental` is Code Mode), so
    say so. Each option's `flag` is what to add to the command; an option without a flag leaves that step as it is.
    The options are already checked: only settings Claude Code takes for that kind of session are offered. If
    `choices` is empty, go straight on.
 
-4. Run it with the chosen flags:
+4. Run it, with the chosen `--with` if any:
 
    ```sh
-   "{{seat}}" hybrid [--link] [--preset <name>] [--with <profile>]
+   "{{seat}}" hybrid [--with <profile>]
    ```
 
    When you have a tool that starts a command in a terminal tab inside the app this session runs in (the Claude
