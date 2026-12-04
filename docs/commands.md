@@ -318,7 +318,8 @@ seat 'acme': hooks installed in /Users/you/.claude-acme/settings.json (enforceme
 seat 'personal': hooks installed in /Users/you/.claude-personal/settings.json (enforcement: warn)
 ```
 
-On a `strict` seat, the hooks stop the session from:
+On a `strict` seat, the hooks refuse the following when written plainly
+([what gets past](limits.md#limits-what-is-enforced-and-what-isnt)):
 
 - reading, editing or searching another seat's folders, through Claude's own tools or a shell command;
 - running a shell command that sets or clears the guard's variables, such as `SEATWISE_FORCE=1 claude -p hi` or
@@ -359,8 +360,8 @@ a check in a script.
 
 ## Sandboxes
 
-The folder guard catches mistakes. For a hard boundary, give a seat a sandbox: seatwise keeps it in the agent's own
-sandbox setting, so the operating system enforces it.
+The folder guard catches mistakes. A sandbox limits what a seat's session can write, using
+the agent's own sandbox setting. It doesn't stop the session reading other seats' files.
 
 | Level | Claude Code | Codex |
 |---|---|---|
@@ -388,12 +389,14 @@ $ seat sandbox frontier write        # or read, full, off
 - **Kept in the agent's settings.** For Claude Code that is the `sandbox` block of the seat's `settings.json`. In the
   sandbox, Bash commands run without a permission prompt and can't be retried outside it. For Codex it is
   `sandbox_mode` in its `config.toml`. The desktop app and tools that start the agent get it too.
-- **Beats project and local settings.** `seat run` passes the level again with every Claude Code session, after presets
-  and `--with` profiles, so they can't loosen it.
+- **Passed again at every start.** `seat run` passes the level with every Claude Code session, after presets and
+  `--with` profiles. Sandbox settings seatwise doesn't pass, such as a project's list of commands excluded from the
+  sandbox, still apply.
 - **Nothing you set yourself is lost.** Unset, the agent's own sandbox setting is left alone. Set `off`, or remove the
   level, and seatwise takes back exactly what it wrote. Your own settings, such as allowed network hosts, stay.
-- **It fails closed.** A seat whose sandbox can't be written doesn't start. `seat doctor` reports a seat whose settings
-  don't match, and `--fix` puts them back.
+- **Settings are checked.** A seat whose sandbox settings can't be written doesn't start. `seat doctor` reports a seat
+  whose settings don't match, and `--fix` puts them back. This is about the settings only: seatwise doesn't tell Claude
+  Code to refuse to run where its sandbox can't start (native Windows has none).
 - **Only a person changes it.** `seat sandbox <seat> <level>` is refused from inside a session. A team seat that needs
   more can ask with the `request` tool (see [Requests](teams.md#requests)).
 - **The sandbox is the agent's.** Claude Code's sandbox covers Bash and the commands it starts. Its file tools follow
@@ -751,8 +754,9 @@ one session at a time, in its `--settings`: the [operation log](presets.md#loggi
 ## Codex (ChatGPT) seats
 
 A seat with `agent = "codex"` runs the Codex CLI with its own `CODEX_HOME` (its `auth.json` and `config.toml`).
-Folders, enforcement and link handling work the same; hooks go to `hooks.json`, and Codex asks you to approve them once
-in `/hooks`. The tool hook scans every path in Codex's tool input, including `apply_patch` file headers. `seat list`
+Folders and link handling work the same; hooks go to `hooks.json`, and Codex asks you to approve them once
+in `/hooks`. Enforcement doesn't work the same: by Codex's documentation its hooks can't ask, so under `warn` the call
+runs. The tool hook scans every path in Codex's tool input, including `apply_patch` file headers. `seat list`
 shows the ChatGPT plan, or "API key" for a seat signed in with an OpenAI API key (seatwise only checks that a key is
 there; it never reads or keeps it). An API-key login has no account to pin, so the org and email checks don't apply to
 it. Usage profiles and `seat usage` are Claude Code only. The exact Codex hook input is not yet checked against a real

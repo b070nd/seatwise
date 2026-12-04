@@ -7,18 +7,19 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
 
 ## What it protects
 
-- **Folders.** With enforcement on (`warn` or `strict`), the `PreToolUse` hook checks every file tool call (Read, Edit,
-  Write, Glob, Grep, LS, NotebookEdit) exactly, including nested folders and symlinks, and scans shell commands for
-  absolute and home-relative paths. `warn` asks you first; `strict` blocks.
-- **Fail closed.** A guarded seat starts only with its hooks in place. Missing or outdated hooks (another `seat`
+- **Folders.** With enforcement on (`warn` or `strict`), the `PreToolUse` hook checks file tool calls (Read, Edit,
+  Write, Glob, Grep, LS, NotebookEdit) against the folders, nested ones included, and scans shell commands for absolute
+  and home-relative paths. On Claude Code, `warn` asks you first; `strict` blocks. It is not complete: see
+  [Limits](limits.md#limits-what-is-enforced-and-what-isnt).
+- **Checked at start.** A guarded seat starts only with its hooks in place. Missing or outdated hooks (another `seat`
   binary, seat name or hook contract) are put back before the session starts; a `strict` seat whose hooks can't be
-  put back doesn't start.
-- **No way out from inside a session.** `SEATWISE_FORCE=1` gets one start past the start checks (to run `/login` on a
+  put back doesn't start. This covers the start only: a hook that later fails to run doesn't stop the call.
+- **Guard variables.** `SEATWISE_FORCE=1` gets one start past the start checks (to run `/login` on a
   seat signed into the wrong org), and only when typed in a terminal: inside an agent session, in a hook, or without
   a terminal it is ignored, and the hooks of a forced session still check it. The tool hook treats a shell command
   that sets or clears `SEATWISE_FORCE`, `SEATWISE_SEAT`, `SEATWISE_CONFIG`, `SEATWISE_REVEAL`, `CLAUDE_CONFIG_DIR` or
   `CODEX_HOME` (`VAR=1 claude`, `env -u`, `export`, `unset`, `bash -c '...'`, PowerShell's `$env:`) like a reach
-  into another seat's folder.
+  into another seat's folder. It reads the command as written, so other ways of writing it get past.
 - **Environment.** Logins and identities from whatever started seatwise (`ANTHROPIC_API_KEY`, `*_TOKEN`,
   `CLAUDE_CODE_ACCOUNT_UUID`, `CLAUDE_CODE_USER_EMAIL`, `CLAUDE_CODE_ORGANIZATION_UUID`, ...) never reach the agent,
   nor the other agent's config folder. Started from inside an agent session (a desktop Code session, for one), none
@@ -74,7 +75,7 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   the agent's own sandbox setting (Claude Code's `sandbox` settings, Codex's `sandbox_mode`) and passed again with every
   Claude Code session, after presets and profiles. A seat whose sandbox can't be written doesn't start. The boundary is
   the agent's: Claude Code's sandbox covers Bash and the commands it starts, and `read` also denies its file-writing
-  tools.
+  tools. The levels limit writing, not reading.
 - **Secrets.** Vault secrets live in the macOS keychain (elsewhere in a file only you can read). They are passed to
   `security` as hex on its standard input, never on a command line.
   - They are filled in only when a connector starts, in that connector's environment.
@@ -83,18 +84,20 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
 ## What it does not protect against
 
 seatwise is built against mistakes and against an agent wandering off: a session on the wrong account, in the wrong
-folder, or reaching into another seat's files, and an agent trying to switch seats or lift the guard from inside its
-session. It does not protect against:
+folder, or reaching into another seat's folders. It is not built to stop a session that is trying to get around the
+guard. It does not protect against:
 
-- **A hostile program.** The guard is not a sandbox. Give a seat a sandbox (`seat sandbox`), the agent's own, for a
-  hard boundary.
-- **Shell commands that hide paths.** Relative paths (`../other`) and paths built at runtime are not caught.
+- **A hostile program, or a session working against the guard.** The guard is not a sandbox. A sandbox
+  (`seat sandbox`), the agent's own, limits what commands can write; it doesn't stop them reading.
+- **Everything the hooks don't see or can't read**, such as relative or runtime-built shell paths, MCP tools, other
+  seats' setup folders and a hook that fails to run. The list is in [Limits](limits.md#limits-what-is-enforced-and-what-isnt).
 - **The agent binary.** seatwise trusts the `claude` and `codex` it finds on `PATH` (or in `SEATWISE_CLAUDE` /
   `SEATWISE_CODEX`). It doesn't verify them.
 - **The network.** Sessions can reach any host the agent can.
 - **Other programs, and you.** Anything other than the agent sessions can open any folder.
-- **Anyone who can edit** seatwise's config, a seat's settings files or the `seat` binary. They can change or remove
-  the hooks. A guarded seat puts them back on its next start, but a running session isn't watched.
+- **Anyone who can edit** seatwise's config, a seat's settings files or the `seat` binary, a session included: the
+  guard doesn't close these files. They can change or remove the hooks. A guarded seat puts them back on its next start,
+  but a running session isn't watched.
 - **Messages between sessions.** Claude Code's session messaging is scoped to the operating-system user, not to
   the seat, so a session of one seat can send a message into another seat's session. The guard doesn't see it.
   `"crossSessionInbound": "hold"` in a seat's settings.json holds such messages with a notice (`"refuse"` drops
