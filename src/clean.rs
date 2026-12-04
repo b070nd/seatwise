@@ -3,7 +3,7 @@
 //! data only gives up the session folders of projects that are gone, and only with `--stale`.
 
 use crate::config::{Agent, Config, Seat};
-use crate::{board, desktop, init, machine, paths, runlog, sentinel, usage};
+use crate::{board, desktop, folders, init, machine, paths, runlog, sentinel, usage};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -789,9 +789,43 @@ impl Prune {
     }
 }
 
+/// Refuse the settings that are an agent's or a seat's own rather than a project's: the home folder's, and anything
+/// that is, or links, into one of their folders.
+fn only_a_project(cfg: &Config, project: &Path) -> Result<()> {
+    let home = paths::home();
+    let cwd = std::env::current_dir()?;
+    let resolved = |p: &Path| folders::key(&folders::normalize(p, &cwd));
+    let at = folders::normalize(project, &cwd);
+    let file = resolved(&at.join(".claude/settings.local.json"));
+    let variables = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let own = [home.join(".claude"), home.join(".codex")]
+        .into_iter()
+        .chain(cfg.seats.iter().map(Seat::config_dir))
+        .chain(variables)
+        .any(|dir| {
+            let dir = resolved(&dir);
+            file.starts_with(&dir) || folders::key(&at).starts_with(&dir)
+        });
+    if own || folders::key(&at) == resolved(&home) {
+        bail!(
+            "{} isn't a project: seat clean never rewrites the home folder's, an agent's or a seat's own settings",
+            paths::contract(project)
+        );
+    }
+    Ok(())
+}
+
 /// Look at a project's `.claude/settings.local.json`.
-pub fn prune_plan(project: &Path) -> Result<Prune> {
-    let file = project.join(".claude/settings.local.json");
+pub fn prune_plan(cfg: &Config, project: &Path) -> Result<Prune> {
+    only_a_project(cfg, project)?;
+    read_plan(project.join(".claude/settings.local.json"))
+}
+
+fn read_plan(file: PathBuf) -> Result<Prune> {
     let text = std::fs::read_to_string(&file)
         .with_context(|| format!("no {} to prune", paths::contract(&file)))?;
     let json: serde_json::Value = serde_json::from_str(&text)
@@ -843,12 +877,7 @@ pub fn prune_apply(plan: &Prune) -> Result<PathBuf> {
     let text = std::fs::read_to_string(&plan.file)?;
     let mut json: serde_json::Value = serde_json::from_str(&text)?;
     // Changed since it was shown: show it again rather than drop what wasn't shown.
-    let now = prune_plan(
-        plan.file
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or(Path::new(".")),
-    )?;
+    let now = read_plan(plan.file.clone())?;
     if now.kept != plan.kept || now.rules != plan.rules {
         bail!(
             "{} changed since it was read; run it again",

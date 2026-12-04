@@ -61,7 +61,9 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   those.
 
 - **Cleaning up.** `seat clean` only reports. `--apply` renames into the trash, only inside your home folder, never
-  `~/.claude` or `~/.codex`, and is refused from a session. It reads sizes from file metadata. `--keychain` lists item
+  `~/.claude` or `~/.codex`, and is refused from a session. `--project` rewrites one project's
+  `.claude/settings.local.json` and refuses the home folder and anything in, or linked into, `~/.claude`, `~/.codex`
+  or a seat's config folder. It reads sizes from file metadata. `--keychain` lists item
   attributes (`security dump-keychain` without `-d`), keeps only the names of Claude Code's login items, and never
   reads a secret or removes an item.
 - **Teams.** With roles in the config, seats exchange only what the team tools carry: messages, tasks and the

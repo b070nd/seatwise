@@ -266,7 +266,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             let cfg = Config::load()?;
             if let Some(dir) = project {
                 let dir = seatwise::paths::expand(&dir.to_string_lossy());
-                let plan = seatwise::clean::prune_plan(&dir)?;
+                let plan = seatwise::clean::prune_plan(&cfg, &dir)?;
                 if json {
                     outln!(
                         "{}",

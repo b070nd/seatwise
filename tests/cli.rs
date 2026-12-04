@@ -2200,6 +2200,44 @@ fn clean_apply_is_a_persons_to_run_and_asks_first() {
 
 #[cfg(unix)]
 #[test]
+fn clean_project_never_rewrites_the_home_folders_or_a_seats_own_settings() {
+    let e = setup();
+    let allow = r#"{"permissions":{"allow":["Bash(git status)"]}}"#;
+    for dir in [".claude", ".seat-a/.claude", "linked"] {
+        fs::create_dir_all(e.home.join(dir)).unwrap();
+    }
+    let own = [
+        e.home.join(".claude/settings.local.json"),
+        e.home.join(".seat-a/.claude/settings.local.json"),
+    ];
+    for file in &own {
+        fs::write(file, allow).unwrap();
+    }
+    std::os::unix::fs::symlink(e.home.join(".claude"), e.home.join("linked/.claude")).unwrap();
+    for (dir, project) in [
+        ("", "~"),
+        ("", "."),
+        ("start", ".."),
+        ("", "~/.seat-a"),
+        ("", "~/linked"),
+    ] {
+        let o = e
+            .seat(dir, &["clean", "--project", project, "--apply", "--yes"])
+            .output()
+            .unwrap();
+        assert!(
+            !o.status.success() && text(&o).contains("never rewrites"),
+            "{project}: {}",
+            text(&o)
+        );
+    }
+    for file in &own {
+        assert_eq!(read(file), allow);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn clean_project_prunes_a_piled_up_allow_list_and_keeps_the_rest() {
     let e = setup();
     let local = e.home.join("old/.claude/settings.local.json");

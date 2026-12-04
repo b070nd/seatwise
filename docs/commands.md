@@ -120,6 +120,7 @@ seat clean --project ~/old      # what pruning a project's allow list would drop
 - `--project <dir>` is for the allow list a project collects one "always allow" at a time, which the sentinel's
   `allow-list` rule flags. It drops the exact Bash commands and repeated rules from `.claude/settings.local.json`,
   keeps prefix rules (`Bash(cargo test:*)`) and every other setting, and puts the file as it was in the trash first.
+  The home folder, `~/.claude`, `~/.codex` and a seat's config folder are not projects and are refused.
   The rewritten file has its keys in alphabetical order. Claude Code asks again for the commands it dropped.
 
 ## Give folders to seats
