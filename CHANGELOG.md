@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-04
+seatwise stops taking damaged or deleted files to mean "nothing there": its records are reported when they can't be
+read and are replaced whole, and what it says about idle seats and old sessions allows for Claude Code deleting
+transcripts. Nothing new about the guard has been seen in a live session yet.
+
 ### Changed
 - seatwise's own records follow one rule: only a missing file reads as empty; a damaged or unreadable one is reported
   (`seat doctor` names it) and left as it is. Files are replaced whole, never written in place, and records two
