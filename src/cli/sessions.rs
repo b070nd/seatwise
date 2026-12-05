@@ -243,7 +243,8 @@ pub(crate) fn run_handoff(cmd: HandoffCmd, exe: &std::path::Path) -> Result<()> 
                 Ok(())
             }
         }
-        HandoffCmd::Watch { id, interval } => {
+        HandoffCmd::Watch { id, interval, wait } => {
+            let begun = std::time::Instant::now();
             let mut seen = None;
             let mut calls: Vec<String> = Vec::new();
             loop {
@@ -268,6 +269,13 @@ pub(crate) fn run_handoff(cmd: HandoffCmd, exe: &std::path::Path) -> Result<()> 
                     outln!("summary: `seat handoff show {id}`");
                     return Ok(());
                 }
+                // Nothing will ever change by itself if no session was started with it.
+                if wait > 0 && !h.started() && begun.elapsed().as_secs() >= wait {
+                    bail!(
+                        "handoff {id} hasn't started after {wait} s: run the line `seat handoff start` printed, \
+                         or `seat handoff close {id}`. `--wait 0` waits without a limit"
+                    );
+                }
                 std::thread::sleep(std::time::Duration::from_secs(interval.max(1)));
             }
         }
@@ -285,7 +293,13 @@ pub(crate) fn run_handoff(cmd: HandoffCmd, exe: &std::path::Path) -> Result<()> 
                 (None, None) => bail!("say what to add: a message, or --brief-file"),
             };
             let file = handoff::reply(&h, &text)?;
-            if handoff::live(&h) {
+            let live = handoff::live(&h).map_err(|e| {
+                e.context(format!(
+                    "the follow-up is written to {}; whether the session still runs is unknown",
+                    file.display()
+                ))
+            })?;
+            if live {
                 outln!(
                     "the session still runs: send it (SendMessage to \"{id}\", or type it there):\n\
                      Read {} and continue the handoff.",

@@ -161,12 +161,21 @@ What this gives you:
   [Sandboxes](commands.md#sandboxes)). A worker's prompt names its sandbox and tells it to ask rather than work around it.
 - **Unattended workers.** `seat team work <seat>` claims the seat's waiting tasks one at a time. It runs the seat's
   CLI on each one, without anyone typing, in the task's folder. A session that ends without finishing its task fails
-  it, so whoever handed it over hears back. Nobody is there to approve anything, so say what the sessions may do:
-  `--permission-mode acceptEdits` for Claude Code, or `permissions.defaultMode` in the seat's preset; for Codex,
+  it, so whoever handed it over hears back (for a killed worker or a restart, see the next point). Nobody is there to
+  approve anything, so say what the sessions may do: `--permission-mode acceptEdits` for Claude Code, or `permissions.defaultMode` in the seat's preset; for Codex,
   `-- --sandbox workspace-write`. Without `acceptEdits`, `auto` or `bypassPermissions` (or such a default), `work`
   warns that edits will be refused. seatwise adds no permission on its own. Other agent flags go after `--`. With
   [`[headroom] hint = true`](presets.md#a-seat-with-headroom), a seat near its limit that claims a task is told who
   else it is addressed to and has room. The claim stands.
+- **A claim ends with its processes.** A claim records what it rests on: for `seat team work`, the worker and the
+  session it started; for a session's own claim, its team tool server and the agent that started that server. While
+  any of them runs, the task stays claimed, however long it is quiet. Once all are gone, the task is recorded as failed
+  and whoever handed it over hears back: the next `seat team work`, `seat team tasks` or look at the board by a seat
+  records it, and `seat doctor` names it before then. The same seat may claim it again, as a resumed session does,
+  until someone reopens, reassigns or cancels it. A process list that can't be read proves nothing. A claim with no
+  record (made by 0.18.0 or earlier, or while the processes couldn't be listed) is left to you: `seat doctor` names it
+  while its seat has no session running, and `seat team reopen <id>` puts it back. A session that is open but has
+  forgotten its task keeps it too. That the agent itself starts the tool server hasn't been checked in a live session.
 - **A worktree per task.** `seat team work <seat> --worktree` runs each task in a git worktree of its own,
   `<repository>/.worktrees/<task>` on the branch `seat/<task>`, made from the commit the task's repository is on. The
   session starts in the same subfolder as the task's folder and is asked to commit there (unless seatwise is to, below). `acceptEdits` alone doesn't

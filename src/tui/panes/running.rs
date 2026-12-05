@@ -29,12 +29,21 @@ fn desktop_word(c: &Ctx, s: &Seat) -> (&'static str, Health) {
         return ("no desktop", Health::Off);
     }
     match desktop_of(c, s) {
+        None if c.snap.unlisted.is_some() => ("desktop ?", Health::Notice),
         None => ("desktop off", Health::Off),
         Some(i) if desktop::problem(c.cfg, s, i, c.exe).is_some() => {
             ("desktop: fix", Health::Notice)
         }
         Some(_) => ("desktop on", Health::Good),
     }
+}
+
+/// What stands where "not running" would, when the process list couldn't be read.
+fn unknown(why: &str) -> Line<'static> {
+    Line::from(Span::styled(
+        format!("  unknown: {why}"),
+        Style::new().fg(Color::Yellow),
+    ))
 }
 
 /// Windows of the desktop app that run without a seat: opened from the Dock or Finder, or relaunched by the updater.
@@ -57,12 +66,15 @@ fn seats_up(c: &Ctx) -> usize {
 
 /// The desktop app's own row: shown when its updater could be read, or a window runs without a seat.
 fn app_row(c: &Ctx) -> Option<Item> {
-    if c.snap.updater.is_none() && without_seat(c).is_empty() {
+    let unlisted = c.snap.unlisted.is_some();
+    if c.snap.updater.is_none() && without_seat(c).is_empty() && !unlisted {
         return None;
     }
     let staged = c.snap.updater.as_ref().and_then(|u| u.staged.clone());
     let plain = without_seat(c).len();
-    let (word, health) = if plain > 0 {
+    let (word, health) = if unlisted {
+        ("windows unknown".to_string(), Health::Notice)
+    } else if plain > 0 {
         (format!("{plain} without a seat"), Health::Notice)
     } else if let Some(v) = &staged {
         (format!("update {v} waits"), Health::Notice)
@@ -98,6 +110,11 @@ fn app_card(c: &Ctx) -> Vec<Line<'static>> {
             }));
         }
         None => out.push(hint("  the updater's state couldn't be read here")),
+    }
+    if let Some(why) = &c.snap.unlisted {
+        out.push(Line::default());
+        out.push(unknown(why));
+        return out;
     }
     let up = seats_up(c);
     out.push(Line::from(format!("  {up} seat window(s) running")));
@@ -207,7 +224,11 @@ impl Pane for Running {
                         Span::styled(format!("{:<10}", s.name), bold()),
                         Span::styled(format!("{word:<13}"), Style::new().fg(color(health))),
                         Span::styled(
-                            format!("{n} CLI"),
+                            if c.snap.unlisted.is_some() {
+                                "? CLI".to_string()
+                            } else {
+                                format!("{n} CLI")
+                            },
                             if n == 0 { dim() } else { Style::new() },
                         ),
                     ]),
@@ -241,6 +262,9 @@ impl Pane for Running {
             out.push(Line::from("  the desktop app is for macOS"));
         } else {
             match desktop_of(c, s) {
+                None if c.snap.unlisted.is_some() => {
+                    out.extend(c.snap.unlisted.as_deref().map(unknown));
+                }
                 None => out.push(hint("  not running: d starts it on the seat")),
                 Some(i) => {
                     out.push(Line::from(format!("  running: {}", i.label())));
@@ -255,6 +279,11 @@ impl Pane for Running {
         }
         out.push(Line::default());
         let mine: Vec<&ps::Session> = sessions_of(c, &s.name).collect();
+        if let Some(why) = &c.snap.unlisted {
+            out.push(section("CLI sessions"));
+            out.push(unknown(why));
+            return out;
+        }
         out.push(section(&format!("CLI sessions ({})", mine.len())));
         if mine.is_empty() {
             out.push(hint("  none running"));
@@ -308,7 +337,14 @@ impl Pane for Running {
             return vec![
                 Action::new('d', "start desktop", run(Act::Desktop)),
                 term,
-                Action::refuse('x', format!("seat '{name}' desktop isn't running")),
+                Action::refuse(
+                    'x',
+                    if c.snap.unlisted.is_some() {
+                        format!("whether seat '{name}' desktop runs is unknown")
+                    } else {
+                        format!("seat '{name}' desktop isn't running")
+                    },
+                ),
                 // Nothing runs: a restart is a start.
                 Action {
                     hidden: true,

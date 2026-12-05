@@ -90,6 +90,8 @@ pub struct Status {
     pub dir: Option<PathBuf>,
     /// The process `seat run --handoff` became.
     pub pid: Option<u32>,
+    /// When that process started: what tells it from a later process with the same id.
+    pub pid_started: Option<u64>,
     pub reason: Option<String>,
     pub ended_at: Option<u64>,
 }
@@ -98,6 +100,13 @@ pub struct Status {
 pub struct Handoff {
     pub meta: Meta,
     pub status: Status,
+}
+
+impl Handoff {
+    /// Whether a session was ever started with it: `seat run` records its process, and its hooks move the state.
+    pub fn started(&self) -> bool {
+        self.status.pid.is_some() || self.status.state != State::Open
+    }
 }
 
 pub fn root() -> PathBuf {
@@ -543,10 +552,11 @@ pub fn started(h: &Handoff, pid: u32) -> Result<()> {
     if h.status.state == State::Closed {
         bail!("handoff {id} is closed");
     }
-    if h.status.pid != Some(pid) && live(&h) {
+    if h.status.pid != Some(pid) && live(&h)? {
         bail!("handoff {id}'s session is already running; end it first");
     }
     h.status.pid = Some(pid);
+    h.status.pid_started = crate::ps::start_time(pid);
     h.status.reason = None;
     h.status.ended_at = None;
     if h.status.state.ended() {
@@ -933,15 +943,33 @@ fn write_summary(h: &Handoff) -> Result<()> {
     store::write(&summary_file(&h.meta.id), summary(h).as_bytes())
 }
 
-/// Whether the session's process still runs.
-pub fn live(h: &Handoff) -> bool {
+/// A session without hooks ended: the process that started it saw it exit with `code`.
+pub fn exited(id: &str, code: i32) -> Result<()> {
+    let _lock = lock(id)?;
+    let mut h = load(id)?;
+    if h.status.state == State::Closed {
+        return Ok(());
+    }
+    (h.status.state, h.status.reason) = match code {
+        0 => (State::Done, None),
+        n => (State::Stopped, Some(format!("the session exited with {n}"))),
+    };
+    h.status.ended_at = Some(now());
+    save_status(&h)?;
+    // The summary of an earlier round keeps its own file.
+    archive_summary(id);
+    write_summary(&h)
+}
+
+/// Whether the session's process still runs. An error means it can't be told.
+pub fn live(h: &Handoff) -> Result<bool> {
     let Some(pid) = h.status.pid else {
-        return false;
+        return Ok(false);
     };
     if h.status.state.ended() {
-        return false;
+        return Ok(false);
     }
-    crate::ps::runs(pid, &h.meta.id)
+    crate::ps::runs(pid, &h.meta.id, h.status.pid_started)
 }
 
 /// A session that is gone without its end hook: say so, and build the summary it didn't write.
@@ -949,7 +977,7 @@ pub fn refresh(h: Handoff) -> Result<Handoff> {
     let _lock = lock(&h.meta.id)?;
     let mut h = load(&h.meta.id)?;
     // Only a session `seat run` started has a process to look for.
-    if !h.status.state.ended() && h.status.pid.is_some() && !live(&h) {
+    if !h.status.state.ended() && h.status.pid.is_some() && matches!(live(&h), Ok(false)) {
         h.status.state = State::Stopped;
         h.status.reason = Some("no end recorded".into());
         h.status.ended_at = h.status.last_turn_at;
@@ -1030,7 +1058,7 @@ pub fn to_json(h: &Handoff) -> Value {
         "goal": h.meta.goal,
         "state": h.status.state,
         "reason": h.status.reason,
-        "live": live(h),
+        "live": live(h).ok(),
         "turns": h.status.turns,
         "created": h.meta.created,
         "last_turn_at": h.status.last_turn_at,
@@ -1116,7 +1144,7 @@ pub fn close(h: Handoff, remove_worktree: bool) -> Result<Vec<String>> {
     // Held to the end, and read again under it: a session may have started since the caller looked.
     let _lock = lock(&id)?;
     let mut h = load(&id)?;
-    if live(&h) {
+    if live(&h)? {
         bail!("handoff {id}'s session is still running; end it first");
     }
     let mut out = Vec::new();
@@ -1172,6 +1200,7 @@ pub fn close(h: Handoff, remove_worktree: bool) -> Result<Vec<String>> {
         }
         h.status.state = State::Closed;
         h.status.pid = None;
+        h.status.pid_started = None;
         save_status(&h)?;
     }
     out.push(format!("handoff {id} closed"));

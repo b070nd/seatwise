@@ -175,17 +175,17 @@ fn identity_health(i: &Identity) -> Health {
     match i {
         Identity::Ok => Health::Good,
         Identity::Unpinned | Identity::SignedOut => Health::Notice,
-        Identity::LoggedOut | Identity::Wrong(_) => Health::Bad,
+        Identity::LoggedOut | Identity::Wrong(_) | Identity::Unreadable(_) => Health::Bad,
     }
 }
 
 /// Everything about one seat. `desktop` is the running desktop instances (`desktop::running`), looked up once by the
-/// caller for all seats.
+/// caller for all seats; `None` when that couldn't be told.
 pub fn seat(
     cfg: &Config,
     seat: &Seat,
     exe: &Path,
-    desktop: &[crate::desktop::Instance],
+    desktop: Option<&[crate::desktop::Instance]>,
 ) -> SeatView {
     let st = SeatStatus::of(cfg, seat, exe);
     let enabled = cfg.is_enabled(seat);
@@ -212,6 +212,9 @@ pub fn seat(
                 Identity::SignedOut => "signed out (`seat login`)".to_string(),
                 Identity::LoggedOut => "login gone (`seat login`)".to_string(),
                 Identity::Wrong(_) => "signed into the wrong account".to_string(),
+                Identity::Unreadable(_) => {
+                    "unknown: its state file can't be read (`seat doctor`)".to_string()
+                }
             },
             id_health,
         ),
@@ -260,19 +263,25 @@ pub fn seat(
         },
     ];
     if seat.agent == Agent::Claude && cfg!(target_os = "macos") {
-        let mine = desktop
-            .iter()
-            .find(|i| i.seat.as_deref() == Some(seat.name.as_str()));
+        let mine = desktop.map(|d| {
+            d.iter()
+                .find(|i| i.seat.as_deref() == Some(seat.name.as_str()))
+        });
         facts.push(match mine {
-            Some(i) => fact(
+            Some(Some(i)) => fact(
                 "desktop",
                 format!("running since {}", i.started),
                 Health::Good,
             ),
-            None => fact(
+            Some(None) => fact(
                 "desktop",
                 format!("not running (`seat desktop {}`)", seat.name),
                 Health::Off,
+            ),
+            None => fact(
+                "desktop",
+                "unknown: the process list couldn't be read",
+                Health::Notice,
             ),
         });
     }
@@ -282,6 +291,7 @@ pub fn seat(
         let worst = id_health.min(hooks_health);
         let status = match (&st.identity, worst) {
             (Identity::Wrong(_), _) => "wrong account",
+            (Identity::Unreadable(_), _) => "account unknown",
             (Identity::LoggedOut, _) | (Identity::SignedOut, _) => "signed out",
             (_, Health::Bad) if st.hooks == crate::claude::HookState::Stale => "hooks outdated",
             (_, Health::Bad) => "hooks missing",
@@ -309,10 +319,10 @@ pub fn seat(
 
 /// Every seat, in config order.
 pub fn seats(cfg: &Config, exe: &Path) -> Vec<SeatView> {
-    let desktop = crate::desktop::running(cfg);
+    let desktop = crate::desktop::running(cfg).ok();
     cfg.seats
         .iter()
-        .map(|s| seat(cfg, s, exe, &desktop))
+        .map(|s| seat(cfg, s, exe, desktop.as_deref()))
         .collect()
 }
 
@@ -415,7 +425,7 @@ mod tests {
         );
         assert_eq!(p.last_used.as_deref(), Some("just now"));
         assert_eq!(p.health, Health::Good);
-        let v = seat_text(&super::seat(&cfg, seat, Path::new("/x/seat"), &[]));
+        let v = seat_text(&super::seat(&cfg, seat, Path::new("/x/seat"), Some(&[])));
         assert!(
             v.contains("w · claude") && v.contains("build (session)"),
             "{v}"

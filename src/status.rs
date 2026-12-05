@@ -14,6 +14,8 @@ pub enum Identity {
     Unpinned,
     Ok,
     Wrong(String),
+    /// The file that records the account can't be read: neither signed in nor out.
+    Unreadable(String),
 }
 
 pub struct SeatStatus<'a> {
@@ -26,12 +28,15 @@ pub struct SeatStatus<'a> {
 
 impl<'a> SeatStatus<'a> {
     pub fn of(cfg: &Config, seat: &'a Seat, exe: &Path) -> Self {
-        let account = claude::read_account(seat);
+        let read = claude::account(seat);
+        let unreadable = read.as_ref().err().map(|e| format!("{e:#}"));
+        let account = read.ok().flatten();
         // A Claude Code seat can keep its account in `.claude.json` after its login is gone.
         let logged_out = account.is_some()
             && seat.agent == crate::config::Agent::Claude
             && !crate::usage::has_login(seat);
         let identity = match &account {
+            _ if unreadable.is_some() => Identity::Unreadable(unreadable.unwrap_or_default()),
             Some(_) if logged_out => Identity::LoggedOut,
             None => Identity::SignedOut,
             Some(_) if seat.org_uuid.is_none() && seat.email.is_none() => Identity::Unpinned,
@@ -61,8 +66,10 @@ impl<'a> SeatStatus<'a> {
     }
 
     pub fn account_label(&self) -> String {
-        if self.identity == Identity::LoggedOut {
-            return "signed out (login gone)".into();
+        match self.identity {
+            Identity::LoggedOut => return "signed out (login gone)".into(),
+            Identity::Unreadable(_) => return "unknown (unreadable)".into(),
+            _ => {}
         }
         match &self.account {
             None => "signed out".into(),
@@ -104,6 +111,7 @@ impl<'a> SeatStatus<'a> {
             Identity::Unpinned => "not pinned",
             Identity::Ok => "ok",
             Identity::Wrong(_) => "WRONG",
+            Identity::Unreadable(_) => "UNKNOWN",
         }
     }
 

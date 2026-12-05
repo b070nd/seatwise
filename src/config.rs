@@ -585,6 +585,38 @@ fn newer_setting_hint(e: anyhow::Error) -> anyhow::Error {
     ))
 }
 
+/// A parse error that says where and why without repeating what the file holds. It reaches agents and logs, and a
+/// config that doesn't parse can't say which of its values are account identifiers.
+fn unquoted(e: &toml::de::Error, text: &str) -> anyhow::Error {
+    let mut said = without_values(e.message());
+    if let Some(before) = e.span().and_then(|s| text.get(..s.start)) {
+        let line = before.matches('\n').count() + 1;
+        let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+        said = format!("line {line}, column {column}: {said}");
+    }
+    anyhow::anyhow!(said)
+}
+
+/// The parser's message with the values it repeats left out: text in double quotes, and the name of an unknown variant.
+fn without_values(message: &str) -> String {
+    let mut out = String::new();
+    let mut rest = message;
+    if let Some((_, after)) = rest.split_once("unknown variant `")
+        && let Some((_, tail)) = after.split_once("`, expected")
+    {
+        out.push_str("unknown variant, expected");
+        rest = tail;
+    }
+    // `expected `"`` names a quote character; only a pair with text between is a value.
+    while let Some((before, after)) = rest.split_once("string \"") {
+        out.push_str(before);
+        out.push_str("string \"…\"");
+        rest = after.rsplit_once('"').map_or("", |(_, tail)| tail);
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Bring a config written for an older format up to [`CONFIG_VERSION`] (in memory; the file is left as it is), and
 /// refuse one written by a newer seatwise: its meaning can't be guessed, and reading it anyway could weaken the
 /// isolation it asks for. Each future format change adds one step here.
@@ -932,8 +964,14 @@ impl Config {
 
     /// A config from its text: parsed, migrated to [`CONFIG_VERSION`] and checked.
     pub fn parse(text: &str) -> Result<Self> {
-        let raw: toml::Table = toml::from_str(text).context("parsing")?;
-        let cfg: Config = migrate(raw)?.try_into().context("parsing")?;
+        let raw: toml::Table = toml::from_str(text)
+            .map_err(|e| unquoted(&e, text))
+            .context("parsing")?;
+        let cfg: Config = migrate(raw)?
+            .try_into()
+            // Only an error from the text itself says where in it.
+            .map_err(|e| unquoted(&toml::from_str::<Config>(text).err().unwrap_or(e), text))
+            .context("parsing")?;
         cfg.validate().context("checking")?;
         Ok(cfg)
     }

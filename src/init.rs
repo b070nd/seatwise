@@ -89,7 +89,8 @@ pub fn discover() -> Vec<Found> {
     let mut seen = HashSet::new();
     let mut names = HashSet::new();
     let mut out = Vec::new();
-    let desktop = crate::desktop::running_default_app();
+    // Only a hint for the config written: `seat doctor` looks again and says when it can't.
+    let desktop = crate::desktop::running_default_app().unwrap_or_default();
     for dir in dirs {
         if !seen.insert(key_string(&dir)) || !looks_like_config(&dir) {
             continue;

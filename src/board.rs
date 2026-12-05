@@ -149,16 +149,16 @@ pub fn unread_count(seat: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// The unread messages, now marked read.
-pub fn take(seat: &str) -> Result<Vec<Message>> {
-    let msgs = unread(seat);
+/// Marks `msgs` read. Only for messages that have reached their reader: a message left unread is shown again, one
+/// marked too early is lost.
+pub fn mark_read(seat: &str, msgs: &[Message]) -> Result<()> {
     let read = mailbox(seat).join("read");
     std::fs::create_dir_all(&read)?;
-    for m in &msgs {
+    for m in msgs {
         let name = format!("{}.json", file(&m.id));
         let _ = std::fs::rename(mailbox(seat).join("new").join(&name), read.join(&name));
     }
-    Ok(msgs)
+    Ok(())
 }
 
 /// The last `n` messages already read.
@@ -219,10 +219,51 @@ pub struct Task {
     /// The seat that claimed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The processes the claim rests on: a `seat team work` worker and the session it started, or a session's tool
+    /// server and its agent. Empty when they couldn't be told, which leaves the claim to people.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_by: Vec<Holder>,
+    /// The seat whose claim was recorded failed because those processes were gone. It may claim the task again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
     pub at: u64,
     pub updated: u64,
+}
+
+/// A process working on a claimed task.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Holder {
+    /// The seat it claimed the task for.
+    pub seat: String,
+    pub pid: u32,
+    /// When it started: a process id is handed out again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
+}
+
+impl Holder {
+    pub fn of(seat: &str, pid: u32) -> Holder {
+        Holder {
+            seat: seat.into(),
+            pid,
+            started: crate::ps::start_time(pid),
+        }
+    }
+}
+
+impl Task {
+    /// Claimed, and none of the processes the claim rests on is there any more. A process list that can't be read
+    /// proves nothing.
+    pub fn abandoned(&self) -> bool {
+        self.status == Status::Claimed
+            && !self.held_by.is_empty()
+            && self.held_by.iter().all(|h| {
+                self.owner.as_ref() == Some(&h.seat)
+                    && matches!(crate::ps::alive(h.pid, h.started), Ok(false))
+            })
+    }
 }
 
 fn tasks_dir() -> PathBuf {

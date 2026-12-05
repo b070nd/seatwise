@@ -3,7 +3,9 @@
 //! A preset combines usage profiles (in order) and its own settings. A folder group gives a preset to its folders,
 //! and the longest matching group path wins, as with seat ownership. The result reaches a session one of two ways:
 //! - `session`: passed as `--settings` when seatwise starts it; nothing on disk changes.
-//! - `project`: written into the project's `.claude/settings.local.json`, so a plain `claude` gets it too.
+//! - `project`: written into the project's `.claude/settings.local.json`, so a plain `claude` gets it too. What it
+//!   changed there is on record, and a Claude seat's start in that project takes it back once the preset no longer
+//!   applies as `project` to the folder it was written from.
 //!
 //! Claude Code reads settings from several layers (user, project, local, command line); `explain` shows the result
 //! and which layer set each value. A fingerprint of what seatwise adds tells sessions apart in `seat ps`.
@@ -12,7 +14,7 @@ use crate::config::{Agent, Apply, Config, Group, NONE, Seat};
 use crate::folders::{key, normalize};
 use crate::paths;
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -232,26 +234,195 @@ pub fn add_hook(session: &mut Value, event: &str, entry: Value) {
     }
 }
 
-/// `apply = "project"`: merge the preset into `<root>/.claude/settings.local.json`. Returns whether it changed.
-pub fn write_project(root: &Path, preset: &Value) -> Result<bool> {
-    let path = root.join(".claude").join("settings.local.json");
-    let mut s = crate::store::read_settings(&path)?;
-    let before = s.clone();
-    merge_deep(&mut s, preset);
-    if s == before {
-        return Ok(false);
-    }
-    crate::store::write_json(&path, &s)?;
-    Ok(true)
+/// One write of a preset into a project's local settings: what it put in, and what was in those places before.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Write {
+    added: Value,
+    before: Value,
 }
 
-/// Whether every value the preset sets is already in `settings` (for drift checks).
+/// What seatwise's preset changed in one project's `settings.local.json`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Written {
+    /// The folder it was written for: the preset is taken back once it no longer applies there as `project`.
+    from: PathBuf,
+    /// Newest first. Two only while a write is under way: if it is cut short, both are taken back.
+    writes: Vec<Write>,
+}
+
+fn record_file(root: &Path) -> PathBuf {
+    let name: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    paths::data_dir()
+        .join("preset")
+        .join(format!("{name}.json"))
+}
+
+/// What a start did to the project's local settings.
+pub enum Change {
+    Written(PathBuf),
+    TakenBack(PathBuf),
+}
+
+/// Bring `<root>/.claude/settings.local.json` in line for a Claude seat starting in `cwd`: write an `apply = "project"`
+/// preset into it, or take back one that no longer applies where it was written from.
+pub fn settle_project(
+    cfg: &Config,
+    seat: &Seat,
+    cwd: &Path,
+    resolved: &Resolved,
+) -> Result<Option<Change>> {
+    if seat.agent != Agent::Claude {
+        return Ok(None);
+    }
+    let root = project_root(cwd);
+    let record = record_file(&root);
+    let as_project = |r: &Resolved| r.preset.is_some() && r.apply == Apply::Project;
+    if as_project(resolved) {
+        let changed = write_project(&root, cwd, &resolved.settings, &record)?;
+        return Ok(changed.map(Change::Written));
+    }
+    if !record.exists() {
+        return Ok(None);
+    }
+    let _lock = crate::store::lock(&record)?;
+    let Some(w) = crate::store::read_json::<Written>(&record)? else {
+        return Ok(None);
+    };
+    if as_project(&resolve(cfg, seat, &w.from)) {
+        return Ok(None);
+    }
+    let path = local_settings(&root);
+    let mut changed = false;
+    if path.try_exists()? {
+        let mut s = crate::store::read_settings(&path)?;
+        let before = s.clone();
+        take_back(&mut s, &w.writes);
+        changed = s != before;
+        if changed {
+            crate::store::write_json(&path, &s)?;
+        }
+    }
+    std::fs::remove_file(&record)?;
+    Ok(changed.then_some(Change::TakenBack(path)))
+}
+
+fn local_settings(root: &Path) -> PathBuf {
+    root.join(".claude").join("settings.local.json")
+}
+
+/// Merge the preset into the project's local settings, from what was there without the last one. Lists get its items
+/// added, as Claude Code combines them across layers, so the rules approved in that file stay. Returns the file if it
+/// changed.
+fn write_project(
+    root: &Path,
+    from: &Path,
+    preset: &Value,
+    record: &Path,
+) -> Result<Option<PathBuf>> {
+    let path = local_settings(root);
+    let _lock = crate::store::lock(record)?;
+    let old: Written = crate::store::read_json(record)?.unwrap_or_default();
+    let now = crate::store::read_settings(&path)?;
+    let mut base = now.clone();
+    take_back(&mut base, &old.writes);
+    let mut preset = preset.clone();
+    if let Some(o) = preset.as_object_mut() {
+        o.remove("hooks");
+    }
+    let added = crate::sandbox::missing(&base, &preset);
+    let mut s = base.clone();
+    crate::sandbox::add(&mut s, &preset);
+    let new = (!added.is_null()).then(|| Write {
+        before: before_of(&base, &added),
+        added,
+    });
+    let mut w = Written {
+        from: from.to_path_buf(),
+        writes: new.iter().cloned().collect(),
+    };
+    let changed = s != now;
+    if changed {
+        // On record before it is written, together with what it replaces.
+        w.writes
+            .extend(old.writes.into_iter().filter(|o| Some(o) != new.as_ref()));
+        crate::store::write_json(record, &serde_json::to_value(&w)?)?;
+        crate::store::write_json(&path, &s)?;
+        w.writes.truncate(usize::from(new.is_some()));
+    }
+    if w.writes.is_empty() {
+        match std::fs::remove_file(record) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    } else {
+        crate::store::write_json(record, &serde_json::to_value(&w)?)?;
+    }
+    Ok(changed.then_some(path))
+}
+
+/// What `have` holds in the places `added` is about to change.
+fn before_of(have: &Value, added: &Value) -> Value {
+    let (Some(h), Some(a)) = (have.as_object(), added.as_object()) else {
+        return have.clone();
+    };
+    a.iter()
+        .filter_map(|(k, v)| h.get(k).map(|x| (k.clone(), before_of(x, v))))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// Undo writes, newest first. A value changed since stays as it is.
+fn take_back(settings: &mut Value, writes: &[Write]) {
+    for w in writes {
+        undo(settings, &w.added, &w.before);
+    }
+}
+
+fn undo(from: &mut Value, added: &Value, before: &Value) {
+    let (Some(dst), Some(src)) = (from.as_object_mut(), added.as_object()) else {
+        return;
+    };
+    for (k, a) in src {
+        let was = before.get(k);
+        let Some(now) = dst.get_mut(k) else {
+            continue;
+        };
+        match (now, a) {
+            (now @ Value::Object(_), Value::Object(_)) if was.is_none_or(Value::is_object) => {
+                undo(now, a, was.unwrap_or(&Value::Null));
+                if was.is_none() && now.as_object().is_some_and(|o| o.is_empty()) {
+                    dst.remove(k);
+                }
+            }
+            (Value::Array(now), Value::Array(items)) if was.is_none_or(Value::is_array) => {
+                now.retain(|i| !items.contains(i));
+                if was.is_none() && now.is_empty() {
+                    dst.remove(k);
+                }
+            }
+            (now, a) if now == a => match was {
+                Some(v) => *now = v.clone(),
+                None => {
+                    dst.remove(k);
+                }
+            },
+            _ => {}
+        }
+    }
+}
+
+/// Whether every value the preset sets is already in `settings`, a list's items among others (for drift checks).
 pub fn contained(settings: &Value, preset: &Value) -> bool {
     match (settings, preset) {
         (Value::Object(s), Value::Object(p)) => p
             .iter()
             .filter(|(k, _)| *k != "hooks")
             .all(|(k, v)| s.get(k).is_some_and(|sv| contained(sv, v))),
+        (Value::Array(s), Value::Array(p)) => p.iter().all(|i| s.contains(i)),
         (a, b) => a == b,
     }
 }
@@ -316,7 +487,7 @@ pub fn layers(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> (Resolv
             Apply::Project => {
                 // Written into the local file on start; until then, show it where it will land.
                 if let Some(local) = out.iter_mut().find(|l| l.name == "local") {
-                    merge_deep(&mut local.settings, &r.settings);
+                    crate::sandbox::add(&mut local.settings, &r.settings);
                     local.name = format!("local (preset {p}{group})");
                 }
             }

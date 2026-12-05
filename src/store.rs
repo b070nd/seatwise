@@ -132,8 +132,27 @@ fn replace(path: &Path, data: &[u8], private: bool) -> Result<()> {
 #[must_use]
 pub struct Lock(#[allow(dead_code)] fs::File);
 
+/// [`lock`] without waiting: `None` while another process holds it.
+pub fn try_lock(path: &Path) -> Result<Option<Lock>> {
+    let (name, file) = lock_file(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(Lock(file))),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("locking {}", name.display()))
+        }
+    }
+}
+
 /// Wait for the sole right to change `path`, among seatwise processes. Taken on `<name>.lock` next to it.
 pub fn lock(path: &Path) -> Result<Lock> {
+    let (name, file) = lock_file(path)?;
+    file.lock()
+        .with_context(|| format!("locking {}", name.display()))?;
+    Ok(Lock(file))
+}
+
+fn lock_file(path: &Path) -> Result<(PathBuf, fs::File)> {
     // Next to the path as given: a linked config puts no lock file into the folder the link leads to.
     parent(path)?;
     let mut name = path.as_os_str().to_owned();
@@ -144,9 +163,8 @@ pub fn lock(path: &Path) -> Result<Lock> {
         .create(true)
         .truncate(false)
         .open(&name)
-        .and_then(|f| f.lock().map(|()| f))
         .with_context(|| format!("locking {}", name.display()))?;
-    Ok(Lock(file))
+    Ok((name, file))
 }
 
 #[cfg(test)]

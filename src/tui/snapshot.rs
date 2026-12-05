@@ -28,6 +28,9 @@ pub struct Snapshot {
     /// The desktop app's version and its updater's state, read with the processes.
     pub updater: Option<crate::desktop::Updater>,
     pub sessions: Vec<Session>,
+    /// Why what runs is unknown, when the process list couldn't be read: `desktops` and `sessions` are then not
+    /// the whole picture.
+    pub unlisted: Option<String>,
     pub team: Vec<Member>,
     pub requests: Vec<Request>,
     pub tasks: Vec<Task>,
@@ -61,9 +64,16 @@ impl Snapshot {
     /// The board (team, tasks, requests, pauses), and what runs when `processes`.
     pub fn world(&mut self, cfg: &Config, processes: bool) {
         if processes {
-            self.desktops = crate::desktop::running(cfg);
+            let desktops = crate::desktop::running(cfg);
+            let sessions = crate::ps::sessions(cfg);
+            self.unlisted = desktops
+                .as_ref()
+                .err()
+                .or(sessions.as_ref().err())
+                .map(|e| format!("{e:#}"));
+            self.desktops = desktops.unwrap_or_default();
             self.updater = crate::desktop::Updater::read();
-            self.sessions = crate::ps::sessions(cfg).unwrap_or_default();
+            self.sessions = sessions.unwrap_or_default();
         }
         self.team = crate::team::roster(cfg);
         let mut reqs = crate::board::requests();

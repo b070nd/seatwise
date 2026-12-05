@@ -89,6 +89,34 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   - They are filled in only when a connector starts, in that connector's environment.
   - Unless an entry says `export = true`, they never reach the config, a seat's files or a session.
 
+## MCP servers, plugins and their tokens
+
+What seatwise copies or writes, read from its code:
+
+- A seat's own MCP server registrations (in its `.claude.json`) are not copied to another seat; a server that a plugin
+  brings goes where the plugin is copied. A seat's team tools and granted connectors are registered in that seat's own
+  folder, with the agent's own command.
+- `seat add --from` copies `settings.json`, `CLAUDE.md`, skills, agents, commands, output styles and plugins. It leaves
+  out of the settings `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `forceLoginMethod`, `forceLoginOrgUUID`
+  and the `env` entries that sign a session in (an agent's `*_KEY`, `*_TOKEN`, `*_SECRET` or account variables,
+  `ANTHROPIC_CUSTOM_HEADERS`, AWS credentials), and `plugins/data`. It names what it left. A settings file that isn't a
+  JSON object isn't copied.
+- It does not look inside anything else: another secret in `env` (a `GITHUB_TOKEN`, say), in a hook command, a plugin's
+  non-secret options or any copied file goes with the copy. So does whatever you put in the shared folder for `share`.
+
+What the hosts say, in their documentation as read on 2026-12-05:
+
+- Claude Code keeps its login per config folder: with `CLAUDE_CONFIG_DIR` set it uses a `.credentials.json` under that
+  folder, and a macOS keychain entry keyed to it
+  ([authentication](https://code.claude.com/docs/en/authentication)).
+- claude.ai connectors come with a claude.ai login, so they follow the account a seat is signed into
+  ([MCP](https://code.claude.com/docs/en/mcp)).
+- Secret plugin options go to "the platform's secure credential store"
+  ([plugins](https://code.claude.com/docs/en/plugins-reference)).
+
+Not established, so don't rely on either answer: whether MCP sign-ins (OAuth) or secret plugin options are separate per
+config folder or per `CODEX_HOME`. The pages read didn't say, and it hasn't been tried.
+
 ## What it does not protect against
 
 seatwise is built against mistakes and against an agent wandering off: a session on the wrong account, in the wrong

@@ -38,6 +38,10 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 - The guard catches mistakes. It doesn't stop a session that is trying to get around it.
 - File tools (Read, Edit, Write, Glob, Grep, LS, NotebookEdit) are checked against the folders, nested ones included,
   and symlinks are followed; on macOS and Linux before a `..` that comes after them (not yet seen in a live session).
+- Folders are told apart by their paths. On macOS a folder's `/System/Volumes/Data/…` spelling counts as the folder
+  (not yet seen in a live session); its `/.vol/<device>/<inode>` spelling and a hard link to a file in it aren't
+  recognised. macOS and Windows ignore case here, so on a case-sensitive volume two folders whose names differ only in
+  case count as one. On Linux case counts, on a mount that ignores it too.
 - Shell commands (Bash, PowerShell) are scanned for absolute and home-relative paths. Relative paths written plainly,
   such as `../other`, and `cd` are followed too (not yet seen in a live session). Paths built at runtime, wildcards,
   and what a script or another program opens are not caught.

@@ -2,7 +2,8 @@
 //! changes anything. The same files give the same findings, each with its rule, its scope (a seat, or one project),
 //! the evidence and the change that would fix it. Rules can be silenced (`sentinel.ignore`).
 //!
-//! It runs when a seat starts (at most once per `sentinel.interval`, when `sentinel.enabled`), on demand with
+//! It runs when a seat starts (at most once per `sentinel.interval` for each seat and project, when
+//! `sentinel.enabled`), on demand with
 //! `seat sentinel`, and on a schedule if you install one (`seat sentinel install`: launchd, systemd or Task Scheduler).
 
 use crate::config::{Agent, Apply, Config, Seat, parse_interval};
@@ -13,6 +14,7 @@ use crate::quote;
 use crate::{paths, preset};
 use anyhow::{Context, Result};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -144,14 +146,23 @@ impl Finding {
     }
 
     pub fn line(&self) -> String {
-        let scope = match &self.scope {
+        format!(
+            "[{}] {}: {}\n    → {}",
+            self.rule,
+            self.scope.name(),
+            self.message,
+            self.fix
+        )
+    }
+}
+
+impl Scope {
+    /// How a finding names it.
+    fn name(&self) -> String {
+        match self {
             Scope::Seat(s) => format!("seat {s}"),
             Scope::Project(p) => paths::contract(p),
-        };
-        format!(
-            "[{}] {scope}: {}\n    → {}",
-            self.rule, self.message, self.fix
-        )
+        }
     }
 }
 
@@ -650,7 +661,16 @@ pub fn run(cfg: &Config, only: &[&Seat]) -> Report {
     out.dedup();
     idle_projects.sort();
     idle_projects.dedup();
-    save_report(&out);
+    if only.is_empty() {
+        save_report(&out);
+    } else {
+        let checked: Vec<Scope> = only
+            .iter()
+            .filter(|s| cfg.is_enabled(s))
+            .flat_map(|s| scopes(s, &projects(cfg, s)))
+            .collect();
+        merge_report(&checked, &out);
+    }
     Report {
         findings: out,
         idle: idle_projects,
@@ -697,10 +717,68 @@ pub fn counted(seat: Option<&str>) -> Option<Counted> {
     Some(Counted { findings, at })
 }
 
+fn report_file() -> PathBuf {
+    dir().join("report.txt")
+}
+
+fn lines(findings: &[Finding]) -> String {
+    findings.iter().map(|f| f.line() + "\n").collect()
+}
+
+/// A run of every seat: its findings are the whole report.
 fn save_report(findings: &[Finding]) {
-    let _ = std::fs::create_dir_all(dir());
-    let text: String = findings.iter().map(|f| f.line() + "\n").collect();
-    let _ = crate::store::write(&dir().join("report.txt"), text);
+    let Ok(_lock) = crate::store::lock(&report_file()) else {
+        return;
+    };
+    let _ = crate::store::write(&report_file(), lines(findings));
+}
+
+/// What a check of `seat` in `projects` covers. Only Claude Code seats have checks, so a check of another covers
+/// nothing.
+fn scopes(seat: &Seat, projects: &[PathBuf]) -> Vec<Scope> {
+    if seat.agent != Agent::Claude {
+        return Vec::new();
+    }
+    let mut out = vec![Scope::Seat(seat.name.clone())];
+    out.extend(projects.iter().cloned().map(Scope::Project));
+    out
+}
+
+/// A run of part of it: replaces what the report says about `checked` and keeps the rest. The report keeps the age of
+/// its oldest part, so it never looks newer than what it holds.
+fn merge_report(checked: &[Scope], findings: &[Finding]) {
+    if checked.is_empty() {
+        return;
+    }
+    let file = report_file();
+    let Ok(_lock) = crate::store::lock(&file) else {
+        return;
+    };
+    let since = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+    let heads: Vec<String> = checked.iter().map(|s| format!("{}: ", s.name())).collect();
+    let mut keep = false;
+    let mut text = String::new();
+    // A finding is a line that starts with its rule, and the lines up to the next one.
+    for line in last_report().unwrap_or_default().lines() {
+        if let Some((_, about)) = line.strip_prefix('[').and_then(|l| l.split_once("] ")) {
+            keep = !heads.iter().any(|h| about.starts_with(h.as_str()));
+        }
+        if keep {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    let kept = !text.is_empty();
+    text.push_str(&lines(findings));
+    if crate::store::write(&file, text).is_ok()
+        && kept
+        && let Some(since) = since
+    {
+        let _ = std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .and_then(|f| f.set_modified(since));
+    }
 }
 
 pub(crate) fn now() -> u64 {
@@ -710,21 +788,39 @@ pub(crate) fn now() -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether a check is due, and if so, mark it done now.
-fn due(cfg: &Config) -> bool {
-    let every = parse_interval(&cfg.sentinel.interval).unwrap_or(86400);
-    let stamp = dir().join("last");
-    let last: u64 = std::fs::read_to_string(&stamp)
+/// When each seat was last checked in each project, by [`stamp_key`]. Losing it only checks again, so a damaged file
+/// reads as empty.
+fn stamps_file() -> PathBuf {
+    dir().join("checked.json")
+}
+
+fn stamps() -> BTreeMap<String, u64> {
+    std::fs::read(stamps_file())
         .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0);
-    // A stamp ahead of the clock (it was set back) doesn't hold the check off.
-    if now().checked_sub(last).is_some_and(|age| age < every) {
-        return false;
-    }
-    let _ = std::fs::create_dir_all(dir());
-    let _ = crate::store::write(&stamp, now().to_string());
-    true
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn stamp_key(seat: &Seat, root: &Path) -> String {
+    format!("{}@{}", seat.name, key_string(root))
+}
+
+/// Whether a check stamped `last` still counts. A stamp ahead of the clock (it was set back) doesn't.
+fn fresh(cfg: &Config, last: u64) -> bool {
+    let every = parse_interval(&cfg.sentinel.interval).unwrap_or(86400);
+    now().checked_sub(last).is_some_and(|age| age < every)
+}
+
+/// Records that a check ran, and drops the stamps that no longer count.
+fn mark(cfg: &Config, key: String) {
+    let file = stamps_file();
+    let Ok(_lock) = crate::store::lock(&file) else {
+        return;
+    };
+    let mut all = stamps();
+    all.retain(|_, at| fresh(cfg, *at));
+    all.insert(key, now());
+    let _ = crate::store::write_json(&file, &all);
 }
 
 pub fn notify(findings: &[Finding]) {
@@ -743,13 +839,20 @@ pub fn notify(findings: &[Finding]) {
         .show();
 }
 
-/// On `seat run`: check this seat and project when enabled and due. Never fails the start.
+/// On `seat run`: check this seat and project when enabled and not checked within the interval. Never fails the start.
 pub fn on_start(cfg: &Config, seat: &Seat, cwd: &Path) {
-    if !cfg.sentinel.enabled || !due(cfg) {
+    if !cfg.sentinel.enabled {
+        return;
+    }
+    let root = preset::project_root(cwd);
+    let key = stamp_key(seat, &root);
+    if stamps().get(&key).is_some_and(|at| fresh(cfg, *at)) {
         return;
     }
     let findings = check_here(cfg, seat, cwd);
-    save_report(&findings);
+    merge_report(&scopes(seat, &[root]), &findings);
+    // Stamped once the check has run: a start cut off before this is checked again.
+    mark(cfg, key);
     if findings.is_empty() {
         return;
     }

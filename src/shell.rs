@@ -74,6 +74,56 @@ fn desktop_shell() -> bool {
     cfg!(target_os = "macos") || std::env::var_os("SEATWISE_DESKTOP_SHELL").is_some()
 }
 
+/// Aliases in the shell start-up files that carry the name of one of seatwise's commands: an interactive shell expands
+/// the alias before it looks for the function. As (file name, command name). Only the usual files in the home folder
+/// are read, not what they source, and only where one of them loads `seat shell-init`.
+pub fn beaten_by_aliases(cfg: &Config) -> Vec<(&'static str, String)> {
+    let home = crate::paths::home();
+    let files: Vec<(&str, String)> = [
+        ".zshenv",
+        ".zprofile",
+        ".zshrc",
+        ".profile",
+        ".bash_profile",
+        ".bashrc",
+    ]
+    .into_iter()
+    .filter_map(|f| Some((f, std::fs::read_to_string(home.join(f)).ok()?)))
+    .collect();
+    let live = |text: &str| -> Vec<String> {
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with('#'))
+            .map(String::from)
+            .collect()
+    };
+    if !files
+        .iter()
+        .any(|(_, text)| live(text).iter().any(|l| l.contains("shell-init")))
+    {
+        return Vec::new();
+    }
+    let ours: Vec<String> = commands(cfg)
+        .into_iter()
+        .filter(|c| c.enabled)
+        .map(|c| c.name)
+        .collect();
+    let mut found = Vec::new();
+    for (file, text) in &files {
+        for line in live(text) {
+            let name = line
+                .strip_prefix("alias ")
+                .and_then(|rest| rest.split_whitespace().find(|w| !w.starts_with('-')))
+                .and_then(|word| word.split_once('='))
+                .map(|(name, _)| name);
+            if let Some(name) = name.filter(|n| ours.iter().any(|o| o == n)) {
+                found.push((*file, name.to_string()));
+            }
+        }
+    }
+    found
+}
+
 /// Every command, the switched-off ones too, in the order they are defined. A custom one takes the place of a
 /// generated one of the same name.
 pub fn commands(cfg: &Config) -> Vec<ShellCommand> {

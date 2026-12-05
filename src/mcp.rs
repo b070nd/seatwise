@@ -66,9 +66,15 @@ pub fn serve(seat_arg: &str) -> Result<i32> {
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(reply) = handle(&seat, &line) {
-            let _ = writeln!(out, "{reply}");
-            let _ = out.flush();
+        if let Some((reply, mail)) = handle(&seat, &line) {
+            let sent = writeln!(out, "{reply}").and_then(|()| out.flush());
+            // Mail is read only once the answer carrying it has left.
+            if sent.is_ok()
+                && !mail.is_empty()
+                && let Err(e) = board::mark_read(&seat, &mail)
+            {
+                crate::runlog::line(&format!("mail stays unread: {e:#}"));
+            }
         }
     }
     board::end_beat(&seat, pid);
@@ -83,8 +89,13 @@ fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": e })
 }
 
-/// One JSON-RPC message in, at most one out (notifications get no answer).
-pub fn handle(seat: &str, line: &str) -> Option<Value> {
+/// One JSON-RPC message in, at most one out (notifications get no answer), with the mail that answer carries.
+pub fn handle(seat: &str, line: &str) -> Option<(Value, Vec<board::Message>)> {
+    let mut mail = Vec::new();
+    answer(seat, line, &mut mail).map(|reply| (reply, mail))
+}
+
+fn answer(seat: &str, line: &str, mail: &mut Vec<board::Message>) -> Option<Value> {
     let msg: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => return Some(error(Value::Null, -32700, "Parse error", None)),
@@ -143,7 +154,7 @@ pub fn handle(seat: &str, line: &str) -> Option<Value> {
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let (text, failed) = match call(seat, name, &args) {
+            let (text, failed) = match call(seat, name, &args, mail) {
                 Ok(t) => (t, false),
                 Err(e) => {
                     let (lines, _) = crate::error::render(&e);
@@ -155,7 +166,7 @@ pub fn handle(seat: &str, line: &str) -> Option<Value> {
                     (text, true)
                 }
             };
-            let text = format!("{text}{}", footer(seat));
+            let text = format!("{text}{}", footer(seat, mail.len()));
             json!({
                 "content": [{ "type": "text", "text": for_agent(&text) }],
                 "isError": failed,
@@ -283,8 +294,13 @@ fn need<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     arg(args, key).ok_or_else(|| crate::error::UserError::new(format!("'{key}' is missing")).into())
 }
 
-/// A tool call; the text is what the agent reads.
-pub fn call(seat: &str, name: &str, args: &Value) -> Result<String> {
+/// A tool call; the text is what the agent reads, and `mail` gets the messages in it that are now to be marked read.
+pub fn call(
+    seat: &str,
+    name: &str,
+    args: &Value,
+    mail: &mut Vec<board::Message>,
+) -> Result<String> {
     let cfg = Config::load()?;
     let me = Caller::Seat(seat.to_string());
     match name {
@@ -307,11 +323,10 @@ pub fn call(seat: &str, name: &str, args: &Value) -> Result<String> {
         }
         "inbox" => {
             let peek = args.get("peek").and_then(Value::as_bool).unwrap_or(false);
-            let msgs = if peek {
-                board::unread(seat)
-            } else {
-                board::take(seat)?
-            };
+            let msgs = board::unread(seat);
+            if !peek {
+                mail.clone_from(&msgs);
+            }
             let mut out = String::new();
             if msgs.is_empty() {
                 out += "No unread messages.\n";
@@ -494,19 +509,25 @@ fn task_call(cfg: &Config, seat: &str, me: &Caller, args: &Value) -> Result<Stri
         ),
         a @ ("cancel" | "reopen") => team::task_set_open(cfg, me, need(args, "id")?, a == "reopen"),
         "show" => {
+            team::settle_abandoned(cfg)?;
             let id = need(args, "id")?;
             board::task(id)
                 .map(|t| task_full(&t))
                 .ok_or_else(|| crate::error::UserError::not_found(format!("no task '{id}'")).into())
         }
         "list" => {
+            team::settle_abandoned(cfg)?;
             let filter = arg(args, "filter").unwrap_or("mine");
             let tasks: Vec<_> = board::tasks()
                 .into_iter()
                 .filter(|t| match filter {
                     "all" => true,
                     "open" => t.status == Status::Open,
-                    _ => team::for_seat(cfg, t, seat) || (t.from == seat && !t.status.finished()),
+                    _ => {
+                        team::for_seat(cfg, t, seat)
+                            || (t.from == seat && !t.status.finished())
+                            || t.lost.as_deref() == Some(seat)
+                    }
                 })
                 .collect();
             if tasks.is_empty() {
@@ -674,7 +695,7 @@ fn source_call(cfg: &Config, seat: &str, args: &Value) -> Result<String> {
 }
 
 /// What the agent learns on every call: mail waiting, tasks for it, a pause.
-fn footer(seat: &str) -> String {
+fn footer(seat: &str, delivering: usize) -> String {
     let Ok(cfg) = Config::load() else {
         return String::new();
     };
@@ -686,7 +707,7 @@ fn footer(seat: &str) -> String {
             p.reason.map(|r| format!(" ({r})")).unwrap_or_default()
         ));
     }
-    let n = board::unread_count(seat);
+    let n = board::unread_count(seat).saturating_sub(delivering);
     if n > 0 {
         bits.push(format!("{n} unread message(s)"));
     }

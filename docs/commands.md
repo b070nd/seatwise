@@ -37,13 +37,13 @@ How every command reads its arguments:
 
 | Command | What it does |
 |---|---|
-| `seat init [--print] [--force]` | Finds the Claude Code config folders on this machine (a folder with `projects/` or a Claude Code or Codex state file; other tools' folders and `*-backup` are skipped) and proposes a config: one seat per folder, each one's account, and folders taken from each seat's transcripts and prompt history. Writes it when there's no config yet. `--print` only shows it; `--force` replaces an existing config |
-| `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex]` | Adds a seat. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands and plugins, never its login. It also installs the seatwise skills and the guard hooks, and prints the seat's shell commands (`claude-<name>`, one per alias) |
+| `seat init [--print] [--force]` | Finds the Claude Code config folders on this machine (a folder with `projects/` or a Claude Code or Codex state file; other tools' folders and `*-backup` are skipped) and proposes a config: one seat per folder, each one's account, and folders taken from each seat's transcripts and prompt history. Writes it when there's no config yet. `--print` only shows it; `--force` replaces an existing config, which is kept beside it as `config.toml.bak` (then `.bak.2`, ...) |
+| `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex]` | Adds a seat. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands, output styles and plugins; its login and plugin data stay behind ([what that covers](security.md#mcp-servers-plugins-and-their-tokens)). It also installs the seatwise skills and the guard hooks, and prints the seat's shell commands (`claude-<name>`, one per alias) |
 | `seat login <seat>` | Runs `claude auth login` in the seat's environment, then pins the account if none is pinned yet, and offers the usage profile that fits the plan |
 | `seat pin <seat>` | Records the org and email the seat is signed into, so a later login to the wrong one is caught |
 | `seat config-path` | Prints where the config file is |
 | `seat enable <target>` / `seat disable <target>` | Turns a seat (`acme`), agent (`agent:codex`), preset (`preset:review`), folder group (`group:legacy`), one of your commands (`command:cq`) or the `sentinel` on or off. The config stays |
-| `seat remove <seat> [--purge] [--yes] [--dry-run]` | Takes a seat out of the config with everything that names it: its folder entries, its places in roles, rules and vault grants, its own vault values, the commands that start it, and `default_seat`. It shows all that first and asks. Its config folder stays (so `seat add` takes it back), without seatwise's guard hooks, status line and team tools in it, unless `--purge`: then the agent signs out first, so the login leaves the keychain too, and the folder and the seat's desktop app data are deleted. Refused while a session or its desktop app runs, and from inside a session |
+| `seat remove <seat> [--purge] [--yes] [--dry-run]` | Takes a seat out of the config with everything that names it: its folder entries, its places in roles, rules and vault grants, its own vault values, the commands that start it, and `default_seat`. It shows all that first and asks. Its config folder stays (so `seat add` takes it back), without seatwise's guard hooks, status line and team tools in it, unless `--purge`: then the agent signs out first, so the login leaves the keychain too, and the folder and the seat's desktop app data are deleted. Refused while a session or its desktop app runs, when the process list can't be read or a session's environment can't (it may be on this seat), and from inside a session |
 | `seat clean [--apply [--orphans] [--stale] [--yes]] [--json]` | What builds up around the seats; only reports without `--apply`. See [Cleaning up](#cleaning-up) |
 | `seat clean --project <dir> [--apply [--yes]] [--json]` | A project's piled-up allow list (`.claude/settings.local.json`): what pruning would drop, the exact Bash commands and repeated rules. `--apply` moves the file to the trash and writes it back without them; rules with a wildcard and other settings stay |
 | `seat clean --keychain [--json]` | macOS: Claude Code's login items in the keychain, and the seat or folder each belongs to. Only names are read; nothing is removed |
@@ -354,6 +354,8 @@ Doctor checks for:
 - stray API keys;
 - a seat's folder that holds other seats' folders;
 - an unguarded `~/.codex`;
+- a shell alias that beats a command `seat shell-init` defines (read from the usual startup files in your home folder,
+  not from files they source or from `ZDOTDIR`);
 - seats with enforcement off next to guarded ones.
 
 ```console
@@ -422,7 +424,7 @@ $ seat sandbox frontier write        # or read, full, off
 | `seat list [--json]` | Every seat: config folder, account, plan, identity check, enforcement, hooks, link mode, profile, folders |
 | `seat show <seat> [--json]` | One seat in full: account, plan, identity, isolation, links, desktop app, and its projects |
 | `seat projects [--json]` | Every project folder: its seat, preset, sessions and when it was last used. Sessions are counted from the transcripts still on disk, so those Claude Code has deleted (`cleanupPeriodDays`) are not in the count |
-| `seat ps [--json]` | The agent sessions running now, by seat, with each one's settings fingerprint |
+| `seat ps [--json]` | The agent sessions running now, by seat, with each one's settings fingerprint. A session whose environment can't be read is listed as `(unknown)` |
 | `seat explain [path] [--seat s] [--with p] [--json]` | What a session in a folder would run with: group, preset, each settings layer, and which layer set each value |
 | `seat check [seat] [--json]` | Looks one seat over for the folder you are in; exits 1 when a check fails. See [Checks before a session](#checks-before-a-session) |
 | `seat usage [seats]...` | How much of each seat's 5-hour and weekly limits is used, and where that is heading (see [Plans and usage](presets.md#plans-and-usage)). For a seat near its limit, the [other seats with room](presets.md#a-seat-with-headroom) here |
@@ -487,9 +489,10 @@ command with the rest. A task or request file that can't be read is counted unde
 looks like a quiet one.
 
 It only reads what seatwise keeps itself: no logins, no transcripts, no network. So the doctor line holds the counts of
-the last `seat doctor` (or start-up check) until the config or seatwise changes, the sentinel line comes from the saved
+the last `seat doctor` (or start-up check) until the config, seatwise or a seat's account changes, the sentinel line comes from the saved
 report, and usage is shown only for a seat near its limit by a reading that is still remembered. Readings are
-remembered for 10 minutes, and only if you opt in; without that there is no usage line. Either setting does:
+remembered for 10 minutes and only for the account they were read for, and only if you opt in; without that there is
+no usage line. Either setting does:
 
 ```toml
 [sumup]
@@ -557,7 +560,8 @@ Claude Code clears the screen as it starts, so a Claude Code session also shows 
 through a SessionStart hook passed to that session only; a resumed or compacted session doesn't repeat it. Codex
 sessions keep the lines printed before the agent starts.
 
-It never fails a start: refusing stays the guard's job. Cheap checks run every time. Slow ones are reused for
+It never fails a start: refusing stays the guard's job. Cheap checks run every time, `login` among them, so a
+sign-out shows at the next start. Slow ones (`version`, `doctor`, `sentinel`) are reused for
 `interval` (5 minutes at most when they weren't ok, and until the config or seatwise changes); stale ones run, the
 longest unchecked first, while a 50 ms budget lasts, so a start adds at most one check that overruns it and leaves
 the others for later. An agent that doesn't print its version within 3 s is given up on. `full` also prints what
@@ -589,7 +593,7 @@ acme · build@a1b2 · 5h 42% · 7d 61% · ctx 18%
 | Command | What it does |
 |---|---|
 | `seat profile <seat> [name] [--usage]` | Shows the seat's plan and the usage profile that fits it (`light`, `balanced`, `heavy`, or your own); with a name, applies it to the seat's `settings.json`. `--usage` also weighs this week's usage |
-| `seat compact [seat\|all] [sharp\|standard\|lazy\|<tokens>\|off]` | When Claude Code compacts the conversation, enforced per seat. Without a value, shows it |
+| `seat compact [seat\|all] [sharp\|standard\|lazy\|<tokens>\|off]` | When Claude Code compacts the conversation, enforced per seat. Without a value, shows it; `off` takes seatwise's value back |
 
 ```sh
 seat profile personal                 # Pro: suggests light
@@ -730,7 +734,7 @@ result back.
 | `seat handoff status [id] [--json]` | Where one stands: state, last message, commits, latest calls. Without an id, all of them |
 | `seat handoff list [--json]` | All handoffs; inside a seat's session, that seat's |
 | `seat handoff show <id>` | The summary: report, commits, changes, commands run, open questions, how to continue |
-| `seat handoff watch <id> [--interval s]` | Prints new calls and turns until the session ends |
+| `seat handoff watch <id> [--interval s] [--wait s]` | Prints new calls and turns until the session ends. Fails if none has started after `--wait` seconds (120; 0: no limit) |
 | `seat handoff reply <id> [message] [--brief-file f] [--with p] [--print]` | Writes a follow-up. A session that ended is resumed with it (once Claude Code has deleted its transcript, a new one starts with the brief and the follow-ups); for one that still runs, prints the line to send it |
 | `seat handoff close <id> [--remove-worktree]` | Done with it. `--remove-worktree` removes its git worktree, unless it has uncommitted changes; the branch stays |
 

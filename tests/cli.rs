@@ -159,7 +159,9 @@ impl Env {
             .env_remove("SEATWISE_SEAT")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CLAUDE_PROJECT_DIR")
-            .env_remove("CLAUDE_CODE_ORGANIZATION_UUID");
+            .env_remove("CLAUDE_CODE_ORGANIZATION_UUID")
+            // A fake claude that prints its environment must not show this machine's.
+            .env_remove("BROWSER");
         cmd
     }
 
@@ -478,6 +480,28 @@ fn share_adopt_copies_tool_skills_into_the_seats_and_import_reads_a_projects_fil
 }
 
 #[test]
+fn doctor_names_an_alias_that_beats_a_shell_command() {
+    let e = setup();
+    let doctor = || text(&e.seat("", &["doctor"]).output().unwrap());
+    // Aliases alone are the user's business.
+    fs::write(e.home.join(".zshrc"), "alias claude-a='claude --mine'\n").unwrap();
+    assert!(!doctor().contains("an alias"), "{}", doctor());
+    fs::write(
+        e.home.join(".zprofile"),
+        "eval \"$(seat shell-init zsh)\"\n",
+    )
+    .unwrap();
+    fs::write(
+        e.home.join(".zshrc"),
+        "alias claude-a='claude --mine'\n# alias claude-b=old\nalias ll='ls -l claude-b=x'\n",
+    )
+    .unwrap();
+    let t = doctor();
+    assert!(t.contains(".zshrc has an alias claude-a"), "{t}");
+    assert!(!t.contains("alias claude-b"), "{t}");
+}
+
+#[test]
 fn doctor_flags_nested_seat_folders_and_an_unguarded_codex_home() {
     let e = setup_with("");
     ok(&e
@@ -782,6 +806,36 @@ fn identities_and_session_wiring_do_not_reach_the_agent() {
     );
     assert!(t.contains("BASE=\n") || t.contains("BASE=\r"), "{t}");
     assert!(t.contains("IDS=none"), "{t}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn tool_hook_knows_a_folder_by_its_data_volume_spelling() {
+    let e = setup();
+    let real = fs::canonicalize(&e.home).unwrap();
+    let long = |rest: &str| {
+        Path::new("/System/Volumes/Data")
+            .join(real.strip_prefix("/").unwrap())
+            .join(rest)
+    };
+    assert!(long("proj-b").is_dir(), "the second spelling of the folder");
+    let input = |tool: &str, ti: serde_json::Value| serde_json::json!({ "tool_name": tool, "tool_input": ti, "cwd": p(&e.home.join("proj-a")) });
+    let read = |path: PathBuf| input("Read", serde_json::json!({ "file_path": p(&path) }));
+    for (seen, want) in [
+        ("proj-b/x.rs", 2),
+        ("proj-b/new/file", 2),
+        ("proj-a/x.rs", 0),
+    ] {
+        let out = e.hook("tool", "a", read(long(seen)));
+        assert_eq!(out.status.code(), Some(want), "{seen}: {}", text(&out));
+    }
+    let cmd = format!("cat {}", p(&long("proj-b/secret")));
+    let out = e.hook(
+        "tool",
+        "a",
+        input("Bash", serde_json::json!({ "command": cmd })),
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
 }
 
 #[test]
@@ -1419,6 +1473,44 @@ fn add_from_copies_setup_but_not_identity() {
         settings.contains("hook prompt d") && !settings.contains("hook prompt a"),
         "strict: seat d gets its own hooks, not a's: {settings}"
     );
+}
+
+#[test]
+fn add_from_leaves_a_login_kept_in_settings_with_its_seat() {
+    let e = setup();
+    fs::write(
+        e.home.join(".seat-a/settings.json"),
+        r#"{"model":"m","apiKeyHelper":"/x/key-of-a","forceLoginOrgUUID":"org-of-a",
+            "env":{"ANTHROPIC_API_KEY":"key-of-a","CLAUDE_CODE_OAUTH_TOKEN":"token-of-a","ANTHROPIC_MODEL":"kept-model"}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(e.home.join(".seat-a/plugins/data/p")).unwrap();
+    fs::write(e.home.join(".seat-a/plugins/data/p/state"), "token-of-a").unwrap();
+    fs::write(e.home.join(".seat-a/plugins/config.json"), "{}").unwrap();
+    let out = e.seat("", &["add", "d", "--from", "a"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    for name in ["apiKeyHelper", "env.ANTHROPIC_API_KEY", "plugins/data"] {
+        assert!(said.contains(name), "{name}: {said}");
+    }
+    assert!(!said.contains("-of-a"), "names only: {said}");
+    let d = e.home.join(".claude-d");
+    let settings = read(&d.join("settings.json"));
+    assert!(!settings.contains("-of-a"), "{settings}");
+    assert!(settings.contains("kept-model"), "{settings}");
+    assert!(d.join("plugins/config.json").exists());
+    assert!(!d.join("plugins/data").exists());
+
+    // A settings file that can't be read through can't be cleaned, so it stays where it is.
+    fs::write(
+        e.home.join(".seat-a/settings.json"),
+        r#"{"env":{"ANTHROPIC_API_KEY":"key-of-a"},}"#,
+    )
+    .unwrap();
+    let out = e.seat("", &["add", "f", "--from", "a"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("not copied"), "{}", text(&out));
+    assert!(!read(&e.home.join(".claude-f/settings.json")).contains("key-of-a"));
 }
 
 #[test]
@@ -3270,6 +3362,107 @@ fn a_recorded_account_without_a_login_is_signed_out() {
         t.contains("warn   ~/.claude holds settings or sessions but no seat uses it"),
         "{t}"
     );
+}
+
+// A process list that can't be read is not an empty one. `SEATWISE_DESKTOP_PS` naming a folder stands for a `ps`
+// that fails, `SEATWISE_PS_UNREADABLE` for a session list that does.
+#[test]
+fn removing_a_seat_is_refused_when_the_processes_cannot_be_listed() {
+    let e = setup_with("");
+    for (name, value) in [
+        ("SEATWISE_DESKTOP_PS", e.home.join("start")),
+        ("SEATWISE_PS_UNREADABLE", PathBuf::from("1")),
+    ] {
+        let out = e
+            .seat("", &["remove", "b", "--purge", "--yes"])
+            .env(name, value)
+            .output()
+            .unwrap();
+        let t = text(&out);
+        assert!(!out.status.success() && t.contains("process list"), "{t}");
+        assert!(e.home.join(".seat-b").is_dir(), "{name}: {t}");
+        assert!(
+            fs::read_to_string(&e.config)
+                .unwrap()
+                .contains("name = \"b\"")
+        );
+    }
+}
+
+#[test]
+fn desktop_commands_do_not_take_an_unreadable_process_list_for_no_app() {
+    let e = setup_with("");
+    let data = e.home.join("Library/Application Support/Claude-gone");
+    fs::create_dir_all(&data).unwrap();
+    let blind = |args: &[&str]| {
+        e.seat("", args)
+            .env("SEATWISE_DESKTOP_PS", e.home.join("start"))
+            .env("SEATWISE_OPEN", &e.fake_claude)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["desktop", "b"][..],
+        &["desktop", "b", "--quit"],
+        &["desktop"],
+    ] {
+        let t = text(&blind(args));
+        assert!(
+            t.contains("process list") && !t.contains("isn't running") && !t.contains("ARGS="),
+            "{args:?}: {t}"
+        );
+        assert!(!t.contains("no Claude desktop instance"), "{args:?}: {t}");
+    }
+    // Only macOS has the desktop app, so only there does `show` say whether it runs.
+    let t = text(&blind(&["show", "b"]));
+    assert!(!t.contains("not running"), "{t}");
+    assert!(!cfg!(target_os = "macos") || t.contains("unknown"), "{t}");
+    let t = text(&blind(&["doctor"]));
+    assert!(t.contains("process list"), "{t}");
+    let t = ok(&blind(&["clean", "--apply", "--orphans", "--yes"]));
+    assert!(data.is_dir(), "{t}");
+}
+
+// The same, with the real listing failing rather than a stand-in: macOS lets no sandboxed process start `/bin/ps`,
+// which is setuid, and `process-info*` denied also takes the session list away.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_process_list_the_system_refuses_is_not_an_empty_one() {
+    let e = setup_with("");
+    let refused = |profile: &str, args: &[&str]| {
+        let seat = e.seat("", args);
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        cmd.args(["-p", profile])
+            .arg(seat.get_program())
+            .args(seat.get_args())
+            .current_dir(seat.get_current_dir().unwrap());
+        for (name, value) in seat.get_envs() {
+            match value {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+        }
+        let out = cmd
+            .env_remove("SEATWISE_DESKTOP_PS")
+            .env("SEATWISE_OPEN", &e.fake_claude)
+            .output()
+            .unwrap();
+        (out.status.success(), text(&out))
+    };
+    let no_ps = "(version 1)(allow default)";
+    let nothing = "(version 1)(allow default)(deny process-info*)";
+    for profile in [no_ps, nothing] {
+        let (ok, t) = refused(profile, &["desktop", "b"]);
+        assert!(
+            !ok && t.contains("process list") && !t.contains("ARGS="),
+            "{t}"
+        );
+        let (ok, t) = refused(profile, &["remove", "b", "--purge", "--yes"]);
+        assert!(!ok && t.contains("process list"), "{t}");
+        assert!(e.home.join(".seat-b").is_dir(), "{t}");
+    }
+    let (ok, t) = refused(nothing, &["ps"]);
+    assert!(!ok && t.contains("process list"), "{t}");
 }
 
 #[test]
@@ -6701,6 +6894,35 @@ fn handoff_sessions_report_back_through_their_hooks() {
 
 #[cfg(unix)]
 #[test]
+fn a_handoff_is_not_called_stopped_when_the_processes_cannot_be_listed() {
+    let e = setup();
+    repo(&e);
+    let (id, _) = handoff(&e, "unseen", &["--worktree", "never"]);
+    ok(&e
+        .seat("proj-a", &["run", "--handoff", &id, "a"])
+        .output()
+        .unwrap());
+    let blind = |args: &[&str]| {
+        e.seat("proj-a", args)
+            .env("SEATWISE_PS_UNREADABLE", "1")
+            .output()
+            .unwrap()
+    };
+    let t = ok(&blind(&["handoff", "status", &id]));
+    assert!(!t.contains("stopped"), "{t}");
+    let out = blind(&["handoff", "close", &id]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("process list"), "{t}");
+    // With the list back, the session is seen to be gone.
+    let t = ok(&e
+        .seat("proj-a", &["handoff", "status", &id])
+        .output()
+        .unwrap());
+    assert!(t.contains("stopped"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
 fn handoff_status_rebuilds_a_summary_the_session_never_wrote() {
     let e = setup();
     let project = repo(&e);
@@ -9218,14 +9440,20 @@ fn sentinel_copes_with_an_endless_interval_and_a_stamp_from_the_future() {
     );
     fs::create_dir_all(e.home.join("proj-a/.git")).unwrap();
     fs::write(e.home.join("proj-a/CLAUDE.md"), "x".repeat(45_000)).unwrap();
-    fs::create_dir_all(e.home.join("data/sentinel")).unwrap();
-    fs::write(e.home.join("data/sentinel/last"), "1").unwrap();
+    // Never checked is due, however long the interval.
+    let t = ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(t.contains("sentinel: 1 suggestion"), "{t}");
     let t = ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
     assert!(!t.contains("sentinel:"), "{t}");
     // A stamp from the future (a clock that was set back) doesn't silence it.
     let cfg = read(&e.config).replace("18446744073709551615s", "1d");
     fs::write(&e.config, cfg).unwrap();
-    fs::write(e.home.join("data/sentinel/last"), "99999999999").unwrap();
+    let stamps = e.home.join("data/sentinel/checked.json");
+    let mut all: serde_json::Value = serde_json::from_str(&read(&stamps)).unwrap();
+    for at in all.as_object_mut().unwrap().values_mut() {
+        *at = 99_999_999_999_u64.into();
+    }
+    fs::write(&stamps, all.to_string()).unwrap();
     let t = ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
     assert!(t.contains("sentinel: 1 suggestion"), "{t}");
 }
@@ -9424,4 +9652,1012 @@ fn a_desktop_restart_that_cannot_reopen_does_not_quit_first() {
         !killed.exists(),
         "the app was quit although it can't be reopened: {t}"
     );
+}
+
+#[test]
+fn an_account_file_that_cannot_be_read_is_not_a_sign_out() {
+    let e = setup_with("enforcement = \"strict\"\n");
+    let state = e.home.join(".seat-b/.claude.json");
+    let prompt = serde_json::json!({"cwd": e.home.join("proj-b")});
+    fs::write(&state, "{ half").unwrap();
+
+    let o = e.seat("proj-b", &["run", "b"]).output().unwrap();
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains(".claude.json"), "{}", text(&o));
+
+    let o = e.hook("prompt", "b", prompt.clone());
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains(".claude.json"), "{}", text(&o));
+
+    let o = e.seat("proj-b", &["check", "b"]).output().unwrap();
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("not signed in"), "{}", text(&o));
+
+    // No file at all is a sign-out, and signing in stays possible.
+    fs::remove_file(&state).unwrap();
+    let o = e.hook("prompt", "b", prompt);
+    assert!(o.status.success(), "{}", text(&o));
+    ok(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+}
+
+#[test]
+fn a_config_that_does_not_parse_is_not_quoted() {
+    let e = setup();
+    let config = e.home.join("config.toml");
+    for broken in [
+        "[[seat]]\nname = \"a\"\norg_name = \"Zebra Holdings Private\n",
+        "[[seat]]\nname = \"a\"\nconfig_dir = \"~/.seat-a\"\nenabled = \"Zebra Holdings Private\"\n",
+    ] {
+        fs::write(&config, broken).unwrap();
+        let out = e
+            .seat("start", &["list"])
+            .env("CLAUDECODE", "1")
+            .env_remove("SEATWISE_REVEAL")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let said = text(&out);
+        assert!(!said.contains("Zebra"), "{said}");
+        assert!(
+            said.contains("config.toml") && said.contains("line "),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn replacing_the_config_keeps_the_old_one() {
+    let e = setup();
+    let config = e.home.join("config.toml");
+    let mine = fs::read_to_string(&config).unwrap();
+    fs::create_dir_all(e.home.join(".claude/projects")).unwrap();
+    let out = e.seat("start", &["init", "--force"]).output().unwrap();
+    ok(&out);
+    assert_ne!(fs::read_to_string(&config).unwrap(), mine);
+    assert_eq!(
+        fs::read_to_string(e.home.join("config.toml.bak")).unwrap(),
+        mine
+    );
+    assert!(text(&out).contains("config.toml.bak"), "{}", text(&out));
+    // A second time doesn't lose the first.
+    ok(&e.seat("start", &["init", "--force"]).output().unwrap());
+    assert_eq!(
+        fs::read_to_string(e.home.join("config.toml.bak")).unwrap(),
+        mine
+    );
+    assert!(e.home.join("config.toml.bak.2").exists());
+}
+
+#[test]
+fn mail_whose_answer_never_arrived_stays_unread() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let e = team_env();
+    let (said, failed) = e.tool(
+        "a",
+        "send",
+        serde_json::json!({"to": "b", "body": "the build is red"}),
+    );
+    assert!(!failed, "{said}");
+    // The session that asked is gone: nobody takes the answer.
+    let lost = |args: &[&str], ask: Option<serde_json::Value>| {
+        let mut child = e
+            .seat("", args)
+            .env("SEATWISE_SEAT", "b")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let mut stdin = child.stdin.take().unwrap();
+        if let Some(ask) = ask {
+            writeln!(stdin, "{ask}").unwrap();
+        }
+        drop(stdin);
+        child.wait().unwrap();
+    };
+    lost(
+        &["mcp", "--seat", "b"],
+        Some(
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "inbox", "arguments": {}}}),
+        ),
+    );
+    lost(&["team", "inbox"], None);
+    let (said, _) = e.tool("b", "inbox", serde_json::json!({}));
+    assert!(said.contains("the build is red"), "{said}");
+    // Delivered now: read, and the answer carrying it doesn't count it as waiting.
+    assert!(!said.contains("unread message(s)"), "{said}");
+    let (again, _) = e.tool("b", "inbox", serde_json::json!({}));
+    assert!(again.contains("No unread messages"), "{again}");
+}
+
+#[test]
+fn turning_a_compaction_window_off_takes_it_back() {
+    let e = setup_with("");
+    let file = e.home.join(".seat-a/settings.json");
+    let window = || {
+        let s: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+        s["autoCompactWindow"].clone()
+    };
+
+    // None before: none after.
+    fs::write(&file, "{\"model\": \"opus\"}").unwrap();
+    ok(&e.seat("", &["compact", "a", "sharp"]).output().unwrap());
+    let t = ok(&e.seat("", &["compact", "a", "off"]).output().unwrap());
+    assert!(t.contains("taken back"), "{t}");
+    assert!(window().is_null(), "{}", read(&file));
+    assert!(read(&file).contains("opus"));
+
+    // The user's own value comes back, also after the enforced tier changed in between.
+    fs::write(&file, "{\"autoCompactWindow\": 900000}").unwrap();
+    ok(&e.seat("", &["compact", "a", "sharp"]).output().unwrap());
+    ok(&e.seat("", &["compact", "a", "standard"]).output().unwrap());
+    assert_eq!(window(), 400000);
+    // Turned off by editing the config: the next start takes it back.
+    fs::write(
+        &e.config,
+        read(&e.config).replace("compact = \"standard\"", ""),
+    )
+    .unwrap();
+    ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert_eq!(window(), 900000, "{}", read(&file));
+
+    // A value changed by hand since is the user's: it stays.
+    ok(&e.seat("", &["compact", "a", "sharp"]).output().unwrap());
+    fs::write(&file, "{\"autoCompactWindow\": 600000}").unwrap();
+    ok(&e.seat("", &["compact", "a", "off"]).output().unwrap());
+    assert_eq!(window(), 600000);
+}
+
+#[test]
+fn a_preset_written_into_a_project_is_taken_back() {
+    let e = setup_with(
+        r#"[preset.files]
+        [preset.files.settings]
+        model = "sonnet"
+        effortLevel = "high"
+        [preset.files.settings.permissions]
+        allow = ["Read(preset)"]
+        [[group]]
+        name = "g"
+        paths = ["~/proj-b"]
+        preset = "files"
+        apply = "project""#,
+    );
+    let file = e.home.join("proj-b/.claude/settings.local.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        r#"{"model": "opus", "outputStyle": "x", "permissions": {"allow": ["Bash(ls)"]}}"#,
+    )
+    .unwrap();
+    let json = || -> serde_json::Value { serde_json::from_str(&read(&file)).unwrap() };
+    let run = || ok(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+
+    run();
+    assert_eq!(json()["model"], "sonnet");
+    // An "always allow" answer lands in the list the preset wrote; a second start changes nothing about the way back.
+    let mut s = json();
+    s["permissions"]["allow"]
+        .as_array_mut()
+        .unwrap()
+        .push("Bash(approved)".into());
+    fs::write(&file, s.to_string()).unwrap();
+    run();
+    let mut s = json();
+    s["effortLevel"] = "low".into(); // changed by hand after the last start
+    fs::write(&file, s.to_string()).unwrap();
+
+    // The group stops writing it into the project: the next start there takes it back.
+    let config = read(&e.config);
+    fs::write(
+        &e.config,
+        config.replace("apply = \"project\"", "apply = \"session\""),
+    )
+    .unwrap();
+    let t = run();
+    assert!(t.contains("taken back"), "{t}");
+    let s = json();
+    assert_eq!(s["model"], "opus", "{s}");
+    assert_eq!(s["effortLevel"], "low", "the user's since: {s}");
+    assert_eq!(s["outputStyle"], "x");
+    let allow = s["permissions"]["allow"].to_string();
+    assert!(
+        allow.contains("Bash(ls)") && allow.contains("Bash(approved)"),
+        "{s}"
+    );
+    assert!(!allow.contains("Read(preset)"), "{s}");
+    assert!(!run().contains("taken back"), "once");
+
+    // Nothing of the user's under it: nothing stays, also when the group is gone altogether.
+    fs::write(&file, "{}").unwrap();
+    fs::write(&e.config, &config).unwrap();
+    run();
+    let group = config.find("[[group]]").unwrap();
+    let rest = group + config[group..].find("[[seat]]").unwrap();
+    let without = format!("{}{}", &config[..group], &config[rest..]);
+    fs::write(&e.config, without).unwrap();
+    run();
+    assert_eq!(json(), serde_json::json!({}), "{}", read(&file));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_handoff_does_not_stay_live_on_another_agent_with_its_process_id() {
+    let e = setup();
+    repo(&e);
+    let (id, _) = handoff(&e, "reused", &["--worktree", "never"]);
+    ok(&e
+        .seat("proj-a", &["run", "--handoff", &id, "a"])
+        .output()
+        .unwrap());
+    // The session is gone, and its process id has since gone to another agent process.
+    let claude = e.home.join("claude");
+    copy_seat(&claude);
+    let like = e.seat("proj-a", &["mcp", "--seat", "a"]);
+    let mut cmd = Command::new(&claude);
+    cmd.args(like.get_args()).current_dir(e.home.join("proj-a"));
+    for (k, v) in like.get_envs() {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+    let mut other = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let file = e.home.join(format!("data/handoff/{id}/status.json"));
+    let mut s: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+    let recorded = s["pid_started"].clone();
+    s["pid"] = other.id().into();
+    s["pid_started"] = 1.into(); // when the session's own process started: long before this one
+    fs::write(&file, s.to_string()).unwrap();
+    let t = ok(&e
+        .seat("proj-a", &["handoff", "status", &id])
+        .output()
+        .unwrap());
+    let running = other.try_wait().unwrap().is_none();
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(running, "the other agent was still there");
+    assert!(t.contains("stopped"), "{t}");
+    assert!(recorded.as_u64().is_some_and(|n| n > 1), "{recorded}");
+}
+
+#[cfg(unix)]
+#[test]
+fn watching_a_handoff_that_never_starts_ends() {
+    let e = setup();
+    repo(&e);
+    let (id, _) = handoff(&e, "unstarted", &["--worktree", "never"]);
+    let mut watch = e
+        .seat(
+            "proj-a",
+            &["handoff", "watch", &id, "--interval", "1", "--wait", "1"],
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let begun = std::time::Instant::now();
+    while watch.try_wait().unwrap().is_none() && begun.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let ended = watch.try_wait().unwrap().is_some();
+    let _ = watch.kill();
+    let o = watch.wait_with_output().unwrap();
+    assert!(ended, "still watching: {}", text(&o));
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("hasn't started"), "{}", text(&o));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_handoff_is_done_when_its_session_ends() {
+    let e = setup();
+    let mut cfg = read(&e.config);
+    cfg += "\n[[seat]]\nname = \"x\"\nagent = \"codex\"\nconfig_dir = \"~/.seat-x\"\n";
+    fs::write(&e.config, cfg).unwrap();
+    fs::create_dir_all(e.home.join(".seat-x")).unwrap();
+    let codex = e.home.join("fake-codex");
+    executable(&codex, "#!/bin/sh\nexit ${FAKE_EXIT:-0}\n");
+    let round = |goal: &str, exit: i32| {
+        let t = ok(&e
+            .seat(
+                "start",
+                &["handoff", "start", "--seat", "x", "--goal", goal, "--print"],
+            )
+            .output()
+            .unwrap());
+        let id = t
+            .split("'--handoff' '")
+            .nth(1)
+            .unwrap()
+            .split('\'')
+            .next()
+            .unwrap()
+            .to_string();
+        let o = e
+            .seat("start", &["run", "--handoff", &id, "x"])
+            .env("SEATWISE_CODEX", &codex)
+            .env("FAKE_EXIT", exit.to_string())
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(exit), "{}", text(&o));
+        // The record says so itself: nobody had to ask about the process.
+        let record = read(&e.home.join(format!("data/handoff/{id}/status.json")));
+        let status: serde_json::Value = serde_json::from_str(&record).unwrap();
+        let summary = read(&e.home.join(format!("data/handoff/{id}/summary.md")));
+        (status, summary)
+    };
+    let (status, summary) = round("port it", 0);
+    assert_eq!(status["state"], "done", "{status}");
+    assert!(summary.contains("port it"), "{summary}");
+    let (status, _) = round("break it", 3);
+    assert_eq!(status["state"], "stopped", "{status}");
+    assert!(status["reason"].as_str().unwrap().contains('3'), "{status}");
+}
+
+#[test]
+fn one_start_does_not_use_up_or_wipe_the_sentinel_of_another() {
+    let e = setup_with(
+        r#"[sentinel]
+        enabled = true
+        interval = "1d"
+        notify = false"#,
+    );
+    for project in ["proj-a", "proj-b"] {
+        fs::create_dir_all(e.home.join(project).join(".git")).unwrap();
+        fs::write(e.home.join(project).join("CLAUDE.md"), "x".repeat(45_000)).unwrap();
+    }
+    let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(t.contains("[instructions-size] ~/proj-a"), "{t}");
+    // Another seat in another folder, within the same interval.
+    let t = text(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    assert!(t.contains("[instructions-size] ~/proj-b"), "{t}");
+    let report = e.home.join("data/sentinel/report.txt");
+    let t = read(&report);
+    assert!(t.contains("~/proj-a:") && t.contains("~/proj-b:"), "{t}");
+    // Each pair is still checked once per interval.
+    let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(!t.contains("sentinel:"), "{t}");
+    // A run for one seat replaces what it checked and keeps the rest.
+    fs::write(e.home.join("proj-a/CLAUDE.md"), "short").unwrap();
+    ok(&e.seat("", &["sentinel", "a"]).output().unwrap());
+    let t = read(&report);
+    assert!(t.contains("~/proj-b:"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_whose_environment_cannot_be_read_keeps_a_seat_from_being_removed() {
+    let e = setup_with("");
+    let claude = e.home.join("claude");
+    copy_seat(&claude);
+    // A running session of seat b.
+    let like = e.seat("proj-b", &["mcp", "--seat", "b"]);
+    let mut cmd = Command::new(&claude);
+    cmd.args(like.get_args()).current_dir(e.home.join("proj-b"));
+    for (k, v) in like.get_envs() {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+    let mut session = cmd
+        .env("SEATWISE_SEAT", "b")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // `SEATWISE_PS_UNREADABLE=environment` stands for environments the system won't show.
+    let blind = |args: &[&str]| {
+        e.seat("", args)
+            .env("SEATWISE_PS_UNREADABLE", "environment")
+            .output()
+            .unwrap()
+    };
+    let listed = blind(&["ps"]);
+    let removed = blind(&["remove", "b", "--yes"]);
+    let running = session.try_wait().unwrap().is_none();
+    session.kill().unwrap();
+    session.wait().unwrap();
+    assert!(running, "the session was still there");
+    let t = ok(&listed);
+    assert!(t.contains("(unknown)"), "{t}");
+    let t = text(&removed);
+    assert!(
+        !removed.status.success()
+            && t.contains("environment")
+            && t.contains(&session.id().to_string()),
+        "{t}"
+    );
+    assert!(read(&e.config).contains("name = \"b\""));
+}
+
+/// A usage endpoint that fails every lookup, and counts them.
+fn serve_no_usage() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/oauth/usage", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            write!(
+                stream,
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        }
+    });
+    (url, asked)
+}
+
+#[test]
+fn a_usage_lookup_that_failed_is_not_repeated_at_once() {
+    let e = setup_with("[headroom]\nhint = true");
+    usage_logins(&e);
+    let (url, asked) = serve_no_usage();
+    let run = |args: &[&str]| {
+        e.seat("start", args)
+            .env("SEATWISE_USAGE_URL", &url)
+            .output()
+            .unwrap()
+    };
+    let count = || asked.load(std::sync::atomic::Ordering::SeqCst);
+    ok(&run(&["run", "a"]));
+    assert_eq!(count(), 1);
+    ok(&run(&["run", "a"]));
+    assert_eq!(count(), 1, "the start waited for the same failure again");
+    // A person who asks is answered by a new lookup.
+    run(&["usage", "a"]);
+    assert_eq!(count(), 2);
+}
+
+#[test]
+fn a_usage_reading_is_not_taken_for_another_account() {
+    let e = setup_with("[sumup]\nusage = true");
+    usage_logins(&e);
+    let (url, _) = serve_usage(&[("a", 93), ("b", 20)]);
+    ok(&e
+        .seat("start", &["usage", "a"])
+        .env("SEATWISE_USAGE_URL", &url)
+        .output()
+        .unwrap());
+    let sumup = || ok(&e.seat("start", &["sumup"]).output().unwrap());
+    assert!(sumup().contains("a is at 93%"), "{}", sumup());
+    fs::write(
+        e.home.join(".seat-a/.claude.json"),
+        r#"{"oauthAccount":{"organizationUuid":"org-other"}}"#,
+    )
+    .unwrap();
+    assert!(!sumup().contains("93%"), "{}", sumup());
+}
+
+#[test]
+fn what_doctor_found_is_not_reported_for_another_account() {
+    let e = setup();
+    usage_logins(&e);
+    e.seat("start", &["doctor"]).output().unwrap();
+    let doctor = || {
+        let t = ok(&e.seat("start", &["sumup", "--json"]).output().unwrap());
+        serde_json::from_str::<serde_json::Value>(&t).unwrap()["doctor"].clone()
+    };
+    assert!(doctor().is_object(), "{}", doctor());
+    fs::write(
+        e.home.join(".seat-a/.claude.json"),
+        r#"{"oauthAccount":{"organizationUuid":"org-other"}}"#,
+    )
+    .unwrap();
+    assert!(doctor().is_null(), "{}", doctor());
+}
+
+#[test]
+fn a_start_notices_a_sign_out_within_the_check_interval() {
+    let e = setup_with("[check]\nenabled = true\noutput = \"full\"\nchecks = [\"login\"]\n");
+    usage_logins(&e);
+    let start = || text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    let t = start();
+    assert!(t.contains("signed in") && !t.contains("no login"), "{t}");
+    fs::remove_file(e.home.join(".seat-a/.credentials.json")).unwrap();
+    let t = start();
+    assert!(t.contains("no login for its config folder"), "{t}");
+}
+
+/// `seat desktop --update --yes` killed from outside while one seat runs alone: what it had quit is still known.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_desktop_update_leaves_word_of_what_to_start_again() {
+    let e = setup_with("");
+    let app = e.home.join("Claude.app");
+    let bundle = |dir: &std::path::Path, version: &str| {
+        fs::create_dir_all(dir.join("Contents")).unwrap();
+        fs::write(
+            dir.join("Contents/Info.plist"),
+            format!("<dict><key>CFBundleShortVersionString</key><string>{version}</string></dict>"),
+        )
+        .unwrap();
+    };
+    bundle(&app, "1.2.3");
+    let shown = app.display().to_string();
+    let config = fs::read_to_string(&e.config)
+        .unwrap()
+        .replace(
+            "[[folder]]\n        path = \"~/proj-a\"\n",
+            &format!("[seat.desktop]\n        app = \"{shown}\"\n        [[folder]]\n        path = \"~/proj-a\"\n"),
+        )
+        .replace(
+            "org_uuid = \"org-a\"\n",
+            &format!("org_uuid = \"org-a\"\n        [seat.desktop]\n        app = \"{shown}\"\n"),
+        );
+    fs::write(&e.config, config).unwrap();
+    let shipit = e.home.join("shipit");
+    let staged = shipit.join("update.ABC/Claude.app");
+    bundle(&staged, "1.3.0");
+    fs::write(
+        shipit.join("ShipItState.plist"),
+        format!("{{\"updateBundleURL\": \"file://{}/\"}}", staged.display()),
+    )
+    .unwrap();
+    let ps = e.home.join("ps.txt");
+    let opened = e.home.join("opened.txt");
+    let kill = e.home.join("fake-kill");
+    executable(
+        &kill,
+        format!(
+            "#!/bin/sh\ngrep -v \"^$2\t\" '{0}' > '{0}.new'\nmv '{0}.new' '{0}'\n",
+            ps.display()
+        ),
+    );
+    let open = e.home.join("fake-open");
+    executable(
+        &open,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", opened.display()),
+    );
+    let support = e.home.join("Library/Application Support");
+    let window = |pid: u32, seat: &str| {
+        format!(
+            "{pid}\tSun Nov 22 23:00:00 2026\t{shown}/Contents/MacOS/Claude --user-data-dir={}\tSEATWISE_SEAT={seat}\n",
+            support.join(format!("Claude-{seat}")).display()
+        )
+    };
+    let seat = |args: &[&str]| {
+        let mut c = e.seat("", args);
+        c.env("SEATWISE_DESKTOP_PS", &ps)
+            .env("SEATWISE_OPEN", &open)
+            .env("SEATWISE_KILL", &kill)
+            .env("SEATWISE_SHIPIT", &shipit);
+        c
+    };
+    fs::write(&ps, window(300, "a") + &window(301, "b")).unwrap();
+    let mut running = seat(&["desktop", "--update", "--yes"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !opened.exists() {
+        assert!(
+            started.elapsed().as_secs() < 30,
+            "the first seat never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // While it runs, a second one stays out of its way.
+    let t = text(&seat(&["desktop", "--update"]).output().unwrap());
+    assert!(
+        t.contains("another `seat desktop --update --yes` is running"),
+        "{t}"
+    );
+    assert!(!t.contains("interrupted"), "{t}");
+
+    running.kill().unwrap();
+    running.wait().unwrap();
+    // Seat a runs alone, as it was left.
+    fs::write(&ps, window(302, "a")).unwrap();
+    fs::remove_file(&opened).unwrap();
+
+    let t = text(&seat(&["doctor"]).output().unwrap());
+    assert!(
+        t.contains("interrupted") && t.contains("left closed: b"),
+        "{t}"
+    );
+    let t = ok(&seat(&["desktop", "--update"]).output().unwrap());
+    assert!(
+        t.contains("interrupted") && t.contains("left closed: b"),
+        "{t}"
+    );
+    assert!(!opened.exists(), "only --yes starts anything");
+
+    let t = ok(&seat(&["desktop", "--update", "--yes"]).output().unwrap());
+    assert!(t.contains("started the desktop app on seat 'b'"), "{t}");
+    assert!(
+        !read(&opened).contains("SEATWISE_SEAT=a"),
+        "{}",
+        read(&opened)
+    );
+
+    // Nothing is left over.
+    fs::write(&ps, window(302, "a") + &window(303, "b")).unwrap();
+    let t = text(&seat(&["doctor"]).output().unwrap());
+    assert!(!t.contains("interrupted"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_task_whose_worker_died_does_not_stay_claimed() {
+    let e = team_env();
+    let pidfile = e.home.join("session.pid");
+    let script = e.home.join("slow-claude");
+    executable(
+        &script,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    \"Team task \"*)\n      echo $$ > '{p}.new' && mv '{p}.new' '{p}'\n      exec sleep 60 ;;\n  esac\ndone\nexec '{fake}' \"$@\"\n",
+            p = pidfile.display(),
+            fake = e.fake_claude.display(),
+        ),
+    );
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "b", "title": "write it", "project": e.home.join("proj-b")}),
+    );
+    assert!(!err, "{said}");
+    let id = task_id(&said);
+    let mut worker = e
+        .seat("", &["team", "work", "b", "--once"])
+        .env("SEATWISE_CLAUDE", &script)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if pidfile.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let session = read(&pidfile).trim().to_string();
+    // The worker notes the session it started right after starting it.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(task_json(&e, &id)["status"], "claimed");
+
+    // The worker dies, its session works on: still claimed.
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    assert_eq!(
+        task_json(&e, &id)["status"],
+        "claimed",
+        "its session still runs"
+    );
+
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &session])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    // A process list that can't be read proves nothing.
+    let o = e
+        .seat("", &["team", "tasks", "--all"])
+        .env("SEATWISE_PS_UNREADABLE", "1")
+        .output()
+        .unwrap();
+    assert!(ok(&o).contains("claimed"), "{}", text(&o));
+    let o = e.seat("", &["doctor"]).output().unwrap();
+    assert!(
+        text(&o).contains(&format!("task {id}: what claimed it is gone")),
+        "{}",
+        text(&o)
+    );
+
+    let t = task_json(&e, &id);
+    assert_eq!(t["status"], "failed", "{t}");
+    assert!(t["result"].as_str().unwrap().contains("is gone"), "{t}");
+    let (inbox, _) = e.tool("a", "inbox", serde_json::json!({}));
+    assert!(
+        inbox.contains(&format!("Task {id} (write it) failed")),
+        "{inbox}"
+    );
+}
+
+#[test]
+fn doctor_names_a_task_claimed_by_a_seat_with_no_session() {
+    let e = team_env();
+    let o = e
+        .seat("", &["team", "assign", "b", "write it"])
+        .output()
+        .unwrap();
+    let id = task_id(&ok(&o));
+    let (said, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "claim", "id": id}),
+    );
+    assert!(!err, "{said}");
+    // A claim with no record of its processes: made by 0.18.0 or earlier, or while they couldn't be listed.
+    let file = e.home.join(format!("data/team/tasks/{id}.json"));
+    let mut t: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+    t.as_object_mut().unwrap().remove("held_by");
+    fs::write(&file, t.to_string()).unwrap();
+    // Its session has ended, but nothing shows that: nothing is decided for it.
+    let o = e.seat("", &["doctor"]).output().unwrap();
+    let t = text(&o);
+    assert!(
+        t.contains(&format!(
+            "task {id} is claimed by seat 'b', which has no session running"
+        )) && t.contains(&format!("seat team reopen {id}")),
+        "{t}"
+    );
+    let o = e.seat("", &["team", "tasks"]).output().unwrap();
+    assert!(ok(&o).contains("claimed"), "{}", text(&o));
+}
+
+/// An agent session that outlives its tool server: a shell runs `seat mcp`, as the agent does, and stays.
+#[cfg(unix)]
+struct AgentSession {
+    shell: std::process::Child,
+    said: Vec<serde_json::Value>,
+}
+
+#[cfg(unix)]
+impl AgentSession {
+    /// The session ends: closed, crashed, or the computer restarted.
+    fn end(mut self) {
+        self.shell.kill().unwrap();
+        self.shell.wait().unwrap();
+    }
+
+    fn text(&self) -> &str {
+        self.said[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for AgentSession {
+    fn drop(&mut self) {
+        let _ = self.shell.kill();
+        let _ = self.shell.wait();
+    }
+}
+
+#[cfg(unix)]
+impl Env {
+    /// One `task` call from a session of `seat` that stays open after its tool server has answered and exited.
+    fn session(&self, seat: &str, args: serde_json::Value, env: &[(&str, &str)]) -> AgentSession {
+        use std::io::Write;
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let out = self.home.join(format!("session-{n}.out"));
+        let over = self.home.join(format!("session-{n}.over"));
+        let server = self.seat("", &["mcp", "--seat", seat]);
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            // The loop ends by itself, so a killed session leaves nothing running for long.
+            .arg(r#""$0" "$@" >"$OUT"; : >"$OVER"; i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done"#)
+            .arg(server.get_program())
+            .args(server.get_args())
+            .current_dir(server.get_current_dir().unwrap());
+        for (k, v) in server.get_envs() {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            };
+        }
+        let mut shell = cmd
+            .env("SEATWISE_SEAT", seat)
+            .envs(env.iter().copied())
+            .env("OUT", &out)
+            .env("OVER", &over)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "task", "arguments": args}});
+        writeln!(shell.stdin.take().unwrap(), "{call}").unwrap();
+        for _ in 0..400 {
+            if over.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(over.exists(), "the tool server did not exit");
+        let said = read(&out)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        AgentSession { shell, said }
+    }
+
+    /// A task from seat a, claimed by a session of seat b.
+    fn claimed_by_a_session(&self, to: &str) -> (String, AgentSession) {
+        let (said, err) = self.tool(
+            "a",
+            "task",
+            serde_json::json!({"action": "new", "to": to, "title": "write it"}),
+        );
+        assert!(!err, "{said}");
+        let id = task_id(&said);
+        let s = self.session("b", serde_json::json!({"action": "claim", "id": id}), &[]);
+        assert!(s.text().starts_with("Claimed:"), "{}", s.text());
+        (id, s)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_task_a_session_claimed_fails_once_the_session_is_gone() {
+    let e = team_env();
+    // The tool server has exited, the session has not: the claim stands.
+    let (id, session) = e.claimed_by_a_session("b");
+    assert_eq!(task_json(&e, &id)["status"], "claimed");
+
+    session.end();
+    // A process list that can't be read proves nothing.
+    let o = e
+        .seat("", &["team", "tasks", "--all"])
+        .env("SEATWISE_PS_UNREADABLE", "1")
+        .output()
+        .unwrap();
+    assert!(ok(&o).contains("claimed"), "{}", text(&o));
+    let o = e.seat("", &["doctor"]).output().unwrap();
+    assert!(
+        text(&o).contains(&format!("task {id}: what claimed it is gone")),
+        "{}",
+        text(&o)
+    );
+
+    let t = task_json(&e, &id);
+    assert_eq!(t["status"], "failed", "{t}");
+    let result = t["result"].as_str().unwrap();
+    assert!(
+        result.contains("is gone") && result.contains("seat 'b' can claim it again"),
+        "{t}"
+    );
+    let (inbox, _) = e.tool("a", "inbox", serde_json::json!({}));
+    assert!(
+        inbox.contains(&format!("Task {id} (write it) failed")),
+        "{inbox}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_task_taken_with_next_is_released_with_its_session_too() {
+    let e = team_env();
+    let (said, _) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "b", "title": "write it"}),
+    );
+    let id = task_id(&said);
+    let session = e.session("b", serde_json::json!({"action": "next"}), &[]);
+    assert!(session.text().contains(&id), "{}", session.text());
+    assert_eq!(task_json(&e, &id)["status"], "claimed");
+    session.end();
+    assert_eq!(task_json(&e, &id)["status"], "failed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_resumed_session_takes_back_the_task_it_lost() {
+    let e = team_env();
+    let (id, session) = e.claimed_by_a_session("*");
+    session.end();
+    assert_eq!(task_json(&e, &id)["status"], "failed");
+    e.tool("a", "inbox", serde_json::json!({}));
+
+    // Saying it is done is not enough: it has to be claimed again, and the answer says so.
+    let done = serde_json::json!({"action": "done", "id": id, "result": "written"});
+    let (said, err) = e.tool("b", "task", done.clone());
+    assert!(
+        err && said.contains(r#"claim it again (task action "claim")"#),
+        "{said}"
+    );
+    let (mine, _) = e.tool("b", "task", serde_json::json!({"action": "list"}));
+    assert!(mine.contains(&id), "{mine}");
+    // No other seat takes it over.
+    let claim = serde_json::json!({"action": "claim", "id": id});
+    let (said, err) = e.tool("a", "task", claim.clone());
+    assert!(err && said.contains("is failed, not open"), "{said}");
+
+    let again = e.session("b", claim, &[]);
+    assert!(again.text().starts_with("Claimed:"), "{}", again.text());
+    let t = task_json(&e, &id);
+    assert_eq!(t["status"], "claimed", "{t}");
+    assert!(t["result"].is_null(), "{t}");
+    let (inbox, _) = e.tool("a", "inbox", serde_json::json!({}));
+    assert!(
+        inbox.contains(&format!("Task {id} (write it) is claimed again")),
+        "{inbox}"
+    );
+    let (said, err) = e.tool("b", "task", done);
+    assert!(!err, "{said}");
+    drop(again);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_resumed_session_may_claim_or_finish_before_anyone_looked() {
+    let e = team_env();
+    let (id, session) = e.claimed_by_a_session("b");
+    session.end();
+    let claim = serde_json::json!({"action": "claim", "id": id});
+    let again = e.session("b", claim, &[]);
+    assert!(again.text().starts_with("Claimed:"), "{}", again.text());
+    assert_eq!(task_json(&e, &id)["status"], "claimed");
+
+    let (id, session) = e.claimed_by_a_session("b");
+    session.end();
+    let done = serde_json::json!({"action": "done", "id": id, "result": "written"});
+    let (said, err) = e.tool("b", "task", done);
+    assert!(!err, "{said}");
+    drop(again);
+}
+
+#[cfg(unix)]
+#[test]
+fn only_a_lost_claim_can_be_taken_back() {
+    let e = team_env();
+    let claim = |id: &str| serde_json::json!({"action": "claim", "id": id});
+    // Whoever sent it decides: reopened and cancelled, it is not the old owner's any more.
+    let (id, session) = e.claimed_by_a_session("b");
+    session.end();
+    assert_eq!(task_json(&e, &id)["status"], "failed");
+    for action in ["reopen", "cancel"] {
+        let (said, err) = e.tool("a", "task", serde_json::json!({"action": action, "id": id}));
+        assert!(!err, "{said}");
+    }
+    let (said, err) = e.tool("b", "task", claim(&id));
+    assert!(err && said.contains("is cancelled, not open"), "{said}");
+
+    // A task the seat itself gave up stays failed.
+    let (id, session) = e.claimed_by_a_session("b");
+    let fail = serde_json::json!({"action": "fail", "id": id, "result": "can't"});
+    let (said, err) = e.tool("b", "task", fail);
+    assert!(!err, "{said}");
+    session.end();
+    let (said, err) = e.tool("b", "task", claim(&id));
+    assert!(err && said.contains("is failed, not open"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claim_made_while_processes_cannot_be_listed_records_nobody() {
+    let e = team_env();
+    let (said, _) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "b", "title": "write it"}),
+    );
+    let id = task_id(&said);
+    let session = e.session(
+        "b",
+        serde_json::json!({"action": "claim", "id": id}),
+        &[("SEATWISE_PS_UNREADABLE", "1")],
+    );
+    assert!(session.text().starts_with("Claimed:"), "{}", session.text());
+    session.end();
+    let t = task_json(&e, &id);
+    assert_eq!(t["status"], "claimed", "{t}");
+    assert!(t["held_by"].is_null(), "{t}");
 }

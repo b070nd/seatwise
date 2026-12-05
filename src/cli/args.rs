@@ -900,6 +900,9 @@ pub(crate) enum HandoffCmd {
         /// Seconds between looks
         #[arg(long, default_value_t = 5)]
         interval: u64,
+        /// Seconds to wait for a session that hasn't started (0: no limit)
+        #[arg(long, default_value_t = 120)]
+        wait: u64,
     },
     /// Write a follow-up, and continue the session with it
     Reply {
