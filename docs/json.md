@@ -21,7 +21,7 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 | `seat clean --project <dir> --json` | What pruning a project's allow list would drop and keep |
 | `seat clean --keychain --json` | Claude Code's login items in the macOS keychain, by name, and whose each is |
 | `seat team --json` | The team: each member's roles, state (`live`, `paused`, `offline`), status, note, last beat, sessions, unread mail, waiting tasks and sandbox level; the number of pending requests |
-| `seat team tasks --json` | The task board (`--all` includes finished tasks): id, from, to, title, body, project, then, parent, status, owner, result, times |
+| `seat team tasks --json` | The task board (`--all` includes finished tasks): id, from, to, title, body, project, then, parent, status, owner, held_by (the processes a claim rests on), lost (the seat that may claim it again after they were gone), result, times |
 | `seat team chart --json` | The org chart as a Markov chain: `team_on`, and `flow` with `tasks`, `nodes` (name, role, on, arrived, open, seats, done, failed, cancelled, p_done, p_failed, visits, mean_secs; in the order work reaches them), `edges` (from, to, count, p), `path` (the likeliest way: [step, p] pairs), `steps`, `p_done`, `suggestions` (text, does). Odds are null until some work has ended |
 | `seat team requests --json` | The seats' requests (`--all` includes decided ones): id, seat, kind, name, why, status, reason, times |
 | `seat command list --json` | The shell commands: `commands`, each with name, seat (its main name, or `auto`), source (`claude`, `seat`, `alias`, `desktop`, `custom`), desktop, with, home, args, description and enabled (off ones are listed but not defined) |
@@ -72,7 +72,7 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 - `unreadable`: how many task or request files can't be read; what they hold is in neither list.
 - `sessions`: `seat` and `count` per seat with a running session; `null` when the process list couldn't be read.
 - `doctor`: `errors`, `warnings` and `at` (seconds since 1970) of the last look; `null` when there was none since the
-  config or seatwise changed.
+  config, seatwise or a seat's account changed.
 - `sentinel`: `findings` (suggestions in the saved report) and `at`; `null` when no report was saved.
 - `usage`: seats near a limit by a remembered reading: `seat`, `window` (`five_hour`, `seven_day`, ...), `percent`
   and `resets_at` (or `null`).
@@ -80,14 +80,15 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 `seat list --json`: `{"schema": 1, "seats": [...]}`. Each seat has:
 
 - `name`, `aliases`, `agent` (`claude` or `codex`), `enabled`, `config_dir`.
-- `signed_in`, `identity` (`ok`, `wrong`, `unpinned`, `signed_out`, `logged_out`), `pinned`, `plan`.
+- `signed_in`, `identity` (`ok`, `wrong`, `unpinned`, `signed_out`, `logged_out`, `unknown` when the file that records the account can't be read), `pinned`, `plan`.
 - `enforcement` (`off`, `warn`, `strict`), `isolated` (enforcement is on and the hooks are current).
 - `hooks` (`current`, `missing`, `outdated`), `hook_contract` (the contract its installed hooks were written for, or
   `null`).
 - `link`, `profile`, `folders`.
 
 `seat ps --json`: `{"schema": 1, "sessions": [{"seat", "pid", "minutes", "preset", "cwd"}]}`. `seat` is the seat
-name, or the config folder in parentheses when a session runs outside any seat.
+name, or the config folder in parentheses when a session runs outside any seat. It is `(unknown)` when the
+session's environment can't be read, and `(another user)` when that session is another user's.
 
 `seat explain --json`: `seat`, `agent`, `project`, and for Claude Code seats `group`, `preset`, `preset_note`,
 `apply`, `sources`, `fingerprint` (the same as `SEATWISE_PRESET` in a session seatwise started), `layers`

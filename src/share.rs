@@ -1,5 +1,5 @@
-//! Moving setup between config folders without giving up isolation: copies, never links, and never a seat's
-//! login, history or guard hooks.
+//! Moving setup between config folders without giving up isolation: copies, never links. `seat add --from` leaves
+//! out the other seat's login, history and guard hooks; `share` copies what you put in the shared folder.
 //! - `share`: items from one shared folder copied into chosen seats on every start (skills, agents, ...).
 //! - `seat add --from`: a new seat starts with a copy of another seat's setup.
 
@@ -90,49 +90,118 @@ pub const SETUP_ITEMS: [&str; 7] = [
 ];
 
 /// Copy `from`'s setup into `to`'s config folder. Paths that point into `from`'s folder (plugin install
-/// paths, a status line script) are rewritten to `to`'s, and `from`'s guard hooks and seatwise status line are dropped.
-pub fn copy_setup(from: &Seat, to: &Seat) -> Result<Vec<String>> {
+/// paths, a status line script) are rewritten to `to`'s, and `from`'s guard hooks and seatwise status line are
+/// dropped. What belongs to `from`'s login or state stays behind and is named in [`Copied::left_out`].
+pub fn copy_setup(from: &Seat, to: &Seat) -> Result<Copied> {
     let (src, dst) = (from.config_dir(), to.config_dir());
-    let mut copied = Vec::new();
-    for item in SETUP_ITEMS {
-        if src.join(item).exists() {
-            copy_tree(&src.join(item), &dst.join(item))?;
-            copied.push(item.to_string());
-        }
-    }
-    let rewrite = |file: &Path| -> Result<()> {
-        let Ok(text) = fs::read_to_string(file) else {
-            return Ok(());
-        };
-        let mut out = text.clone();
+    let mut done = Copied::default();
+    let rewrite = |text: &str| {
+        let mut out = text.to_string();
         for (a, b) in path_spellings(&src).into_iter().zip(path_spellings(&dst)) {
             out = out.replace(&a, &b);
         }
-        if out != text {
-            crate::store::write(file, out)?;
-        }
-        Ok(())
+        out
     };
-    rewrite(&dst.join("settings.json"))?;
+    for item in SETUP_ITEMS {
+        let source = src.join(item);
+        if !source.exists() {
+            continue;
+        }
+        match item {
+            // Cleaned before it is written, so the login is never in the new folder, not even briefly.
+            "settings.json" => {
+                if !copy_settings(&source, &dst.join(item), &rewrite, &mut done.left_out)? {
+                    continue;
+                }
+            }
+            // `plugins/data` is what plugins saved for themselves while they ran.
+            "plugins" => {
+                for entry in fs::read_dir(&source)? {
+                    let name = entry?.file_name();
+                    if name == "data" {
+                        done.left_out.push("plugins/data".into());
+                    } else {
+                        copy_tree(&source.join(&name), &dst.join(item).join(&name))?;
+                    }
+                }
+            }
+            _ => {
+                copy_tree(&source, &dst.join(item))?;
+            }
+        }
+        done.items.push(item.to_string());
+    }
     if let Ok(rd) = fs::read_dir(dst.join("plugins")) {
         for e in rd.flatten() {
-            if e.path().extension().is_some_and(|x| x == "json") {
-                rewrite(&e.path())?;
+            let file = e.path();
+            if file.extension().is_some_and(|x| x == "json")
+                && let Ok(text) = fs::read_to_string(&file)
+                && rewrite(&text) != text
+            {
+                crate::store::write(&file, rewrite(&text))?;
             }
         }
     }
-    let settings = dst.join("settings.json");
-    if let Ok(text) = fs::read_to_string(&settings)
-        && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text)
-    {
-        let before = v.clone();
-        crate::claude::remove_hooks(&mut v);
-        crate::statusline::remove(&mut v);
-        if v != before {
-            crate::store::write_json(&settings, &v)?;
+    Ok(done)
+}
+
+/// What [`copy_setup`] did, by name only.
+#[derive(Default)]
+pub struct Copied {
+    pub items: Vec<String>,
+    pub left_out: Vec<String>,
+}
+
+/// Settings that sign a session in, or say which account it must be.
+const LOGIN_SETTINGS: [&str; 5] = [
+    "apiKeyHelper",
+    "awsAuthRefresh",
+    "awsCredentialExport",
+    "forceLoginMethod",
+    "forceLoginOrgUUID",
+];
+
+/// Copy a settings file without what belongs to the login. One that doesn't read as settings can't be cleaned, so it
+/// isn't copied: returns whether it was.
+fn copy_settings(
+    src: &Path,
+    dst: &Path,
+    rewrite: &dyn Fn(&str) -> String,
+    left_out: &mut Vec<String>,
+) -> Result<bool> {
+    let text = fs::read_to_string(src).with_context(|| format!("reading {}", src.display()))?;
+    let text = rewrite(&text);
+    let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(&text) else {
+        left_out.push("settings.json (not copied: it isn't a JSON object)".into());
+        return Ok(false);
+    };
+    let before = serde_json::Value::Object(map.clone());
+    for key in LOGIN_SETTINGS {
+        if map.remove(key).is_some() {
+            left_out.push(key.into());
         }
     }
-    Ok(copied)
+    if let Some(env) = map.get_mut("env").and_then(|v| v.as_object_mut()) {
+        env.retain(|name, _| {
+            let keep = !crate::launch::is_login_var(name);
+            if !keep {
+                left_out.push(format!("env.{name}"));
+            }
+            keep
+        });
+    }
+    let mut v = serde_json::Value::Object(map);
+    crate::claude::remove_hooks(&mut v);
+    crate::statusline::remove(&mut v);
+    if let Some(dir) = dst.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    if v == before {
+        crate::store::write(dst, text)?;
+    } else {
+        crate::store::write_json(dst, &v)?;
+    }
+    Ok(true)
 }
 
 /// A folder path as it may appear in Claude Code's files: plain, and JSON-escaped (Windows backslashes).
@@ -207,7 +276,7 @@ mod tests {
         )
         .unwrap();
         let copied = copy_setup(&seat("a", &a), &seat("b", &b)).unwrap();
-        assert_eq!(copied, ["settings.json", "plugins"]);
+        assert_eq!(copied.items, ["settings.json", "plugins"]);
         assert!(!b.join(".claude.json").exists(), "login is not copied");
         assert!(!b.join("projects").exists(), "history is not copied");
         let s = fs::read_to_string(b.join("settings.json")).unwrap();

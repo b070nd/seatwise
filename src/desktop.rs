@@ -181,10 +181,11 @@ fn parse(raw: &[Raw], apps: &[PathBuf]) -> Vec<Instance> {
 }
 
 /// `ps` output, or a file standing in for it (`SEATWISE_DESKTOP_PS`: per line, tab-separated pid, start time,
-/// command, environment; used by the tests).
-fn raw_processes(apps: &[PathBuf]) -> Vec<Raw> {
+/// command, environment; used by the tests). A listing that can't be read is an error, never an empty one.
+fn raw_processes(apps: &[PathBuf]) -> Result<Vec<Raw>> {
     if let Some(file) = std::env::var_os("SEATWISE_DESKTOP_PS") {
-        return std::fs::read_to_string(file)
+        return Ok(crate::store::read_text(Path::new(&file))
+            .context("reading the process list")?
             .unwrap_or_default()
             .lines()
             .filter_map(|l| {
@@ -196,42 +197,52 @@ fn raw_processes(apps: &[PathBuf]) -> Vec<Raw> {
                     env: f.next().unwrap_or_default().to_string(),
                 })
             })
-            .collect();
+            .collect());
     }
     if !cfg!(target_os = "macos") {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(out) = std::process::Command::new("/bin/ps")
+    let out = std::process::Command::new("/bin/ps")
         .args(["-axww", "-o", "pid=,lstart=,command="])
         .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
+        .context("reading the process list: running /bin/ps")?;
+    if !out.status.success() {
+        bail!("reading the process list: /bin/ps failed ({})", out.status);
+    }
+    let mut found = Vec::new();
+    for l in String::from_utf8_lossy(&out.stdout).lines() {
+        let main = (|| {
             let (pid, rest) = l.trim_start().split_once(' ')?;
             // `lstart` is five words ("Sun Nov  2 22:43:01 2026", single-digit days padded), then the command.
             let (words, command) = after_words(rest, 5)?;
             let started = words.join(" ");
             let command = command.to_string();
             main_process_app(&command, apps)?;
-            // The environment of our own processes: `ps eww` prints it after the command.
-            let env = std::process::Command::new("/bin/ps")
-                .args(["eww", "-o", "command=", "-p", pid])
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .and_then(|full| full.strip_prefix(command.trim()).map(str::to_string))
-                .unwrap_or_default();
-            Some(Raw {
-                pid: pid.parse().ok()?,
+            Some((pid, started, command))
+        })();
+        let Some((pid, started, command)) = main else {
+            continue;
+        };
+        // The environment of our own processes: `ps eww` prints it after the command.
+        let full = std::process::Command::new("/bin/ps")
+            .args(["eww", "-o", "command=", "-p", pid])
+            .output()
+            .context("reading the process list: running /bin/ps")?;
+        let full = String::from_utf8_lossy(&full.stdout).trim().to_string();
+        let env = full
+            .strip_prefix(command.trim())
+            .map(str::to_string)
+            .unwrap_or_default();
+        if let Ok(pid) = pid.parse() {
+            found.push(Raw {
+                pid,
                 started,
                 command,
                 env,
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    Ok(found)
 }
 
 /// The first `n` whitespace-separated words of `s`, and the rest after them.
@@ -308,10 +319,18 @@ pub fn log_report(cfg: &Config) -> Vec<String> {
         return vec!["the desktop app report is for macOS".into()];
     }
     let mut out = Vec::new();
-    let instances = running(cfg);
-    if instances.is_empty() {
-        out.push("no Claude desktop instance is running".into());
-    }
+    let instances = match running(cfg) {
+        Ok(i) => {
+            if i.is_empty() {
+                out.push("no Claude desktop instance is running".into());
+            }
+            i
+        }
+        Err(e) => {
+            out.push(format!("which desktop instances run is unknown: {e:#}"));
+            Vec::new()
+        }
+    };
     let mut who = Vec::new();
     for i in &instances {
         let name = i.seat.clone().unwrap_or_else(|| "no seat".into());
@@ -345,27 +364,28 @@ pub fn log_report(cfg: &Config) -> Vec<String> {
     out
 }
 
-/// Whether an app updater (ShipIt) is at work. With `SEATWISE_DESKTOP_PS` set (the tests) it never is.
+/// Whether an app updater (ShipIt) may be at work: only `pgrep` finding none says it isn't. With
+/// `SEATWISE_DESKTOP_PS` set (the tests) it never is.
 pub fn updater_running() -> bool {
     cfg!(target_os = "macos")
         && std::env::var_os("SEATWISE_DESKTOP_PS").is_none()
-        && std::process::Command::new("/usr/bin/pgrep")
+        && !std::process::Command::new("/usr/bin/pgrep")
             .args(["-x", "ShipIt"])
             .stdout(std::process::Stdio::null())
             .status()
-            .is_ok_and(|s| s.success())
+            .is_ok_and(|s| s.code() == Some(1))
 }
 
 /// The desktop instances running now.
-pub fn running(cfg: &Config) -> Vec<Instance> {
+pub fn running(cfg: &Config) -> Result<Vec<Instance>> {
     let apps = apps(cfg);
-    parse(&raw_processes(&apps), &apps)
+    Ok(parse(&raw_processes(&apps)?, &apps))
 }
 
 /// The desktop instances of the default app running now, before there is a config (`seat init`).
-pub fn running_default_app() -> Vec<Instance> {
+pub fn running_default_app() -> Result<Vec<Instance>> {
     let apps = [PathBuf::from(DEFAULT_APP)];
-    parse(&raw_processes(&apps), &apps)
+    Ok(parse(&raw_processes(&apps)?, &apps))
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -509,11 +529,8 @@ fn openable(cfg: &Config, seat: &Seat) -> Result<()> {
 pub fn open(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
     openable(cfg, seat)?;
     let mut notes = Vec::new();
-    if let Some(t) = crate::compact::enforce(cfg, seat)? {
-        notes.push(format!(
-            "compaction at {} set in the seat's settings.json",
-            crate::compact::label(t)
-        ));
+    if let Some(change) = crate::compact::enforce(cfg, seat)? {
+        notes.push(change.note("the seat's settings.json"));
     }
     if let Some(n) = crate::sandbox::enforce(cfg, seat)
         .with_context(|| format!("seat '{}': sandbox not set, so not opened", seat.name))?
@@ -527,7 +544,7 @@ pub fn open(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
     let opener = std::env::var_os("SEATWISE_OPEN").map(PathBuf::from);
     let app = app(seat);
     let data = data_dir_or_default(seat);
-    let running = running(cfg);
+    let running = running(cfg)?;
     if default_folder_seat(cfg, &running).as_deref() == Some(seat.name.as_str()) {
         return Ok(vec![format!(
             "seat '{}' desktop already runs in the app's default data folder; not starting a second one with a \
@@ -635,7 +652,7 @@ pub fn quit(cfg: &Config, seat: &Seat) -> Result<Vec<String>> {
             seat.name
         );
     }
-    let running = running(cfg);
+    let running = running(cfg)?;
     let Some(i) = instance_of(seat, &running) else {
         return Ok(vec![format!("seat '{}' desktop isn't running", seat.name)]);
     };
@@ -660,7 +677,11 @@ fn quit_pid(cfg: &Config, pid: u32, label: &str, who: &str) -> Result<()> {
         );
     }
     let until = std::time::Instant::now() + QUIT_WAIT;
-    while self::running(cfg).iter().any(|i| i.pid == pid) {
+    while self::running(cfg)
+        .with_context(|| format!("{who} was asked to quit; whether it has is unknown"))?
+        .iter()
+        .any(|i| i.pid == pid)
+    {
         if std::time::Instant::now() > until {
             return Err(crate::error::UserError::new(format!(
                 "{who} is still running {}s after it was asked to quit ({label})",
@@ -704,7 +725,7 @@ pub fn own_folder(cfg: &Config, seat: &Seat) -> Result<Vec<String>> {
         )]);
     }
     let from = data_dir_or_default(seat);
-    if let Some(i) = running(cfg)
+    if let Some(i) = running(cfg)?
         .iter()
         .find(|i| same_dir(&i.data_dir_or_default(), &from))
     {
@@ -801,7 +822,7 @@ const SETTLE: Duration = Duration::from_secs(10);
 
 /// What [`update`] needs from the machine; tests stand in for it.
 pub trait Machine {
-    fn running(&mut self) -> Vec<Instance>;
+    fn running(&mut self) -> Result<Vec<Instance>>;
     fn quit(&mut self, seat: &Seat) -> Result<Vec<String>>;
     fn open(&mut self, seat: &Seat) -> Result<Vec<String>>;
     /// The version of the app bundle now on disk.
@@ -813,6 +834,8 @@ pub trait Machine {
     /// Quit a window that runs without a seat.
     fn quit_window(&mut self, i: &Instance) -> Result<Vec<String>>;
     fn wait(&mut self, time: Duration);
+    /// The file that notes what an update under way has quit.
+    fn record(&self) -> PathBuf;
 }
 
 /// This machine's desktop apps.
@@ -822,8 +845,12 @@ pub struct Local<'a> {
 }
 
 impl Machine for Local<'_> {
-    fn running(&mut self) -> Vec<Instance> {
+    fn running(&mut self) -> Result<Vec<Instance>> {
         running(self.cfg)
+    }
+
+    fn record(&self) -> PathBuf {
+        update_record()
     }
 
     fn quit(&mut self, seat: &Seat) -> Result<Vec<String>> {
@@ -1055,6 +1082,55 @@ fn labels(instances: &[Instance]) -> String {
     labels.join("; ")
 }
 
+/// Where an update under way notes the seats it quits, until they run again. Only `--yes` writes it.
+fn update_record() -> PathBuf {
+    crate::paths::data_dir().join("desktop/update.json")
+}
+
+/// The seats an update noted in `record` and that don't run now.
+fn left_closed<'a>(cfg: &'a Config, record: &Path, up: &[&Seat]) -> Result<Vec<&'a Seat>> {
+    let noted: Vec<String> = crate::store::read_json(record)?.unwrap_or_default();
+    Ok(noted
+        .iter()
+        .filter_map(|name| cfg.seat(name))
+        .filter(|s| cfg.is_enabled(s) && !up.iter().any(|u| u.name == s.name))
+        .collect())
+}
+
+fn interrupted(down: &[&Seat]) -> String {
+    format!(
+        "an earlier `seat desktop --update` was interrupted and left closed: {}",
+        names(down)
+    )
+}
+
+fn forget(record: &Path) -> Result<()> {
+    match std::fs::remove_file(record) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", record.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What doctor says about an update that was interrupted; nothing while one still runs.
+fn update_left_over(cfg: &Config, running: &[Instance]) -> Result<Option<String>> {
+    let record = update_record();
+    if !record.exists() {
+        return Ok(None);
+    }
+    let Some(_lock) = crate::store::try_lock(&record)? else {
+        return Ok(None);
+    };
+    let down = left_closed(cfg, &record, &by_seat(cfg, running).0)?;
+    Ok((!down.is_empty()).then(|| {
+        format!(
+            "{}. `seat desktop --update --yes` starts what it closed",
+            interrupted(&down)
+        )
+    }))
+}
+
 /// `seat desktop --update`: every seat instance shares one updater cache, and updates fail while several run. So quit
 /// them all, let one instance update alone, then start the others again. Without `yes` it only says what it would do.
 ///
@@ -1068,7 +1144,35 @@ pub fn update(
     timeout: Duration,
     say: &mut dyn FnMut(String),
 ) -> Result<()> {
-    let (seats, others) = by_seat(cfg, &machine.running());
+    let record = machine.record();
+    // Held to the end: the record belongs to one update at a time.
+    let Some(_lock) = crate::store::try_lock(&record)? else {
+        say("another `seat desktop --update --yes` is running; let it finish".into());
+        return Ok(());
+    };
+    let (seats, others) = by_seat(cfg, &machine.running()?);
+    let down = left_closed(cfg, &record, &seats)?;
+    if !down.is_empty() {
+        say(interrupted(&down));
+        if !yes {
+            say("nothing done; `seat desktop --update --yes` starts them again".into());
+            return Ok(());
+        }
+        if !others.is_empty() {
+            bail!(
+                "Claude desktop instances without a seat can hold a seat's data: quit them (Cmd-Q) and run this \
+                 again ({})",
+                labels(&others)
+            );
+        }
+        start_all(machine, &down, say)?;
+        forget(&record)?;
+        say("started again; run `seat desktop --update` once more to update".into());
+        return Ok(());
+    }
+    if yes {
+        forget(&record)?;
+    }
     let Some((&leader, rest)) = seats.split_first() else {
         let app = cfg
             .seats
@@ -1141,11 +1245,15 @@ pub fn update(
             labels(&others)
         );
     }
+    // Before the first window goes: from here on, being killed must not lose what to start again.
+    let noted: Vec<&str> = seats.iter().map(|s| s.name.as_str()).collect();
+    crate::store::write_json(&record, &noted)?;
     for (n, s) in seats.iter().enumerate() {
         match machine.quit(s) {
             Ok(lines) => lines.into_iter().for_each(&mut *say),
             Err(e) => {
                 start_all(machine, &seats[..n], say)?;
+                forget(&record)?;
                 return Err(e.context(
                     "nothing was updated; the instances already quit were started again",
                 ));
@@ -1199,7 +1307,12 @@ pub fn update(
     let installed_at = updated.as_ref().and_then(|_| machine.installed_at());
     let mut asked = Vec::new();
     let mut quit_relaunched = |machine: &mut dyn Machine, say: &mut dyn FnMut(String)| {
-        for i in machine.running() {
+        // Not being able to look must not keep the seats from starting again.
+        let running = machine.running().unwrap_or_else(|e| {
+            say(format!("can't look for a relaunched window: {e:#}"));
+            Vec::new()
+        });
+        for i in running {
             if asked.contains(&i.pid) || !relaunch_of(leader, &i, installed_at.as_deref()) {
                 continue;
             }
@@ -1215,13 +1328,20 @@ pub fn update(
     };
     quit_relaunched(machine, say);
     let started = start_all(machine, &again, say);
+    if started.is_ok() {
+        forget(&record)?;
+    }
     quit_relaunched(machine, say);
     // None ran before (they stop `--yes` above). One that isn't shown to be the relaunch may be someone's own.
-    let left: Vec<Instance> = machine
-        .running()
-        .into_iter()
-        .filter(|i| i.seat.is_none())
-        .collect();
+    let left: Vec<Instance> = match machine.running() {
+        Ok(now) => now.into_iter().filter(|i| i.seat.is_none()).collect(),
+        Err(e) => {
+            say(format!(
+                "whether a Claude window without a seat is still open is unknown: {e:#}"
+            ));
+            Vec::new()
+        }
+    };
     if !left.is_empty() {
         say(format!(
             "a Claude window without a seat is still open; quit it (Cmd-Q) once you are done with it: {}",
@@ -1302,7 +1422,22 @@ pub struct Findings {
 }
 
 pub fn findings(cfg: &Config, exe: &Path) -> Findings {
-    findings_with(cfg, exe, &running(cfg), Updater::read().as_ref())
+    let (running, unknown) = match running(cfg) {
+        Ok(r) => (r, None),
+        Err(e) => (
+            Vec::new(),
+            Some(format!("which desktop instances run is unknown: {e:#}")),
+        ),
+    };
+    let mut found = findings_with(cfg, exe, &running, Updater::read().as_ref());
+    if unknown.is_none() {
+        match update_left_over(cfg, &running) {
+            Ok(w) => found.warnings.extend(w),
+            Err(e) => found.warnings.push(format!("{e:#}")),
+        }
+    }
+    found.warnings.extend(unknown);
+    found
 }
 
 fn findings_with(
@@ -1417,7 +1552,10 @@ fn findings_with(
 
 /// `seat desktop` without a seat: the running instances.
 pub fn status(cfg: &Config, exe: &Path) -> Vec<String> {
-    let running = running(cfg);
+    let running = match running(cfg) {
+        Ok(r) => r,
+        Err(e) => return vec![format!("which desktop instances run is unknown: {e:#}")],
+    };
     if running.is_empty() {
         return vec!["no Claude desktop instance is running".into()];
     }
@@ -1480,6 +1618,8 @@ mod tests {
         dock_opens: Option<u32>,
         /// A seat whose app won't start again once the update wait is over.
         wont_start: Option<&'static str>,
+        /// Holds the update record.
+        data: tempfile::TempDir,
     }
 
     impl Fake {
@@ -1495,6 +1635,7 @@ mod tests {
                 relaunches: false,
                 dock_opens: None,
                 wont_start: None,
+                data: tempfile::tempdir().unwrap(),
             }
         }
     }
@@ -1504,7 +1645,11 @@ mod tests {
     }
 
     impl Machine for Fake {
-        fn running(&mut self) -> Vec<Instance> {
+        fn record(&self) -> PathBuf {
+            self.data.path().join("update.json")
+        }
+
+        fn running(&mut self) -> Result<Vec<Instance>> {
             let seats = self.up.iter().enumerate().map(|(n, s)| Instance {
                 pid: 100 + n as u32,
                 started: "then".into(),
@@ -1527,7 +1672,7 @@ mod tests {
                 config_dir: None,
                 browser: None,
             });
-            seats.chain(plain).collect()
+            Ok(seats.chain(plain).collect())
         }
 
         fn quit(&mut self, seat: &Seat) -> Result<Vec<String>> {

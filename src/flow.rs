@@ -431,6 +431,8 @@ mod tests {
             parent: parent.map(Into::into),
             status,
             owner: None,
+            held_by: Vec::new(),
+            lost: None,
             result: None,
             at: 100,
             updated: 160,

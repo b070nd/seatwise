@@ -8,13 +8,16 @@
 //!
 //! `compact = "<tier>"` (or a token count such as `250000` or `"250k"`) in the config, globally or per seat, is
 //! enforced: seatwise keeps it in the seat's settings.json (so desktop app sessions get it too) and passes it with
-//! every session it starts, where it beats project and local settings. `compact = "off"` on a seat leaves its
-//! settings alone. A tier is also a profile, so `seat run --with sharp`, a preset's profiles and `seat profile` take
+//! every session it starts, where it beats project and local settings. When it is no longer enforced
+//! (`compact = "off"` on a seat, or the key removed), the value from before comes back, unless it was changed since.
+//! A tier is also a profile, so `seat run --with sharp`, a preset's profiles and `seat profile` take
 //! it; `--with` wins for that one session.
 
 use crate::config::{Agent, Config, Seat};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 /// The setting the tiers set.
 pub const SETTING: &str = "autoCompactWindow";
@@ -109,23 +112,103 @@ pub fn of(cfg: &Config, seat: &Seat) -> Option<u64> {
     parse(&v.as_text()).ok().flatten()
 }
 
-/// Keep the seat's settings.json at the enforced window. Returns the new value when it changed something.
-pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<u64>> {
-    let Some(tokens) = of(cfg, seat) else {
-        return Ok(None);
-    };
-    let path = seat.hooks_file();
-    let mut settings: Value = crate::store::read_settings(&path)?;
-    if settings[SETTING] == json!(tokens) {
+/// What seatwise wrote into a seat's settings, so that turning enforcement off takes it back.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Written {
+    /// The settings file it went into: a record from another folder says nothing about this one.
+    file: PathBuf,
+    /// The values that are seatwise's: the one in place, and while a new one is being written also the old one.
+    ours: Vec<u64>,
+    /// What the setting was before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<Value>,
+}
+
+/// What [`enforce`] did to a seat's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Set(u64),
+    TakenBack,
+}
+
+impl Change {
+    /// One line about it, naming the file as `file`.
+    pub fn note(self, file: &str) -> String {
+        match self {
+            Change::Set(t) => format!("compaction at {} set in {file}", label(t)),
+            Change::TakenBack => format!("compaction taken back from {file}: no longer enforced"),
+        }
+    }
+}
+
+/// Keep the seat's settings.json at the enforced window, or take an earlier one back when none is enforced.
+pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<Change>> {
+    let record = crate::paths::data_dir()
+        .join("compact")
+        .join(format!("{}.json", seat.name));
+    enforce_with(cfg, seat, &record)
+}
+
+fn enforce_with(cfg: &Config, seat: &Seat, record: &Path) -> Result<Option<Change>> {
+    if seat.agent != Agent::Claude {
         return Ok(None);
     }
-    settings
+    let want = of(cfg, seat);
+    if want.is_none() && crate::store::read(record)?.is_none() {
+        return Ok(None);
+    }
+    let _lock = crate::store::lock(record)?;
+    let path = seat.hooks_file();
+    let had: Option<Written> =
+        crate::store::read_json::<Written>(record)?.filter(|w| w.file == path);
+    let mut settings: Value = crate::store::read_settings(&path)?;
+    let now = settings.get(SETTING).cloned();
+    if want.is_some_and(|t| now == Some(json!(t))) {
+        return Ok(None);
+    }
+    let is_ours = had.as_ref().is_some_and(|w| {
+        now.as_ref()
+            .and_then(Value::as_u64)
+            .is_some_and(|n| w.ours.contains(&n))
+    });
+    let object = settings
         .as_object_mut()
-        .with_context(|| format!("{} is not a JSON object", path.display()))?
-        .insert(SETTING.into(), json!(tokens));
+        .with_context(|| format!("{} is not a JSON object", path.display()))?;
+    let Some(tokens) = want else {
+        if is_ours {
+            match had.and_then(|w| w.before) {
+                Some(v) => object.insert(SETTING.into(), v),
+                None => object.remove(SETTING),
+            };
+            crate::store::write_json(&path, &settings)?;
+            crate::sync::accept(seat, &cfg.track)?;
+        }
+        std::fs::remove_file(record)
+            .or_else(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(e),
+            })
+            .with_context(|| format!("removing {}", record.display()))?;
+        return Ok(is_ours.then_some(Change::TakenBack));
+    };
+    object.insert(SETTING.into(), json!(tokens));
+    // A value that isn't ours is the user's, and the one to give back.
+    let mut written = match had {
+        Some(w) if is_ours => w,
+        _ => Written {
+            file: path.clone(),
+            ours: Vec::new(),
+            before: now,
+        },
+    };
+    // On record first: a change cut short can still be taken back.
+    written.ours.push(tokens);
+    crate::store::write_json(record, &written)?;
     crate::store::write_json(&path, &settings)?;
     crate::sync::accept(seat, &cfg.track)?; // our own change is not drift
-    Ok(Some(tokens))
+    written.ours = vec![tokens];
+    crate::store::write_json(record, &written)?;
+    Ok(Some(Change::Set(tokens)))
 }
 
 #[cfg(test)]
@@ -183,14 +266,18 @@ mod tests {
             "{\"model\": \"opus\", \"autoCompactWindow\": 900000}",
         )
         .unwrap();
-        assert_eq!(enforce(&cfg, seat("a")).unwrap(), Some(150_000));
-        assert_eq!(enforce(&cfg, seat("a")).unwrap(), None, "already in place");
+        let enforce = |n: &str| {
+            let record = t.path().join(format!("record-{n}.json"));
+            enforce_with(&cfg, seat(n), &record).unwrap()
+        };
+        assert_eq!(enforce("a"), Some(Change::Set(150_000)));
+        assert_eq!(enforce("a"), None, "already in place");
         let s: Value = serde_json::from_str(
             &std::fs::read_to_string(t.path().join("a/settings.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(s, json!({"model": "opus", "autoCompactWindow": 150_000}));
-        assert_eq!(enforce(&cfg, seat("c")).unwrap(), None);
+        assert_eq!(enforce("c"), None);
         assert!(!t.path().join("c/settings.json").exists());
     }
 }

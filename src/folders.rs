@@ -38,9 +38,32 @@ pub fn normalize(p: &Path, cwd: &Path) -> PathBuf {
         missing.push(name);
         existing.pop();
     }
-    let mut out = dunce::canonicalize(&existing).unwrap_or(existing);
+    let mut out = short_spelling(dunce::canonicalize(&existing).unwrap_or(existing));
     out.extend(missing.into_iter().rev());
     out
+}
+
+/// macOS shows the data volume's folders twice, as `/Users/…` and as `/System/Volumes/Data/Users/…` (a firmlink,
+/// which `canonicalize` leaves as written). Folders are configured by the short spelling, so that is the one compared.
+fn short_spelling(p: PathBuf) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mut rest = p.components();
+        let on_data_volume = ["/", "System", "Volumes", "Data"].iter().all(|want| {
+            rest.next()
+                .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(want))
+        });
+        if on_data_volume {
+            let short = Path::new("/").join(rest.as_path());
+            let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+            // Only where both spellings are the very same folder: not everything on the volume is linked.
+            if id(&short).is_some() && id(&short) == id(&p) {
+                return short;
+            }
+        }
+    }
+    p
 }
 
 /// Comparable form: components, case-folded where the usual file systems ignore case.
@@ -184,6 +207,60 @@ mod tests {
             owner_of(&c, &normalize(&root.join("real/proj/f"), &root)),
             Some(Owner::Seat("work"))
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_accented_name_is_the_same_folder_however_it_is_composed() {
+        let t = tempfile::tempdir().unwrap();
+        let root = normalize(t.path(), Path::new("/"));
+        std::fs::create_dir(root.join("caf\u{e9}")).unwrap();
+        let c = cfg(&[(&root.join("caf\u{e9}"), "work")]);
+        assert_eq!(
+            owner_of(&c, &normalize(&root.join("cafe\u{301}/new"), &root)),
+            Some(Owner::Seat("work"))
+        );
+    }
+
+    /// Many spellings of one file, built from the detours a path can take. A fixed seed, so a failure repeats.
+    #[cfg(unix)]
+    #[test]
+    fn no_detour_in_a_path_changes_its_owner() {
+        let t = tempfile::tempdir().unwrap();
+        let root = normalize(t.path(), Path::new("/"));
+        for dir in ["a/in", "b/in"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("b/in"), root.join("a/over")).unwrap();
+        let c = cfg(&[(&root.join("a"), "one"), (&root.join("b"), "two")]);
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut roll = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..500 {
+            let (file, owner) = [("a/in/f", "one"), ("b/in/f", "two")][roll(2)];
+            let (top, rest) = file.split_at(1);
+            let mut path = root.display().to_string();
+            // Wander: each detour ends where it started.
+            for _ in 0..roll(4) {
+                path += ["/.", "//.", "/a/..", "/b/in/../..", "/a/over/../../b/.."][roll(5)];
+            }
+            // Reach the owner's folder straight, or for "two" through the link that sits in "one"'s folder.
+            let top = if top == "b" && roll(2) == 0 {
+                format!("a/over/../../{top}")
+            } else {
+                top.to_string()
+            };
+            path += &format!("/{top}{rest}");
+            assert_eq!(
+                owner_of(&c, &normalize(Path::new(&path), &root)),
+                Some(Owner::Seat(owner)),
+                "{path}"
+            );
+        }
     }
 
     #[cfg(any(target_os = "macos", windows))]

@@ -7,6 +7,57 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `seat add --from` copied a login kept in the other seat's `settings.json` (an API key or token in `env`,
+  `apiKeyHelper`, a forced organization) and what its plugins had saved in `plugins/data`. They stay behind now, and
+  the command names them. A settings file that isn't a JSON object isn't copied.
+- macOS: a path written through `/System/Volumes/Data` reaches the same folder, but no folder's owner matched it, so
+  the guard let a seat into another seat's folder that way.
+- `seat doctor` warns about a shell alias that beats a command `seat shell-init` defines: an interactive shell ran the
+  alias, and nothing said so.
+- A task no longer stays claimed after whatever claimed it is gone (a killed `seat team work` worker and its session, a
+  session that closed or crashed, a restarted computer): it is recorded as failed, the sender hears, and the same seat
+  may claim it again, as a resumed session does. `seat doctor` also names tasks claimed by a seat with no session
+  running that carry no record of their processes, such as claims made by 0.18.0 or earlier.
+- A `seat desktop --update` that is killed on the way no longer forgets what it quit: `seat doctor` and the next
+  `--update` name the seats left closed, and `--update --yes` starts them. Two updates can't run at once.
+- A usage lookup that failed isn't repeated by the next start or claimed task for 2 minutes. `seat usage` still asks.
+- Remembered usage readings and doctor's counts are dropped when a seat's account changes.
+- The `login` start check runs at every start instead of being reused for the interval, so a sign-out shows at once.
+- A running session whose environment can't be read is listed as `(unknown)` instead of being counted on the default
+  config folder, and `seat remove` is refused while there is one. Another user's session is listed as such and
+  doesn't stand in the way.
+- The start check of the sentinel runs once per interval for each seat and project, not once for all of them, and is
+  stamped after it ran. A start, or `seat sentinel <seats>`, replaces what the report says about what it checked and
+  keeps the rest.
+- A process list that can't be read is no longer taken for an empty one. `seat remove` (with or without `--purge`)
+  refuses instead of deleting under a session or app it couldn't see; `seat desktop` doesn't start, quit or restart
+  an app on a guess; a handoff isn't marked stopped, and `seat handoff close` refuses; `seat clean` leaves desktop
+  data and update downloads alone. `seat desktop`, `seat show`, `seat doctor` and the dashboard say it is unknown.
+- A file that records a seat's account and can't be read is no longer taken for a sign-out, which passed the pin. A
+  pinned seat doesn't start under `strict` and its prompt hook refuses; `seat check` fails and names the file;
+  `seat list`, `seat doctor` and the dashboard say the account is unknown. With the file gone, signing in works as
+  before.
+- An error about a config that doesn't parse says the line and column and no longer quotes the line or the value, so
+  a pinned org name or email there stays out of agent sessions and logs.
+- `seat init --force` keeps the config it replaces as `config.toml.bak` (then `.bak.2`, ...).
+- Mail is marked read only after the answer carrying it has been written out (`inbox` and `seat team inbox`), so a
+  session that went away doesn't lose it.
+- Turning an enforced compaction window off puts the value from before back into the seat's `settings.json`, unless it
+  was changed since. A window written by 0.18.0 or older isn't on record and stays.
+- A Codex handoff is recorded as done, or stopped with the exit code, when its session exits, with its summary
+  written then: `seat run --handoff` stays beside Codex instead of becoming it.
+- `seat handoff watch` on a handoff whose session never starts fails after `--wait` seconds (120) instead of
+  watching for ever.
+- A handoff whose process id has since gone to another agent process reads as stopped: the process's start time is
+  recorded with the id. (A handoff started by 0.18.0 or older has no start time and is judged as before.)
+- A preset applied to a project is taken back out of its `.claude/settings.local.json` on the next `seat run` there
+  once it no longer applies as `project`, and a value it replaced comes back, unless it was changed since. What 0.18.0
+  or older wrote isn't on record and stays.
+- Writing a preset into a project adds to the lists there instead of replacing them, so rules approved in that file
+  survive the next start.
+
 ## [0.18.0] - 2026-12-04
 seatwise stops taking damaged or deleted files to mean "nothing there": its records are reported when they can't be
 read and are replaced whole, and what it says about idle seats and old sessions allows for Claude Code deleting

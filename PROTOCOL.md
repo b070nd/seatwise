@@ -45,6 +45,9 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
 5. **What if it is stale?** Another account, another version, a reused process id, a clock set back.
 6. **Can a test say that?** A test of anything evidence-based must delete, expire, damage or race the evidence. A
    fixture that only ever adds files proves little.
+7. **Under what other name does it arrive?** One folder has several spellings, a shell alias can take a command's
+   place, and a login can sit in a settings file as well as in the login file. Compare what the thing is, and run the
+   other spelling.
 
 ### How to look when nobody says where
 
@@ -79,49 +82,40 @@ states, who moves it, and how it gets out of each one.
 
 | Machine | States | Where |
 |---|---|---|
-| Task | open → claimed → done, failed or cancelled | `board`, `team` |
+| Task | open → claimed → done, failed or cancelled. A claim whose processes are gone → failed and lost, when the board is next read; the seat that lost it may claim it again until someone reopens, reassigns or cancels it | `board`, `team` |
 | Task worktree | none → made → committed or left → removed | `worktree`, `commit` |
-| Mail | new → read, by moving the file | `board::take` |
+| Mail | new → read, by moving the file once the answer carrying it is written out | `board::mark_read`, `mcp` |
 | Presence | beating, or silent past the limit | `board`, `mcp` |
 | Pause | file present or absent; damaged counts as paused | `board` |
 | Request | pending → approved or denied → settled into config | `team`, `intent` |
-| Handoff | open → working ⇄ idle → done or closed; stopped when the process is gone | `handoff` |
+| Handoff | open → working ⇄ idle → done or closed; stopped when the process is gone. Codex: open → done or stopped, recorded by the `seat run` waiting on it | `handoff` |
 | Guard | off, warn or strict | `config`, `guard` |
 | Hooks | missing, current or stale | `claude` |
 | Team and connector wiring | current, missing, stale, extra or taken | `wiring` |
 | Sandbox level | current, differs, leftover or unknown | `sandbox` |
 | Vault grant | placeholder → stored → granted → wired | `vault`, `wiring` |
 | Config settling | written → each seat brought in line | `intent::settle_seat` |
-| Preset | resolved → applied to a session or merged into the project | `preset`, `launch` |
-| Compact window | unset → enforced in the seat's settings | `compact` |
+| Preset | resolved → applied to a session, or merged into the project, on record → taken back at a start there | `preset`, `launch` |
+| Compact window | unset → enforced in the seat's settings, on record → taken back | `compact` |
 | Settings snapshot | taken → drifted → restored or accepted | `sync` |
 | Session move | listed → staged → in the other seat | `session` |
 | Callback comments | edited → asked for → given | `comments` |
 | Seat | enabled or disabled; linked or not; planned → removed → purged | `edit`, `remove` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
-| Desktop update | staged → all quit → one runs alone → updated → others restarted | `desktop::update` |
+| Desktop update | staged → noted → all quit → one runs alone → updated → others restarted, note removed. Killed on the way: the note stays until `--update --yes` has started what is closed | `desktop::update` |
 | Shim and shared copies | absent, current or out of date | `shim`, `share` |
 | Start check and sentinel | result cached or stamped → fresh → due | `check`, `sentinel` |
 | TUI | stacked input modes; a draft that differs from the file | `tui` |
 
 ### Known holes
 
-Open as of 2026-12-04. Remove a line only with the fix and its test.
+Open as of 2026-12-05. Remove a line only with the fix and its test.
 
-- A failed process listing reads as "nothing running" (`remove::in_use`, `desktop`, `ps::runs`). `seat remove --purge`
-  relies on it.
-- A handoff can stay live if another agent process gets its process id.
-- A Codex handoff has no hooks, so it never reaches done, and watching one that never started loops.
-- A preset applied to a project is merged into `.claude/settings.local.json` and never taken back.
-- Turning an enforced compact window off leaves the value in the seat's settings.
-- Mail is marked read before the answer carrying it is delivered.
-- The sentinel stamps a run before running it, and runs share one report file.
-- `seat desktop --update` interrupted from outside leaves no record of what to start again.
-- A claimed task has no lease: if its worker dies, it stays claimed.
-- A failed usage lookup is not remembered, so each caller waits for it again.
-- Usage and doctor caches don't record which account they were taken for, and the start check doesn't notice a sign-out.
-- `init --force` keeps no backup of the config it replaces.
+- A claim stays with a session that is open but forgot it, and one with no record of its processes (0.18.0 or earlier,
+  or taken while they couldn't be listed) stays until someone reopens or cancels it.
+- A session's claim takes the parent of its team tool server for the agent. Not yet seen in a live Claude Code or
+  Codex session, the desktop app included.
 
 ## 7. How to work here
 

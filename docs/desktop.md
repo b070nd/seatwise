@@ -46,7 +46,7 @@ you, and opens the session. From any shell:
 ```sh
 seat handoff start --goal "Fix the retry backoff" --brief-file brief.md   # opens a terminal that follows it
 seat handoff status                       # open, working, idle, stopped, done, closed
-seat handoff watch h-1202-fix-the-retry-backoff    # calls and turns as they happen
+seat handoff watch h-1202-fix-the-retry-backoff    # calls and turns as they happen; gives up if none starts
 seat handoff show h-1202-fix-the-retry-backoff     # the summary
 seat handoff reply h-1202-fix-the-retry-backoff "Also cover the timeout case"
 seat handoff close h-1202-fix-the-retry-backoff --remove-worktree
@@ -84,7 +84,8 @@ keep_days = 30             # finished handoffs older than this are forgotten at 
 ```
 
 **Codex seats** get the brief as the first prompt, and nothing more: no hooks, session name or worktree, so no status
-updates or last message. `seat handoff show` builds the summary from what git can tell.
+updates or last message. `seat run` stays beside the session and, when it exits, records it as done (exit 0) or
+stopped, with a summary built from what git can tell.
 
 ### Known limits
 
@@ -149,7 +150,10 @@ seat still uses the usual folder, and `seat desktop <seat>` refuses to call a Do
   plan; with `--yes`, from your own terminal, it quits every seat's window, starts the first one alone, waits up to 10
   minutes (`--timeout`) for the version on disk to change (accept "Relaunch to update" if the app offers it), restarts
   that window on its seat and starts the others again. Quit windows that run without a seat first. If no new version
-  arrives, everything is started again anyway.
+  arrives, everything is started again anyway. Before it quits the first window it notes which seats ran, until they
+  run again. Killed on the way (Ctrl-C, a closed terminal, a restart), it leaves that note: `seat doctor` and
+  `seat desktop --update` name the seats left closed, and `seat desktop --update --yes` starts those and stops there;
+  run it once more to update. While one update runs, a second one says so and does nothing.
 - **The updater relaunches the app without a seat.** After it installs an update, the updater starts the app again
   with launchd's environment, so on no seat: a window whose Code sessions use `~/.claude`. `seat desktop --update`
   quits that window itself during its own run: only one without a seat, on the app's usual data folder or the updating

@@ -93,7 +93,7 @@ pub fn gather(cfg: &Config) -> Result<Sumup> {
         .filter(|h| !h.status.state.ended())
         .map(|mut h| {
             // Shown as `seat handoff list` would record it; nothing is written here.
-            if h.status.pid.is_some() && !handoff::live(&h) {
+            if h.status.pid.is_some() && matches!(handoff::live(&h), Ok(false)) {
                 h.status.state = State::Stopped;
             }
             h
@@ -140,7 +140,7 @@ pub fn gather(cfg: &Config) -> Result<Sumup> {
         requests,
         unreadable: board::unreadable(),
         sessions: ps::sessions(cfg).ok().map(|s| running(s, only)),
-        doctor: doctor::remembered(only),
+        doctor: doctor::remembered(cfg, only),
         sentinel: sentinel::counted(only),
         usage,
         seat: only.map(String::from),
@@ -275,7 +275,7 @@ pub fn text(s: &Sumup) -> String {
             d.warnings,
             board::ago(d.at)
         ),
-        None => "not looked at since the config last changed (`seat doctor`)".into(),
+        None => "not looked at since the config or an account last changed (`seat doctor`)".into(),
     };
     section(&mut out, "doctor", &doctor, Vec::new());
     if let Some(r) = s.sentinel.as_ref().filter(|r| r.findings > 0) {
@@ -335,6 +335,7 @@ mod tests {
     #[test]
     fn running_sessions_are_counted_by_seat_and_a_session_counts_only_its_own() {
         let session = |pid, seat: &str| ps::Session {
+            unplaced: false,
             pid,
             seat: seat.into(),
             cwd: None,

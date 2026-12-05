@@ -67,7 +67,8 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
         Cmd::Show { seat, json } => {
             let cfg = Config::load()?;
             let s = cfg.seat_named(&seat)?;
-            let v = seatwise::view::seat(&cfg, s, &exe, &seatwise::desktop::running(&cfg));
+            let desktop = seatwise::desktop::running(&cfg).ok();
+            let v = seatwise::view::seat(&cfg, s, &exe, desktop.as_deref());
             if json {
                 outln!("{}", serde_json::to_string_pretty(&v)?);
             } else {

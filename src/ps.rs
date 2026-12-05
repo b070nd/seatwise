@@ -10,6 +10,8 @@ pub struct Session {
     pub pid: u32,
     /// The seat, or how the config folder was found when it isn't a configured seat.
     pub seat: String,
+    /// Our own session whose environment couldn't be read: it may be on any seat.
+    pub unplaced: bool,
     pub cwd: Option<PathBuf>,
     pub minutes: u64,
     /// `preset@fingerprint` when seatwise started it.
@@ -45,38 +47,105 @@ fn seat_for<'a>(cfg: &'a Config, env: &[(String, String)]) -> Result<&'a Seat, S
         .ok_or_else(|| format!("({})", paths::contract(&dir)))
 }
 
-/// Whether process `pid` still runs an agent session started with `argument`: it names the argument, or it is
-/// Claude Code (which may rename its process).
-pub fn runs(pid: u32, argument: &str) -> bool {
-    let Ok(mut sys) = System::new() else {
-        return false;
-    };
+/// Whether a process is known to be someone else's. An owner that can't be told counts as us.
+fn another_users<T: PartialEq>(theirs: Option<&T>, ours: Option<&T>) -> bool {
+    matches!((theirs, ours), (Some(a), Some(b)) if a != b)
+}
+
+/// The value of `SEATWISE_PS_UNREADABLE` that hides only the environments.
+const HIDDEN: &str = "environment";
+
+/// The processes asked for. A listing that couldn't be read is an error, never an empty one: sysinfo reports a
+/// failed listing as no processes, so one without this very process wasn't read.
+fn processes(which: ProcessesToUpdate<'_>, what: ProcessRefreshKind) -> anyhow::Result<System> {
+    // `SEATWISE_PS_UNREADABLE` stands for a listing that fails (the tests). It can only make seatwise hold back.
+    if std::env::var_os("SEATWISE_PS_UNREADABLE").is_some_and(|v| v != HIDDEN) {
+        anyhow::bail!("reading the process list failed");
+    }
+    let mut sys = System::new().map_err(|e| anyhow::anyhow!("reading the process list: {e:?}"))?;
+    sys.refresh_processes_specifics(which, true, what);
+    if sys.process(Pid::from_u32(std::process::id())).is_none() {
+        anyhow::bail!("reading the process list failed");
+    }
+    Ok(sys)
+}
+
+/// When process `pid` started, in seconds since 1970; `None` when that can't be told.
+pub fn start_time(pid: u32) -> Option<u64> {
     let pid = Pid::from_u32(pid);
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
+    let sys = processes(
+        ProcessesToUpdate::Some(&[pid, Pid::from_u32(std::process::id())]),
+        ProcessRefreshKind::nothing(),
+    )
+    .ok()?;
+    sys.process(pid).map(|p| p.start_time()).filter(|t| *t > 0)
+}
+
+/// The process that started this one; `None` when that can't be told, or it is the system's first process, which
+/// adopts the orphaned.
+pub fn parent() -> Option<u32> {
+    let me = Pid::from_u32(std::process::id());
+    let sys = processes(
+        ProcessesToUpdate::Some(&[me]),
+        ProcessRefreshKind::nothing(),
+    )
+    .ok()?;
+    sys.process(me)?
+        .parent()
+        .map(Pid::as_u32)
+        .filter(|p| *p > 1)
+}
+
+/// Whether the process that had `pid` and began at `started` (see [`start_time`]) is still there. Without
+/// `started`, any process with the id counts.
+pub fn alive(pid: u32, started: Option<u64>) -> anyhow::Result<bool> {
+    let pid = Pid::from_u32(pid);
+    let sys = processes(
+        ProcessesToUpdate::Some(&[pid, Pid::from_u32(std::process::id())]),
+        ProcessRefreshKind::nothing(),
+    )?;
+    Ok(sys.process(pid).is_some_and(|p| {
+        // Two readings of one start time can differ by a second.
+        started.is_none_or(|s| p.start_time() == 0 || p.start_time().abs_diff(s) <= 2)
+    }))
+}
+
+/// Whether process `pid` still runs an agent session started with `argument`: it names the argument, or it is
+/// Claude Code (which may rename its process) and started when that session's process did. A process id is handed
+/// out again, so another agent that has it now started at another time. Without a recorded `started`, any agent
+/// process with the id counts.
+pub fn runs(pid: u32, argument: &str, started: Option<u64>) -> anyhow::Result<bool> {
+    let pid = Pid::from_u32(pid);
+    let sys = processes(
+        ProcessesToUpdate::Some(&[pid, Pid::from_u32(std::process::id())]),
         ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-    );
-    sys.process(pid).is_some_and(|p| {
+    )?;
+    Ok(sys.process(pid).is_some_and(|p| {
         let cmd: Vec<String> = p
             .cmd()
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        cmd.iter().any(|a| a == argument) || is_claude_code(&p.name().to_string_lossy(), &cmd)
-    })
+        // Two readings of one start time can differ by a second.
+        let since =
+            || started.is_none_or(|s| p.start_time() == 0 || p.start_time().abs_diff(s) <= 2);
+        cmd.iter().any(|a| a == argument)
+            || (is_claude_code(&p.name().to_string_lossy(), &cmd) && since())
+    }))
 }
 
 pub fn sessions(cfg: &Config) -> anyhow::Result<Vec<Session>> {
-    let mut sys = System::new().map_err(|e| anyhow::anyhow!("reading the process list: {e:?}"))?;
-    sys.refresh_processes_specifics(
+    let sys = processes(
         ProcessesToUpdate::All,
-        true,
         ProcessRefreshKind::nothing()
             .with_cmd(UpdateKind::Always)
             .with_environ(UpdateKind::Always)
-            .with_cwd(UpdateKind::Always),
-    );
+            .with_cwd(UpdateKind::Always)
+            .with_user(UpdateKind::Always),
+    )?;
+    let me = sys
+        .process(Pid::from_u32(std::process::id()))
+        .and_then(|p| p.user_id());
     let claude: std::collections::HashSet<Pid> = sys
         .processes()
         .iter()
@@ -98,21 +167,34 @@ pub fn sessions(cfg: &Config) -> anyhow::Result<Vec<Session>> {
             if p.parent().is_some_and(|pp| claude.contains(&pp)) {
                 return None;
             }
+            let hidden = std::env::var_os("SEATWISE_PS_UNREADABLE").is_some_and(|v| v == HIDDEN);
             let env: Vec<(String, String)> = p
                 .environ()
                 .iter()
+                .filter(|_| !hidden)
                 .filter_map(|kv| {
                     let kv = kv.to_string_lossy();
                     kv.split_once('=')
                         .map(|(k, v)| (k.to_string(), v.to_string()))
                 })
                 .collect();
+            // An environment that couldn't be read comes back empty, which is not the same as one that names no
+            // config folder: it says nothing about the seat.
+            let theirs = env.is_empty() && another_users(p.user_id(), me);
+            let unplaced = env.is_empty() && !theirs;
             Some(Session {
                 pid: pid.as_u32(),
-                seat: match seat_for(cfg, &env) {
-                    Ok(s) => s.name.clone(),
-                    Err(dir) => dir,
+                seat: if theirs {
+                    "(another user)".into()
+                } else if unplaced {
+                    "(unknown)".into()
+                } else {
+                    match seat_for(cfg, &env) {
+                        Ok(s) => s.name.clone(),
+                        Err(dir) => dir,
+                    }
                 },
+                unplaced,
                 cwd: p.cwd().map(PathBuf::from),
                 minutes: p.run_time() / 60,
                 preset: env
@@ -153,6 +235,14 @@ pub fn list(cfg: &Config) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_known_other_owner_is_another_user() {
+        assert!(another_users(Some(&1), Some(&2)));
+        assert!(!another_users(Some(&1), Some(&1)));
+        assert!(!another_users(None, Some(&1)));
+        assert!(!another_users(Some(&1), None));
+    }
 
     #[test]
     fn recognizes_claude_code() {

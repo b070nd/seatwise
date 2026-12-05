@@ -66,10 +66,15 @@ pub fn scrub(text: &str) -> String {
 
 /// Write `text` to standard output.
 pub fn out(text: &str) {
+    let _ = try_out(text);
+}
+
+/// [`out`] for a caller that has to know whether the text left.
+pub fn try_out(text: &str) -> std::io::Result<()> {
     let text = render(text);
     let mut o = std::io::stdout().lock();
-    let _ = o.write_all(text.as_bytes());
-    let _ = o.flush();
+    o.write_all(text.as_bytes())?;
+    o.flush()
 }
 
 /// Write `text` to standard error.

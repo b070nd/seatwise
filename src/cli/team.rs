@@ -355,6 +355,7 @@ pub(crate) fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) 
             Ok(0)
         }
         Some(TeamCmd::Tasks { all, json }) => {
+            team::settle_abandoned(&cfg)?;
             let tasks: Vec<_> = board::tasks()
                 .into_iter()
                 .filter(|t| all || !t.status.finished())
@@ -412,31 +413,30 @@ pub(crate) fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) 
             Ok(0)
         }
         Some(TeamCmd::Inbox { seat }) => {
-            let (who, msgs) = match seat {
-                Some(s) => {
-                    let s = cfg.seat_named(&s)?.name.clone();
-                    let m = board::unread(&s);
-                    (s, m)
-                }
+            // Someone else's mail is only looked at; the caller's own is read once it is printed.
+            let (who, mine) = match seat {
+                Some(s) => (cfg.seat_named(&s)?.name.clone(), false),
                 None => match caller()? {
-                    Caller::Seat(s) => {
-                        let m = board::take(&s)?;
-                        (s, m)
-                    }
-                    Caller::Owner => ("you".to_string(), board::take("you")?),
+                    Caller::Seat(s) => (s, true),
+                    Caller::Owner => ("you".to_string(), true),
                 },
             };
+            let msgs = board::unread(&who);
+            let mut text = String::new();
             if msgs.is_empty() {
-                outln!("no unread messages for {who}");
+                text = format!("no unread messages for {who}\n");
             }
-            for m in msgs {
-                outln!(
-                    "{} {} from {}: {}",
+            for m in &msgs {
+                text += &format!(
+                    "{} {} from {}: {}\n",
                     m.id,
                     board::ago(m.at),
                     m.from,
                     m.body.trim()
                 );
+            }
+            if seatwise::output::try_out(&text).is_ok() && mine {
+                board::mark_read(&who, &msgs)?;
             }
             Ok(0)
         }

@@ -294,15 +294,15 @@ fn find<'a>(cfg: &'a Config, id: &str, from: Option<&'a Seat>, to: &Seat) -> Res
     })
 }
 
-/// Every organization a seat is tied to: the one pinned for it and the one it is signed into.
-fn orgs(seat: &Seat) -> BTreeSet<String> {
-    let signed_in = claude::read_account(seat).and_then(|a| a.org_uuid);
-    seat.org_uuid.iter().cloned().chain(signed_in).collect()
+/// Every organization a seat is tied to: the one pinned for it and the one it is signed into. `None` when its state
+/// file can't be read, so which one that is isn't known.
+fn orgs(seat: &Seat) -> Option<BTreeSet<String>> {
+    let signed_in = claude::account(seat).ok()?.and_then(|a| a.org_uuid);
+    Some(seat.org_uuid.iter().cloned().chain(signed_in).collect())
 }
 
 fn same_org(a: &Seat, b: &Seat) -> bool {
-    let (a, b) = (orgs(a), orgs(b));
-    a.len() == 1 && a == b
+    matches!((orgs(a), orgs(b)), (Some(a), Some(b)) if a.len() == 1 && a == b)
 }
 
 /// What a session's transcripts say about where it worked.

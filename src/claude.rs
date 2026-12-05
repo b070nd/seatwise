@@ -1,8 +1,9 @@
 //! Reading and writing Claude Code's own files: the signed-in account and the hooks in settings.json.
 
 use crate::config::{Agent, Config, Enforcement, Seat};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,12 +27,49 @@ pub struct Account {
 /// `org_type` of a login by API key (billed per use, no plan).
 pub const API_KEY: &str = "api_key";
 
-/// The account a seat is signed into, from Claude Code's state file. `None` if signed out.
+/// The account a seat is signed into, from the agent's state file. `Ok(None)` is a sign-out: no file, or one that
+/// records no account. A file that can't be read or isn't JSON says nothing, and is an error that names it.
+pub fn account(seat: &Seat) -> Result<Option<Account>> {
+    let Some(state) = read_state(&seat.state_file())? else {
+        return Ok(None);
+    };
+    Ok(match seat.agent {
+        Agent::Claude => claude_account(&state),
+        Agent::Codex => codex_account(&state),
+    })
+}
+
+/// Which account a seat is on, for telling whether something remembered is still about it: a digest, so that what
+/// is kept names nobody. A sign-out is an account of its own; `None` is an account file that can't be read.
+pub fn account_mark(seat: &Seat) -> Option<String> {
+    let Some(a) = account(seat).ok()? else {
+        return Some("none".into());
+    };
+    let who = format!("{:?}", (a.account_uuid, a.org_uuid, a.email));
+    Some(
+        Sha256::digest(who.as_bytes())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// [`account`] for display and for hiding identifiers, where "none to show" is all that's left to say. Anything that
+/// allows or refuses asks [`account`].
 pub fn read_account(seat: &Seat) -> Option<Account> {
-    match seat.agent {
-        Agent::Claude => read_account_from(&seat.state_file()),
-        Agent::Codex => read_codex_account(&seat.state_file()),
-    }
+    account(seat).ok().flatten()
+}
+
+fn read_state(path: &Path) -> Result<Option<Value>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    serde_json::from_str(&text)
+        .with_context(|| format!("{} is not valid JSON", path.display()))
+        .map(Some)
 }
 
 /// A Codex login (`$CODEX_HOME/auth.json`): the ChatGPT account from the `id_token`'s claims. The file's layout is
@@ -39,7 +77,10 @@ pub fn read_account(seat: &Seat) -> Option<Account> {
 /// `auth_mode` naming an API key) is an account without an email or org, with the plan [`API_KEY`]. The key itself
 /// is only checked for being there, never kept.
 pub fn read_codex_account(auth_file: &Path) -> Option<Account> {
-    let auth: Value = serde_json::from_str(&std::fs::read_to_string(auth_file).ok()?).ok()?;
+    codex_account(&read_state(auth_file).ok()??)
+}
+
+fn codex_account(auth: &Value) -> Option<Account> {
     let Some(token) = auth["tokens"]["id_token"].as_str() else {
         let has_key = auth["OPENAI_API_KEY"]
             .as_str()
@@ -93,7 +134,10 @@ fn base64url(s: &str) -> Option<Vec<u8>> {
 
 /// The account in a Claude Code state file (`.claude.json`).
 pub fn read_account_from(state_file: &Path) -> Option<Account> {
-    let state: Value = serde_json::from_str(&std::fs::read_to_string(state_file).ok()?).ok()?;
+    claude_account(&read_state(state_file).ok()??)
+}
+
+fn claude_account(state: &Value) -> Option<Account> {
     let account = state.get("oauthAccount")?;
     let field = |k: &str| account[k].as_str().map(str::to_owned);
     Some(Account {

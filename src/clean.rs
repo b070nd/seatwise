@@ -250,21 +250,28 @@ fn unused_config_folders(kept: &Kept) -> Vec<Item> {
 
 /// The desktop app's `Claude-*` data folders no seat owns.
 fn unused_desktop_data(cfg: &Config, kept: &Kept) -> Vec<Item> {
-    let running = desktop::running(cfg);
+    // Without the process list, any of these folders may be the one an app is running on.
+    let running = desktop::running(cfg).ok();
     entries(&desktop::app_support())
         .into_iter()
         .filter(|p| name(p).starts_with("Claude-") && p.is_dir() && !p.is_symlink())
         .filter(|p| !kept.uses(p))
         .map(|p| {
-            let open = running
-                .iter()
-                .any(|i| i.data_dir.as_deref().is_some_and(|d| real(d) == real(&p)));
+            let open = running.as_ref().map(|running| {
+                running
+                    .iter()
+                    .any(|i| i.data_dir.as_deref().is_some_and(|d| real(d) == real(&p)))
+            });
             let left = if name(&p) == "Claude-3p" {
                 Some("may be the app's own: left alone")
-            } else if open {
-                Some("no seat owns it, but a desktop app is running on it")
             } else {
-                kept.unsure()
+                match open {
+                    Some(true) => Some("no seat owns it, but a desktop app is running on it"),
+                    Some(false) => kept.unsure(),
+                    None => {
+                        Some("the process list couldn't be read, so an app may be running on it")
+                    }
+                }
             };
             Item {
                 kind: "desktop-data",
@@ -297,7 +304,7 @@ fn caches(cfg: &Config) -> Vec<Item> {
         note: "Claude Code's cache, rebuilt as needed".into(),
     })
     .collect();
-    let busy = !desktop::running(cfg).is_empty() || desktop::updater_running();
+    let busy = desktop::running(cfg).map_or(true, |r| !r.is_empty()) || desktop::updater_running();
     out.extend(
         entries(&home.join("Library/Caches/com.anthropic.claudefordesktop.ShipIt"))
             .into_iter()
@@ -308,7 +315,7 @@ fn caches(cfg: &Config) -> Vec<Item> {
                 path: p,
                 moved_by: (!busy).then_some(Move::Apply),
                 note: if busy {
-                    "a desktop update; the app or its updater is running, so it is left alone"
+                    "a desktop update; the app or its updater may be running, so it is left alone"
                         .into()
                 } else {
                     "what is left of a desktop update; the app downloads it again if needed".into()

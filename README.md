@@ -307,8 +307,8 @@ What seatwise does and doesn't protect against: [Security model](docs/security.m
 
 **Will it change my Claude Code settings?**
 Only what you ask for: the guard hooks when you turn the guard on, and a profile, compaction tier, sandbox or project
-preset when you choose one. Your other settings stay as they are. Turning a sandbox off takes back exactly what
-seatwise wrote.
+preset when you choose one. Your other settings stay as they are. Turning a sandbox or an enforced compaction tier
+off, or a project preset, takes back what seatwise wrote (a project preset on the next `seat run` there).
 
 **Is the guard a sandbox?**
 No. It catches mistakes and an agent wandering off. It has
@@ -352,4 +352,4 @@ change. Security issues: see [SECURITY.md](SECURITY.md). Changes are listed in [
 
 ## License
 
-[MIT](https://github.com/b070nd/seatwise/blob/main/LICENSE) © 2026 Botond Biro
+seatwise is released under the [MIT License](https://github.com/b070nd/seatwise/blob/main/LICENSE). Copyright (c) 2026 Botond Biro.

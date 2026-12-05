@@ -84,16 +84,12 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         }
         // Only the state file counts here: an exported CLAUDE_CODE_ORGANIZATION_UUID belongs to whatever started us.
         // A wrong org is always worth a warning (same email in two orgs makes /login land on the wrong one easily).
-        let account = claude::read_account(seat).unwrap_or_default();
         let org_level = if level == Enforcement::Strict {
             level
         } else {
             Enforcement::Warn
         };
-        apply(
-            org_level,
-            guard::check_identity(seat, account.org_uuid.as_deref(), account.email.as_deref()),
-        )?;
+        apply(org_level, guard::check_account(seat, None))?;
     }
     // After the drift report, so a settings.json changed from outside is still reported.
     for note in sync::reconcile(seat, &cfg.track)? {
@@ -118,12 +114,8 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     for note in crate::home::apply_skills(seat)? {
         note_line(&note);
     }
-    if let Some(t) = crate::compact::enforce(cfg, seat)? {
-        note_line(&format!(
-            "compaction at {} set in {}",
-            crate::compact::label(t),
-            seat.hooks_file().display()
-        ));
+    if let Some(change) = crate::compact::enforce(cfg, seat)? {
+        note_line(&change.note(&seat.hooks_file().display().to_string()));
     }
     // A seat that should run sandboxed doesn't start without its sandbox in place (fails closed).
     if let Some(note) = crate::sandbox::enforce(cfg, seat)
@@ -162,19 +154,20 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     }
     let resolved = crate::preset::resolve(cfg, seat, &cwd);
     let mut session = json!({});
-    if let Some(name) = &resolved.preset {
-        match resolved.apply {
-            crate::config::Apply::Session => session = resolved.settings.clone(),
-            crate::config::Apply::Project => {
-                let root = crate::preset::project_root(&cwd);
-                if crate::preset::write_project(&root, &resolved.settings)? {
-                    errln!(
-                        "seat: preset '{name}' written to {}",
-                        root.join(".claude").join("settings.local.json").display()
-                    );
-                }
-            }
-        }
+    if resolved.preset.is_some() && resolved.apply == crate::config::Apply::Session {
+        session = resolved.settings.clone();
+    }
+    match crate::preset::settle_project(cfg, seat, &cwd, &resolved)? {
+        Some(crate::preset::Change::Written(file)) => errln!(
+            "seat: preset '{}' written to {}",
+            resolved.preset.as_deref().unwrap_or_default(),
+            file.display()
+        ),
+        Some(crate::preset::Change::TakenBack(file)) => errln!(
+            "seat: preset taken back from {}: it no longer applies there",
+            file.display()
+        ),
+        None => {}
     }
     if let Some(sources) = &resolved.sources {
         cmd.arg("--setting-sources").arg(sources.join(","));
@@ -285,9 +278,9 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     {
         cmd.arg(prompt);
     }
-    // This process becomes the session, so its id tells whether the session still runs.
-    if let Some(h) = handoff {
-        crate::handoff::started(&h, std::process::id())?;
+    // This process is the session (or, for a Codex handoff, waits for it), so its id tells whether it still runs.
+    if let Some(h) = &handoff {
+        crate::handoff::started(h, std::process::id())?;
     }
     // The count only: a session's arguments can be a prompt.
     if !probe_only && cfg.keeps_awake() {
@@ -298,7 +291,33 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         seat.agent.binary(),
         args.len()
     ));
+    // Codex has no hooks to report an end with, so this process stays to see it.
+    if let Some(h) = handoff.filter(|h| h.meta.agent == Agent::Codex) {
+        let code = wait(cmd)?;
+        if let Err(e) = crate::handoff::exited(&h.meta.id, code) {
+            errln!(
+                "seat: handoff {}: its end wasn't recorded: {e:#}",
+                h.meta.id
+            );
+        }
+        return Ok(code);
+    }
     exec(cmd)
+}
+
+/// Run the agent as a child, and give back its exit code (128 + the signal for one that was killed).
+fn wait(mut cmd: Command) -> Result<i32> {
+    // The agent gets Ctrl-C from the shared console; we must not die first and orphan it.
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1);
+    }
+    let status = cmd.status().context("starting the agent")?;
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status).map(|s| 128 + s);
+    #[cfg(not(unix))]
+    let signal = None;
+    Ok(status.code().or(signal).unwrap_or(1))
 }
 
 /// A guarded seat starts only with its hooks in place: missing or outdated ones (another binary, seat name or hook
@@ -357,7 +376,33 @@ fn ensure_hooks(cfg: &Config, seat: &Seat) -> Result<()> {
 /// `ANTHROPIC_BASE_URL` at itself and exports the account it is signed into. Settings you export in your own shell
 /// (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `ANTHROPIC_MODEL`, ...) pass when you start from that shell.
 pub fn env_passes(name: &str, agent: Agent, inside_session: bool) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let family = agent_family(&upper);
+    if matches!(
+        upper.as_str(),
+        "SEATWISE_FORCE" | "SEATWISE_PRESET" | "SEATWISE_HANDOFF"
+    ) {
+        return false;
+    }
+    if upper == other_home_var(agent) {
+        return false;
+    }
+    if family && names_identity(&upper) {
+        return false;
+    }
+    if inside_session && family && upper != agent.home_var() {
+        return false;
+    }
+    true
+}
+
+/// Whether an (upper-case) variable name is one of an agent's own.
+fn agent_family(upper: &str) -> bool {
     const FAMILY: [&str; 5] = ["CLAUDE", "ANTHROPIC", "OPENAI", "CODEX", "CLAUDECODE"];
+    FAMILY.contains(&upper.split('_').next().unwrap_or(upper))
+}
+
+fn names_identity(upper: &str) -> bool {
     const IDENTITY: [&str; 9] = [
         "TOKEN",
         "KEY",
@@ -369,25 +414,22 @@ pub fn env_passes(name: &str, agent: Agent, inside_session: bool) -> bool {
         "ORG",
         "UUID",
     ];
+    upper.split('_').skip(1).any(|p| IDENTITY.contains(&p))
+}
+
+/// Whether a variable set in a seat's settings signs its sessions in: an agent's own login or identity variable,
+/// custom request headers, or the cloud credentials a model provider is reached with.
+pub fn is_login_var(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    let parts: Vec<&str> = upper.split('_').collect();
-    let family = FAMILY.contains(&parts[0]);
-    if matches!(
-        upper.as_str(),
-        "SEATWISE_FORCE" | "SEATWISE_PRESET" | "SEATWISE_HANDOFF"
-    ) {
-        return false;
-    }
-    if upper == other_home_var(agent) {
-        return false;
-    }
-    if family && parts[1..].iter().any(|p| IDENTITY.contains(p)) {
-        return false;
-    }
-    if inside_session && family && upper != agent.home_var() {
-        return false;
-    }
-    true
+    (agent_family(&upper) && names_identity(&upper))
+        || matches!(
+            upper.as_str(),
+            "ANTHROPIC_CUSTOM_HEADERS"
+                | "AWS_ACCESS_KEY_ID"
+                | "AWS_SECRET_ACCESS_KEY"
+                | "AWS_SESSION_TOKEN"
+                | "AWS_BEARER_TOKEN_BEDROCK"
+        )
 }
 
 fn other_home_var(agent: Agent) -> &'static str {
@@ -655,13 +697,8 @@ fn keep_awake() {
 }
 
 #[cfg(windows)]
-fn exec(mut cmd: Command) -> Result<i32> {
-    // Claude gets Ctrl-C from the shared console; we must not die first and orphan it.
-    unsafe {
-        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1);
-    }
-    let status = cmd.status().context("starting claude")?;
-    Ok(status.code().unwrap_or(1))
+fn exec(cmd: Command) -> Result<i32> {
+    wait(cmd)
 }
 
 #[cfg(test)]

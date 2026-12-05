@@ -147,21 +147,34 @@ impl Plan {
 
 /// Refuse while the seat is in use: removing it under a running session or desktop app leaves them on a seat that
 /// no longer exists.
-pub fn in_use(cfg: &Config, seat: &Seat) -> Vec<String> {
-    let mut out: Vec<String> = crate::ps::sessions(cfg)
-        .unwrap_or_default()
-        .into_iter()
+/// An error means it can't be told, which is not the same as unused.
+pub fn in_use(cfg: &Config, seat: &Seat) -> Result<Vec<String>> {
+    let sessions = crate::ps::sessions(cfg)?;
+    let mut out: Vec<String> = sessions
+        .iter()
         .filter(|s| s.seat == seat.name)
         .map(|s| format!("a session (pid {})", s.pid))
         .collect();
-    let running = crate::desktop::running(cfg);
+    let running = crate::desktop::running(cfg)?;
     if crate::desktop::instance_of(seat, &running).is_some() {
         out.push(format!(
             "its desktop app (`seat desktop {} --quit`)",
             seat.name
         ));
     }
-    out
+    // A session known to be on the seat says enough by itself. Without one, a session that can't be placed may be.
+    let unplaced: Vec<String> = sessions
+        .iter()
+        .filter(|s| s.unplaced)
+        .map(|s| s.pid.to_string())
+        .collect();
+    if out.is_empty() && !unplaced.is_empty() {
+        anyhow::bail!(
+            "the environment of a running session can't be read, so it may be on this seat (pid {})",
+            unplaced.join(", ")
+        );
+    }
+    Ok(out)
 }
 
 /// Take what seatwise put into a removed seat's files out of them again, so its folder keeps working: the guard hooks

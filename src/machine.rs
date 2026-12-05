@@ -62,6 +62,7 @@ fn seat_doc(cfg: &Config, seat: &Seat, exe: &Path) -> Value {
         Identity::Unpinned => "unpinned",
         Identity::Ok => "ok",
         Identity::Wrong(_) => "wrong",
+        Identity::Unreadable(_) => "unknown",
     };
     let folders: Vec<String> = cfg
         .folders_of(&seat.name)

@@ -92,7 +92,7 @@ fn kept_file() -> PathBuf {
 pub fn remember(cfg: &Config, findings: &[Finding]) {
     let kept = Kept {
         at: crate::board::now(),
-        stamp: crate::check::stamp(),
+        stamp: stamp(cfg),
         all: counts(findings, None),
         seats: cfg
             .seats
@@ -106,10 +106,20 @@ pub fn remember(cfg: &Config, findings: &[Finding]) {
     }
 }
 
-/// The last look's counts, for everything or one seat. None once the config or seatwise changed since.
-pub fn remembered(seat: Option<&str>) -> Option<Remembered> {
+/// What a look stands for: this seatwise, the config and the account each seat is on.
+fn stamp(cfg: &Config) -> String {
+    let accounts: Vec<String> = cfg
+        .seats
+        .iter()
+        .map(|s| claude::account_mark(s).unwrap_or_else(|| "?".into()))
+        .collect();
+    format!("{} {}", crate::check::stamp(), accounts.join(" "))
+}
+
+/// The last look's counts, for everything or one seat. None once the config, seatwise or an account changed since.
+pub fn remembered(cfg: &Config, seat: Option<&str>) -> Option<Remembered> {
     let kept: Kept = serde_json::from_str(&std::fs::read_to_string(kept_file()).ok()?).ok()?;
-    if kept.stamp != crate::check::stamp() {
+    if kept.stamp != stamp(cfg) {
         return None;
     }
     let (errors, warnings) = match seat {
@@ -183,6 +193,10 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 ),
             )),
             Identity::Wrong(m) => out.push(finding(Level::Error, m.clone())),
+            Identity::Unreadable(e) => out.push(finding(
+                Level::Error,
+                format!("seat '{n}': which account is signed in is unknown: {e}"),
+            )),
             Identity::Ok => {}
         }
         if !st.hooks_ok() {
@@ -490,6 +504,40 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                     shim::dir().display()
                 ),
             )),
+        }
+    }
+    for (file, name) in crate::shell::beaten_by_aliases(cfg) {
+        out.push(finding(
+            Level::Warn,
+            format!(
+                "~/{file} has an alias {name}: an interactive shell runs it instead of the command `seat shell-init` \
+                 defines. Remove or rename it"
+            ),
+        ));
+    }
+    // Claimed tasks nobody is working on.
+    for t in crate::board::tasks()
+        .into_iter()
+        .filter(|t| t.status == crate::board::Status::Claimed)
+    {
+        let Some(owner) = &t.owner else { continue };
+        if t.abandoned() {
+            out.push(finding(
+                Level::Warn,
+                format!(
+                    "task {}: what claimed it is gone; `seat team tasks` records it as failed",
+                    t.id
+                ),
+            ));
+        } else if t.held_by.is_empty() && crate::board::live_beats(owner).is_empty() {
+            out.push(finding(
+                Level::Warn,
+                format!(
+                    "task {0} is claimed by seat '{owner}', which has no session running: `seat team reopen {0}` \
+                     puts it back, `seat team cancel {0}` drops it",
+                    t.id
+                ),
+            ));
         }
     }
     // Records no list can show.
