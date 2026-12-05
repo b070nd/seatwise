@@ -3413,8 +3413,10 @@ fn desktop_commands_do_not_take_an_unreadable_process_list_for_no_app() {
         );
         assert!(!t.contains("no Claude desktop instance"), "{args:?}: {t}");
     }
+    // Only macOS has the desktop app, so only there does `show` say whether it runs.
     let t = text(&blind(&["show", "b"]));
-    assert!(t.contains("unknown") && !t.contains("not running"), "{t}");
+    assert!(!t.contains("not running"), "{t}");
+    assert!(!cfg!(target_os = "macos") || t.contains("unknown"), "{t}");
     let t = text(&blind(&["doctor"]));
     assert!(t.contains("process list"), "{t}");
     let t = ok(&blind(&["clean", "--apply", "--orphans", "--yes"]));
@@ -9926,6 +9928,7 @@ fn a_handoff_does_not_stay_live_on_another_agent_with_its_process_id() {
     assert!(recorded.as_u64().is_some_and(|n| n > 1), "{recorded}");
 }
 
+#[cfg(unix)]
 #[test]
 fn watching_a_handoff_that_never_starts_ends() {
     let e = setup();
