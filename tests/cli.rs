@@ -10378,6 +10378,7 @@ fn a_task_whose_worker_died_does_not_stay_claimed() {
 
 /// A task for seat b that b has claimed, with the record of its processes taken away: how 0.18.0 and earlier kept a
 /// session's claim, or a claim made while the processes couldn't be listed.
+#[cfg(unix)]
 fn claimed_without_a_record(e: &Env) -> String {
     let o = e
         .seat("", &["team", "assign", "b", "write it"])
@@ -10398,12 +10399,14 @@ fn claimed_without_a_record(e: &Env) -> String {
 }
 
 /// What a running tool server of seat b leaves: a beat naming its process. `at` is long past, as after a sleep.
+#[cfg(unix)]
 fn beat_of_b(e: &Env, name: &str, body: &str) {
     let dir = e.home.join("data/team/beat/b");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(name), body).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn a_claim_with_no_record_ends_when_no_tool_server_of_its_seat_runs() {
     let e = team_env();
@@ -10435,6 +10438,7 @@ fn a_claim_with_no_record_ends_when_no_tool_server_of_its_seat_runs() {
     assert!(!err && said.starts_with("Claimed:"), "{said}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_claim_with_no_record_stays_while_a_tool_server_of_its_seat_runs() {
     let e = team_env();
@@ -10493,6 +10497,7 @@ fn a_session_takes_over_its_seats_claim_with_no_record() {
     assert_eq!(task_json(&e, &id)["status"], "failed");
 }
 
+#[cfg(unix)]
 #[test]
 fn another_seat_cannot_take_a_claim_with_no_record() {
     let e = team_env();
