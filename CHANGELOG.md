@@ -18,8 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   alias, and nothing said so.
 - A task no longer stays claimed after whatever claimed it is gone (a killed `seat team work` worker and its session, a
   session that closed or crashed, a restarted computer): it is recorded as failed, the sender hears, and the same seat
-  may claim it again, as a resumed session does. `seat doctor` also names tasks claimed by a seat with no session
-  running that carry no record of their processes, such as claims made by 0.18.0 or earlier.
+  may claim it again, as a resumed session does. A claim with no record of its processes (made by 0.18.0 or
+  earlier, or while they couldn't be listed) ends the same way once no tool server of its seat runs; beats that can't
+  be read, or a process list that can't, leave it claimed and `seat doctor` says so.
 - A `seat desktop --update` that is killed on the way no longer forgets what it quit: `seat doctor` and the next
   `--update` name the seats left closed, and `--update --yes` starts them. Two updates can't run at once.
 - A usage lookup that failed isn't repeated by the next start or claimed task for 2 minutes. `seat usage` still asks.

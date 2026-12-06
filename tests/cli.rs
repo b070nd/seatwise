@@ -10376,9 +10376,9 @@ fn a_task_whose_worker_died_does_not_stay_claimed() {
     );
 }
 
-#[test]
-fn doctor_names_a_task_claimed_by_a_seat_with_no_session() {
-    let e = team_env();
+/// A task for seat b that b has claimed, with the record of its processes taken away: how 0.18.0 and earlier kept a
+/// session's claim, or a claim made while the processes couldn't be listed.
+fn claimed_without_a_record(e: &Env) -> String {
     let o = e
         .seat("", &["team", "assign", "b", "write it"])
         .output()
@@ -10390,22 +10390,119 @@ fn doctor_names_a_task_claimed_by_a_seat_with_no_session() {
         serde_json::json!({"action": "claim", "id": id}),
     );
     assert!(!err, "{said}");
-    // A claim with no record of its processes: made by 0.18.0 or earlier, or while they couldn't be listed.
     let file = e.home.join(format!("data/team/tasks/{id}.json"));
     let mut t: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
     t.as_object_mut().unwrap().remove("held_by");
     fs::write(&file, t.to_string()).unwrap();
-    // Its session has ended, but nothing shows that: nothing is decided for it.
+    id
+}
+
+/// What a running tool server of seat b leaves: a beat naming its process. `at` is long past, as after a sleep.
+fn beat_of_b(e: &Env, name: &str, body: &str) {
+    let dir = e.home.join("data/team/beat/b");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), body).unwrap();
+}
+
+#[test]
+fn a_claim_with_no_record_ends_when_no_tool_server_of_its_seat_runs() {
+    let e = team_env();
+    let id = claimed_without_a_record(&e);
+    // The server that claimed it has exited and took its beat with it: nothing of seat b can finish this.
     let o = e.seat("", &["doctor"]).output().unwrap();
-    let t = text(&o);
     assert!(
-        t.contains(&format!(
-            "task {id} is claimed by seat 'b', which has no session running"
-        )) && t.contains(&format!("seat team reopen {id}")),
+        text(&o).contains(&format!("task {id}: what claimed it is gone")),
+        "{}",
+        text(&o)
+    );
+    let o = e.seat("", &["team", "tasks", "--all"]).output().unwrap();
+    assert!(ok(&o).contains("failed"), "{}", text(&o));
+    let t = task_json(&e, &id);
+    assert_eq!(t["status"], "failed", "{t}");
+    assert!(
+        t["result"]
+            .as_str()
+            .unwrap()
+            .contains("seat 'b' can claim it again"),
         "{t}"
     );
-    let o = e.seat("", &["team", "tasks"]).output().unwrap();
-    assert!(ok(&o).contains("claimed"), "{}", text(&o));
+    // And it may.
+    let (said, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "claim", "id": id}),
+    );
+    assert!(!err && said.starts_with("Claimed:"), "{said}");
+}
+
+#[test]
+fn a_claim_with_no_record_stays_while_a_tool_server_of_its_seat_runs() {
+    let e = team_env();
+    let id = claimed_without_a_record(&e);
+    // A beat from long ago, but its process is there: a computer that slept, not a session that ended.
+    beat_of_b(
+        &e,
+        "1.json",
+        &format!(r#"{{"seat":"b","pid":{},"at":1}}"#, std::process::id()),
+    );
+    ok(&e.seat("", &["team", "tasks"]).output().unwrap());
+    assert_eq!(task_json(&e, &id)["status"], "claimed");
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(!t.contains(&format!("task {id}")), "{t}");
+
+    // A beat that can't be read says nothing about the sessions: the claim is left to people, and doctor says why.
+    beat_of_b(&e, "2.json", "{ not a beat");
+    ok(&e.seat("", &["team", "tasks"]).output().unwrap());
+    assert_eq!(task_json(&e, &id)["status"], "claimed");
+    fs::remove_file(e.home.join("data/team/beat/b/1.json")).unwrap();
+    ok(&e.seat("", &["team", "tasks"]).output().unwrap());
+    assert_eq!(task_json(&e, &id)["status"], "claimed");
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(
+        t.contains(&format!("task {id}"))
+            && t.contains("can't tell")
+            && t.contains("seat team reopen"),
+        "{t}"
+    );
+
+    // Its process is gone, and the other beat with it.
+    fs::remove_file(e.home.join("data/team/beat/b/2.json")).unwrap();
+    beat_of_b(&e, "3.json", r#"{"seat":"b","pid":4000000000,"at":1}"#);
+    ok(&e.seat("", &["team", "tasks"]).output().unwrap());
+    assert_eq!(task_json(&e, &id)["status"], "failed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_takes_over_its_seats_claim_with_no_record() {
+    let e = team_env();
+    let id = claimed_without_a_record(&e);
+    let session = e.session("b", serde_json::json!({"action": "claim", "id": id}), &[]);
+    assert!(session.text().starts_with("Claimed:"), "{}", session.text());
+    // Now it rests on that session, and ends with it.
+    assert_eq!(
+        task_json(&e, &id)["held_by"].as_array().map(Vec::len),
+        Some(2),
+        "{}",
+        task_json(&e, &id)
+    );
+    ok(&e.seat("", &["team", "tasks"]).output().unwrap());
+    assert_eq!(task_json(&e, &id)["status"], "claimed");
+    session.end();
+    ok(&e.seat("", &["team", "tasks"]).output().unwrap());
+    assert_eq!(task_json(&e, &id)["status"], "failed");
+}
+
+#[test]
+fn another_seat_cannot_take_a_claim_with_no_record() {
+    let e = team_env();
+    let id = claimed_without_a_record(&e);
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "claim", "id": id}),
+    );
+    assert!(err && said.contains("claimed"), "{said}");
 }
 
 /// An agent session that outlives its tool server: a shell runs `seat mcp`, as the agent does, and stays.
@@ -10657,7 +10754,11 @@ fn a_claim_made_while_processes_cannot_be_listed_records_nobody() {
     );
     assert!(session.text().starts_with("Claimed:"), "{}", session.text());
     session.end();
-    let t = task_json(&e, &id);
+    // Nobody was recorded (the file, read as it is: reading the board would settle it).
+    let t: serde_json::Value =
+        serde_json::from_str(&read(&e.home.join(format!("data/team/tasks/{id}.json")))).unwrap();
     assert_eq!(t["status"], "claimed", "{t}");
     assert!(t["held_by"].is_null(), "{t}");
+    // With the tool server gone too, nothing is left to finish it.
+    assert_eq!(task_json(&e, &id)["status"], "failed");
 }

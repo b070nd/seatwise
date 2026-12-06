@@ -82,7 +82,7 @@ states, who moves it, and how it gets out of each one.
 
 | Machine | States | Where |
 |---|---|---|
-| Task | open → claimed → done, failed or cancelled. A claim whose processes are gone → failed and lost, when the board is next read; the seat that lost it may claim it again until someone reopens, reassigns or cancels it | `board`, `team` |
+| Task | open → claimed → done, failed or cancelled. A claim whose processes (with no record: its seat's tool servers) are gone → failed and lost, when the board is next read; the seat that lost it may claim it again until someone reopens, reassigns or cancels it | `board`, `team` |
 | Task worktree | none → made → committed or left → removed | `worktree`, `commit` |
 | Mail | new → read, by moving the file once the answer carrying it is written out | `board::mark_read`, `mcp` |
 | Presence | beating, or silent past the limit | `board`, `mcp` |
@@ -112,8 +112,8 @@ states, who moves it, and how it gets out of each one.
 
 Open as of 2026-12-05. Remove a line only with the fix and its test.
 
-- A claim stays with a session that is open but forgot it, and one with no record of its processes (0.18.0 or earlier,
-  or taken while they couldn't be listed) stays until someone reopens or cancels it.
+- A claim stays with a session that is open but forgot it. A claim with no record of its processes stays while any tool
+  server of its seat runs, even a different session's.
 - A session's claim takes the parent of its team tool server for the agent. Not yet seen in a live Claude Code or
   Codex session, the desktop app included.
 

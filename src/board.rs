@@ -253,7 +253,34 @@ impl Holder {
     }
 }
 
+/// Whether a tool server of the seat runs, by the beats it left and their processes (not by how long ago they beat: a
+/// computer that slept beats late). `None` when that can't be told: a beat or the folder can't be read, or the
+/// processes can't be listed.
+pub fn served(seat: &str) -> Option<bool> {
+    let beats = dir().join("beat").join(file(seat));
+    let mut unknown = !broken::<Beat>(&beats).is_empty();
+    for b in list::<Beat>(&beats) {
+        match crate::ps::alive(b.pid, None) {
+            Ok(true) => return Some(true),
+            Ok(false) => {}
+            Err(_) => unknown = true,
+        }
+    }
+    (!unknown).then_some(false)
+}
+
 impl Task {
+    /// Claimed with no record of its processes (0.18.0 and earlier, or taken while they couldn't be listed), and no
+    /// tool server of the seat that holds it runs any more: nothing is left that could finish it.
+    pub fn stranded(&self) -> bool {
+        self.status == Status::Claimed
+            && self.held_by.is_empty()
+            && self
+                .owner
+                .as_deref()
+                .is_some_and(|o| served(o) == Some(false))
+    }
+
     /// Claimed, and none of the processes the claim rests on is there any more. A process list that can't be read
     /// proves nothing.
     pub fn abandoned(&self) -> bool {

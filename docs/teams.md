@@ -173,9 +173,11 @@ What this gives you:
   and whoever handed it over hears back: the next `seat team work`, `seat team tasks` or look at the board by a seat
   records it, and `seat doctor` names it before then. The same seat may claim it again, as a resumed session does,
   until someone reopens, reassigns or cancels it. A process list that can't be read proves nothing. A claim with no
-  record (made by 0.18.0 or earlier, or while the processes couldn't be listed) is left to you: `seat doctor` names it
-  while its seat has no session running, and `seat team reopen <id>` puts it back. A session that is open but has
-  forgotten its task keeps it too. That the agent itself starts the tool server hasn't been checked in a live session.
+  record (made by 0.18.0 or earlier, or while the processes couldn't be listed) rests on the seat's tool servers
+  instead: while one runs (its process, not how long ago it last beat), the task stays claimed, and that seat's next
+  claim of it records its processes. Once none runs, it is recorded as failed like the others. If the beats or the
+  process list can't be read, it stays claimed and `seat doctor` says so; `seat team reopen <id>` puts it back. A
+  session that is open but has forgotten its task keeps it. That the agent itself starts the tool server hasn't been checked in a live session.
 - **A worktree per task.** `seat team work <seat> --worktree` runs each task in a git worktree of its own,
   `<repository>/.worktrees/<task>` on the branch `seat/<task>`, made from the commit the task's repository is on. The
   session starts in the same subfolder as the task's folder and is asked to commit there (unless seatwise is to, below). `acceptEdits` alone doesn't

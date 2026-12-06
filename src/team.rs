@@ -740,7 +740,10 @@ fn take_open(
 ) -> Result<std::result::Result<Task, Status>> {
     let (_held, mut task) = locked_task(id)?;
     // The seat's session may be resumed: before anyone looked, or after the task was recorded failed.
-    let resumed = task.owner.as_deref() == Some(seat) && task.abandoned();
+    // A claim with no record of its processes is taken over by its own seat, which records them now.
+    let resumed = task.owner.as_deref() == Some(seat)
+        && task.status == Status::Claimed
+        && (task.abandoned() || task.held_by.is_empty());
     let lost = task.status == Status::Failed && task.lost.as_deref() == Some(seat);
     if task.status != Status::Open && !resumed && !lost {
         return Ok(Err(task.status));
@@ -1387,13 +1390,15 @@ pub fn work_prompt(t: &Task, sandbox: Option<crate::sandbox::Level>) -> String {
     )
 }
 
-/// Fail the tasks whose claiming processes are all gone, as a session that leaves its task unfinished does: the one
-/// who handed it over hears back, and can reopen it.
+/// Fail the tasks whose claiming processes are all gone (or, with no record of them, whose seat has no tool server
+/// running), as a session that leaves its task unfinished does: the one who handed it over hears back, and can reopen
+/// it.
 pub fn settle_abandoned(cfg: &Config) -> Result<()> {
-    for t in board::tasks().into_iter().filter(Task::abandoned) {
+    let gone = |t: &Task| t.abandoned() || t.stranded();
+    for t in board::tasks().iter().filter(|t| gone(t)) {
         let (_held, mut task) = locked_task(&t.id)?;
         // It may have been finished, or claimed anew, since it was listed.
-        if let Some(owner) = task.owner.clone().filter(|_| task.abandoned()) {
+        if let Some(owner) = task.owner.clone().filter(|_| gone(&task)) {
             let result = format!(
                 "what claimed it is gone (stopped, or the computer restarted) and the task wasn't finished; seat '{owner}' can claim it again"
             );

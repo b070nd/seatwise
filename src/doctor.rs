@@ -521,7 +521,7 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         .filter(|t| t.status == crate::board::Status::Claimed)
     {
         let Some(owner) = &t.owner else { continue };
-        if t.abandoned() {
+        if t.abandoned() || t.stranded() {
             out.push(finding(
                 Level::Warn,
                 format!(
@@ -529,12 +529,12 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                     t.id
                 ),
             ));
-        } else if t.held_by.is_empty() && crate::board::live_beats(owner).is_empty() {
+        } else if t.held_by.is_empty() && crate::board::served(owner).is_none() {
             out.push(finding(
                 Level::Warn,
                 format!(
-                    "task {0} is claimed by seat '{owner}', which has no session running: `seat team reopen {0}` \
-                     puts it back, `seat team cancel {0}` drops it",
+                    "task {0} is claimed by seat '{owner}' with no record of what holds it, and seatwise can't tell whether \
+                     that seat has a session running: `seat team reopen {0}` puts it back, `seat team cancel {0}` drops it",
                     t.id
                 ),
             ));
