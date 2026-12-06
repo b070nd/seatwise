@@ -132,7 +132,7 @@ The tools a session gets:
 | Tool | What it does |
 |---|---|
 | `team` | Who is in the team, their roles, who is live, paused or offline, their status, and what you may do. Sets your own status. |
-| `inbox` | Your unread messages, the tasks waiting for you, your requests not yet decided. |
+| `inbox` | Your unread messages, the tasks waiting for you, the ones you claimed and haven't finished (or lost, and may claim again), your requests not yet decided. |
 | `send` | A message to a seat, a role, a `#topic` or `*`. |
 | `task` | The task board: `new` (with `then`: the next steps of a chain), `next`, `claim`, `done`, `fail`, `cancel`, `reopen`, `show`, `list`. |
 | `source` | List, read and write the shared sources your roles name. Paths stay inside the source. |
@@ -177,7 +177,9 @@ What this gives you:
   instead: while one runs (its process, not how long ago it last beat), the task stays claimed, and that seat's next
   claim of it records its processes. Once none runs, it is recorded as failed like the others. If the beats or the
   process list can't be read, it stays claimed and `seat doctor` says so; `seat team reopen <id>` puts it back. A
-  session that is open but has forgotten its task keeps it. That the agent itself starts the tool server hasn't been checked in a live session.
+  session that is open but has forgotten its task keeps it: its `inbox` lists what it has claimed and not finished,
+  and every tool call ends with a count, so it can finish, fail or reopen the task, or claim again one that was
+  recorded failed. That the agent itself starts the tool server hasn't been checked in a live session.
 - **A worktree per task.** `seat team work <seat> --worktree` runs each task in a git worktree of its own,
   `<repository>/.worktrees/<task>` on the branch `seat/<task>`, made from the commit the task's repository is on. The
   session starts in the same subfolder as the task's folder and is asked to commit there (unless seatwise is to, below). `acceptEdits` alone doesn't

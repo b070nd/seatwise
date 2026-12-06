@@ -112,7 +112,8 @@ states, who moves it, and how it gets out of each one.
 
 Open as of 2026-12-05. Remove a line only with the fix and its test.
 
-- A claim stays with a session that is open but forgot it. A claim with no record of its processes stays while any tool
+- A claim stays with a session that is open but forgot it. It is reminded on every call (inbox and footer), but that it
+  then acts on it has not been seen in a live session; nothing else can tell a forgetful session from a busy one. A claim with no record of its processes stays while any tool
   server of its seat runs, even a different session's.
 - A session's claim takes the parent of its team tool server for the agent. Not yet seen in a live Claude Code or
   Codex session, the desktop app included.

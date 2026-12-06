@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A session that lost track of a task it claimed (after a compaction or a resume) is reminded: `inbox` lists its
+  unfinished claims, and a task recorded failed when what claimed it was gone, which it may claim again; every tool
+  call ends with a count of both.
+
 - `seat add --from` copied a login kept in the other seat's `settings.json` (an API key or token in `env`,
   `apiKeyHelper`, a forced organization) and what its plugins had saved in `plugins/data`. They stay behind now, and
   the command names them. A settings file that isn't a JSON object isn't copied.

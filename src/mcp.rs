@@ -345,13 +345,27 @@ pub fn call(
                     m.body.trim()
                 );
             }
-            let waiting: Vec<_> = board::tasks()
-                .into_iter()
-                .filter(|t| team::for_seat(&cfg, t, seat))
+            let tasks = board::tasks();
+            let waiting: Vec<_> = tasks
+                .iter()
+                .filter(|t| t.status == Status::Open && team::for_seat(&cfg, t, seat))
                 .collect();
             if !waiting.is_empty() {
                 out += "Tasks for you:\n";
-                for t in &waiting {
+                for t in waiting {
+                    out += &task_line(t);
+                }
+            }
+            let (held, lost) = holding(&tasks, seat);
+            if !held.is_empty() {
+                out += "Claimed by you and not finished (finish each with task action \"done\" or \"fail\", or give it back with \"reopen\"):\n";
+                for t in held {
+                    out += &task_line(t);
+                }
+            }
+            if !lost.is_empty() {
+                out += "Recorded as failed because what claimed it was gone (claim it again with task action \"claim\" to go on):\n";
+                for t in lost {
                     out += &task_line(t);
                 }
             }
@@ -694,6 +708,23 @@ fn source_call(cfg: &Config, seat: &str, args: &Value) -> Result<String> {
     }
 }
 
+/// The seat's tasks that a session may have lost track of: claimed by it and not finished, and recorded failed because
+/// what claimed them was gone, which it may claim again.
+fn holding<'a>(
+    tasks: &'a [board::Task],
+    seat: &str,
+) -> (Vec<&'a board::Task>, Vec<&'a board::Task>) {
+    let held = tasks
+        .iter()
+        .filter(|t| t.status == Status::Claimed && t.owner.as_deref() == Some(seat))
+        .collect();
+    let lost = tasks
+        .iter()
+        .filter(|t| t.status == Status::Failed && t.lost.as_deref() == Some(seat))
+        .collect();
+    (held, lost)
+}
+
 /// What the agent learns on every call: mail waiting, tasks for it, a pause.
 fn footer(seat: &str, delivering: usize) -> String {
     let Ok(cfg) = Config::load() else {
@@ -717,6 +748,17 @@ fn footer(seat: &str, delivering: usize) -> String {
         .count();
     if t > 0 {
         bits.push(format!("{t} task(s) waiting for you"));
+    }
+    let all = board::tasks();
+    let (held, lost) = holding(&all, seat);
+    if !held.is_empty() {
+        bits.push(format!(
+            "{} task(s) claimed by you, not finished",
+            held.len()
+        ));
+    }
+    if !lost.is_empty() {
+        bits.push(format!("{} task(s) you may claim again", lost.len()));
     }
     if bits.is_empty() {
         String::new()

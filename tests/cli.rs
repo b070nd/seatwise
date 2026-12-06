@@ -10406,6 +10406,63 @@ fn beat_of_b(e: &Env, name: &str, body: &str) {
     fs::write(dir.join(name), body).unwrap();
 }
 
+/// A seat that claimed a task and then lost track of it (a session that was compacted or resumed) is told on every call.
+#[cfg(unix)]
+#[test]
+fn a_session_that_forgot_its_claimed_task_is_reminded() {
+    let e = team_env();
+    let id = claimed_without_a_record(&e);
+    // The claim has to be one the session's own server still stands behind.
+    beat_of_b(
+        &e,
+        "1.json",
+        &format!(r#"{{"seat":"b","pid":{},"at":1}}"#, std::process::id()),
+    );
+    let (said, err) = e.tool("b", "inbox", serde_json::json!({"peek": true}));
+    assert!(!err, "{said}");
+    assert!(
+        said.contains("Claimed by you and not finished")
+            && said.contains(&id)
+            && said.contains("done"),
+        "{said}"
+    );
+    // Every call carries it, whatever the call is.
+    let (said, _) = e.tool("b", "team", serde_json::json!({}));
+    assert!(
+        said.contains("1 task(s) claimed by you, not finished"),
+        "{said}"
+    );
+    // Another seat is not told about it.
+    let (said, _) = e.tool("a", "team", serde_json::json!({}));
+    assert!(!said.contains("claimed by you"), "{said}");
+    // Finished, it is gone from both.
+    let (said, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "done", "id": id, "result": "ok"}),
+    );
+    assert!(!err, "{said}");
+    let (said, _) = e.tool("b", "team", serde_json::json!({}));
+    assert!(!said.contains("claimed by you"), "{said}");
+}
+
+/// A task recorded failed because what claimed it was gone is the seat's to claim again: it is told so.
+#[cfg(unix)]
+#[test]
+fn a_seat_is_told_of_a_task_it_lost_and_may_claim_again() {
+    let e = team_env();
+    let id = claimed_without_a_record(&e);
+    ok(&e.seat("", &["team", "tasks"]).output().unwrap());
+    assert_eq!(task_json(&e, &id)["status"], "failed");
+    let (said, _) = e.tool("b", "inbox", serde_json::json!({"peek": true}));
+    assert!(
+        said.contains("Recorded as failed") && said.contains(&id) && said.contains("claim"),
+        "{said}"
+    );
+    let (said, _) = e.tool("b", "team", serde_json::json!({}));
+    assert!(said.contains("1 task(s) you may claim again"), "{said}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_claim_with_no_record_ends_when_no_tool_server_of_its_seat_runs() {
