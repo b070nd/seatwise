@@ -990,7 +990,7 @@ pub fn set_paused(
         );
         Ok(format!("seat '{seat}' paused"))
     } else {
-        let was = board::resume(&seat);
+        let was = board::resume(&seat)?;
         if was {
             notify(
                 std::slice::from_ref(&seat),

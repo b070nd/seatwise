@@ -411,9 +411,14 @@ pub fn pause(seat: &str, by: &str, reason: Option<String>) -> Result<()> {
     )
 }
 
-/// True when it was paused.
-pub fn resume(seat: &str) -> bool {
-    std::fs::remove_file(pause_file(seat)).is_ok()
+/// True when it was paused. Only a missing file means it wasn't: a pause that can't be removed is an error that names it.
+pub fn resume(seat: &str) -> Result<bool> {
+    let file = pause_file(seat);
+    match std::fs::remove_file(&file) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(anyhow::anyhow!("can't remove {}: {e}", file.display())),
+    }
 }
 
 // ---- requests ----

@@ -5172,6 +5172,23 @@ fn a_damaged_pause_file_keeps_the_seat_paused() {
 }
 
 #[test]
+fn a_pause_that_cannot_be_removed_is_not_reported_as_never_paused() {
+    let e = team_env();
+    ok(&e.seat("", &["team", "pause", "b"]).output().unwrap());
+    // Something that is not a file sits where the pause is, so it cannot be taken away.
+    let file = e.home.join("data/team/paused/b.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let o = e.seat("", &["team", "resume", "b"]).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{said}");
+    assert!(!said.contains("wasn't paused"), "{said}");
+    assert!(said.contains("b.json"), "{said}");
+    let (team, _) = e.tool("a", "team", serde_json::json!({}));
+    assert!(team.contains("paused"), "{team}");
+}
+
+#[test]
 fn a_task_left_claimed_by_a_crash_can_be_claimed() {
     let e = team_env();
     let (said, _) = e.tool(
