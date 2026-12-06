@@ -51,6 +51,7 @@ one file per command area.
 | `clean` | `seat clean`: the report, moving to the trash, pruning a project's allow list (`--project`; never the home folder's or a seat's own), and the keychain audit (item names only) |
 | `remove` | `seat remove`: what removing a seat touches, the config edit, and `--purge` (sign-out, then deleting its folders) |
 | `term`, `hybrid`, `skills`, `home` | The desktop app and terminal side by side, the installed skills, home repos |
+| `desktop`, `desktop::update` | `seat desktop`: one desktop app instance per seat (start, quit, restart, finding windows without a seat), and in `desktop/update.rs` the app's updater: what it has downloaded and installed, and `--update`, which takes the seats' instances through one update in turns, with a note of what it quit |
 | `share`, `sync` | Copying setup between seats, and settings snapshots |
 | `team`, `board` | Teams: roles, rules, addresses and the operations on them; the board (mail, tasks, heartbeats, pauses, requests) as one file per item in the data folder |
 | `blueprint` | Setting up a team in one go: templates (org chart, cross-functional, chain), the wizard, and a draft an agent writes from a description, parsed strictly and checked before it is staged as one intent |
