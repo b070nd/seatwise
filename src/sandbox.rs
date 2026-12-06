@@ -193,7 +193,7 @@ fn take(from: &mut Value, added: &Value) {
 }
 
 /// What `add(have, want)` would put in that isn't there yet: what seatwise records as its own.
-fn missing(have: &Value, want: &Value) -> Value {
+pub(crate) fn missing(have: &Value, want: &Value) -> Value {
     match (have, want) {
         (Value::Object(h), Value::Object(w)) => {
             let mut out = serde_json::Map::new();

@@ -251,6 +251,27 @@ fn the_editor_only_takes_valid_settings() {
     );
 }
 
+#[test]
+fn the_running_tab_does_not_call_an_unread_process_list_empty() {
+    let (_t, mut a) = app(CFG);
+    goto(&mut a, Tab::Running);
+    a.snap.unlisted = Some("reading the process list failed".into());
+    a.snap.generation += 1;
+    assert!(a.rows()[0].contains("desktop ?"), "{:?}", a.rows());
+    assert!(a.rows()[0].contains("? CLI"), "{:?}", a.rows());
+    let detail = a.detail();
+    assert!(
+        detail.contains("unknown: reading the process list"),
+        "{detail}"
+    );
+    assert!(
+        !detail.contains("not running") && !detail.contains("none running"),
+        "{detail}"
+    );
+    a.key(KeyCode::Char('x'));
+    assert!(a.msg.contains("unknown"), "{}", a.msg);
+}
+
 fn running_window(a: &mut App) {
     a.snap.desktops = vec![desktop::Instance {
         pid: 42,
@@ -555,6 +576,8 @@ fn task(id: &str, status: crate::board::Status) -> crate::board::Task {
         parent: None,
         status,
         owner: None,
+        held_by: Vec::new(),
+        lost: None,
         result: None,
         at: 1,
         updated: 1,

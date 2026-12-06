@@ -8,7 +8,7 @@
 //! heartbeats, pauses, requests). Every operation here takes the config as it is now, so a change to roles or rules
 //! reaches running sessions on their next tool call.
 
-use crate::board::{self, Message, Request, Status, Task};
+use crate::board::{self, Holder, Message, Request, Status, Task};
 use crate::config::{Config, Seat};
 use crate::error::{Code, UserError};
 use crate::paths;
@@ -650,6 +650,8 @@ pub fn task_new(cfg: &Config, caller: &Caller, t: NewTask) -> Result<Task> {
         parent: None,
         status: Status::Open,
         owner: None,
+        held_by: Vec::new(),
+        lost: None,
         result: None,
         at: now,
         updated: now,
@@ -701,20 +703,46 @@ fn locked_task(id: &str) -> Result<(crate::store::Lock, Task)> {
 
 /// Claim an open task addressed to the seat. Only one seat gets it.
 pub fn task_claim(cfg: &Config, seat: &str, id: &str) -> Result<Task> {
+    claim(cfg, seat, id, &session(seat))
+}
+
+/// What a claim made through a session's tool server rests on: the server, and the agent that started it, which may
+/// start another. Both or nothing: the server alone may be gone while the session works on.
+fn session(seat: &str) -> Vec<Holder> {
+    let Some(agent) = crate::ps::parent() else {
+        return Vec::new();
+    };
+    let both = [std::process::id(), agent].map(|pid| Holder::of(seat, pid));
+    if both.iter().any(|h| h.started.is_none()) {
+        return Vec::new();
+    }
+    both.into()
+}
+
+fn claim(cfg: &Config, seat: &str, id: &str, held_by: &[Holder]) -> Result<Task> {
     if board::paused(seat).is_some() {
         bail!(
             UserError::new(format!("seat '{seat}' is paused; it takes no tasks"))
                 .resolution(format!("Resume it: seat team resume {seat}"))
         );
     }
-    take_open(cfg, seat, id)?
+    take_open(cfg, seat, id, held_by)?
         .map_err(|now| UserError::new(format!("task {id} is {}, not open", now.as_str())).into())
 }
 
-/// Claim the task if it is still open; else what it is now.
-fn take_open(cfg: &Config, seat: &str, id: &str) -> Result<std::result::Result<Task, Status>> {
+/// Claim the task if it is still open, or was this seat's until the processes that claimed it were gone; else what it
+/// is now.
+fn take_open(
+    cfg: &Config,
+    seat: &str,
+    id: &str,
+    held_by: &[Holder],
+) -> Result<std::result::Result<Task, Status>> {
     let (_held, mut task) = locked_task(id)?;
-    if task.status != Status::Open {
+    // The seat's session may be resumed: before anyone looked, or after the task was recorded failed.
+    let resumed = task.owner.as_deref() == Some(seat) && task.abandoned();
+    let lost = task.status == Status::Failed && task.lost.as_deref() == Some(seat);
+    if task.status != Status::Open && !resumed && !lost {
         return Ok(Err(task.status));
     }
     if !Address::parse(cfg, &task.to).is_ok_and(|a| a.includes(cfg, seat)) {
@@ -725,13 +753,30 @@ fn take_open(cfg: &Config, seat: &str, id: &str) -> Result<std::result::Result<T
     }
     task.status = Status::Claimed;
     task.owner = Some(seat.into());
+    task.held_by = held_by.to_vec();
+    if lost {
+        task.lost = None;
+        task.result = None;
+    }
     task.updated = board::now();
     board::save_task(&task)?;
+    if lost && cfg.seat(&task.from).is_some() && task.from != seat {
+        notify(
+            std::slice::from_ref(&task.from),
+            seat,
+            format!("Task {id} ({}) is claimed again by {seat}", task.title),
+            Some(id),
+        );
+    }
     Ok(Ok(task))
 }
 
 /// The next open task for a seat, oldest first, claimed for it.
 pub fn claim_next(cfg: &Config, seat: &str) -> Result<Option<Task>> {
+    next(cfg, seat, &session(seat))
+}
+
+fn next(cfg: &Config, seat: &str, held_by: &[Holder]) -> Result<Option<Task>> {
     if board::paused(seat).is_some() {
         return Ok(None);
     }
@@ -742,7 +787,7 @@ pub fn claim_next(cfg: &Config, seat: &str) -> Result<Option<Task>> {
     open.sort_by_key(|t| t.at);
     for t in open {
         // Someone else may have taken it since it was listed.
-        if let Ok(task) = take_open(cfg, seat, &t.id)? {
+        if let Ok(task) = take_open(cfg, seat, &t.id, held_by)? {
             return Ok(Some(task));
         }
     }
@@ -774,6 +819,14 @@ fn finish_own(cfg: &Config, seat: &str, id: &str, result: &str, ok: bool) -> Res
 /// The caller holds the task's lock.
 fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool) -> Result<String> {
     let id = &task.id.clone();
+    if let Caller::Seat(s) = caller
+        && task.status == Status::Failed
+        && task.lost.as_ref() == Some(s)
+    {
+        bail!(UserError::new(format!(
+            "task {id} was recorded failed when what claimed it was gone; claim it again (task action \"claim\"), then finish it"
+        )));
+    }
     if task.status != Status::Claimed && task.status != Status::Open {
         bail!(UserError::new(format!(
             "task {id} is already {}",
@@ -792,6 +845,7 @@ fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool)
         })?;
     }
     task.status = if ok { Status::Done } else { Status::Failed };
+    task.held_by.clear();
     task.result = Some(result.into());
     task.updated = board::now();
     if task.owner.is_none() {
@@ -831,6 +885,8 @@ fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool)
             parent: Some(task.id.clone()),
             status: Status::Open,
             owner: None,
+            held_by: Vec::new(),
+            lost: None,
             result: None,
             at: now,
             updated: now,
@@ -868,6 +924,8 @@ pub fn task_set_open(cfg: &Config, caller: &Caller, id: &str, open: bool) -> Res
         Status::Cancelled
     };
     task.owner = None;
+    task.held_by.clear();
+    task.lost = None;
     task.updated = board::now();
     board::save_task(&task)?;
     Ok(format!("task {id} {}", task.status.as_str()))
@@ -892,6 +950,8 @@ pub fn task_reassign(cfg: &Config, id: &str, to: &str) -> Result<String> {
     task.to = addr.label();
     task.status = Status::Open;
     task.owner = None;
+    task.held_by.clear();
+    task.lost = None;
     task.updated = board::now();
     board::save_task(&task)?;
     notify(
@@ -1327,6 +1387,34 @@ pub fn work_prompt(t: &Task, sandbox: Option<crate::sandbox::Level>) -> String {
     )
 }
 
+/// Fail the tasks whose claiming processes are all gone, as a session that leaves its task unfinished does: the one
+/// who handed it over hears back, and can reopen it.
+pub fn settle_abandoned(cfg: &Config) -> Result<()> {
+    for t in board::tasks().into_iter().filter(Task::abandoned) {
+        let (_held, mut task) = locked_task(&t.id)?;
+        // It may have been finished, or claimed anew, since it was listed.
+        if let Some(owner) = task.owner.clone().filter(|_| task.abandoned()) {
+            let result = format!(
+                "what claimed it is gone (stopped, or the computer restarted) and the task wasn't finished; seat '{owner}' can claim it again"
+            );
+            task.lost = Some(owner.clone());
+            finish(cfg, &Caller::Seat(owner), task, &result, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// Note the session a worker started, which may work on if the worker dies.
+fn hold(seat: &str, id: &str, pid: u32) -> Result<()> {
+    let session = Holder::of(seat, pid);
+    let (_held, mut task) = locked_task(id)?;
+    if task.status == Status::Claimed && task.owner.as_deref() == Some(seat) {
+        task.held_by.push(session);
+        board::save_task(&task)?;
+    }
+    Ok(())
+}
+
 /// `seat team work <seat>`: claim the seat's waiting tasks one at a time and run its CLI on each, non-interactively,
 /// in the task's folder (else the seat's home repo or first folder). A task its session leaves unfinished fails, so
 /// the one who handed it over hears back. Pausing the seat stops it taking more.
@@ -1334,10 +1422,15 @@ pub fn work(cfg_seat: &str, opts: &WorkOptions, exe: &std::path::Path) -> Result
     let seat = worker(&Config::load()?, cfg_seat, opts)?;
     loop {
         let cfg = Config::load()?;
+        settle_abandoned(&cfg)?;
         let task = if board::paused(&seat.name).is_some() {
             None
         } else {
-            claim_next(&cfg, &seat.name)?
+            next(
+                &cfg,
+                &seat.name,
+                &[Holder::of(&seat.name, std::process::id())],
+            )?
         };
         let Some(task) = task else {
             if opts.once {
@@ -1368,7 +1461,12 @@ pub fn work_one(
 ) -> Result<bool> {
     let cfg = Config::load()?;
     let seat = worker(&cfg, cfg_seat, opts)?;
-    let task = task_claim(&cfg, &seat.name, id)?;
+    let task = claim(
+        &cfg,
+        &seat.name,
+        id,
+        &[Holder::of(&seat.name, std::process::id())],
+    )?;
     run_task(&cfg, &seat, &task, opts, exe)
 }
 
@@ -1485,7 +1583,13 @@ fn run_task(
         .args(&args)
         .current_dir(&dir)
         .stdin(std::process::Stdio::null())
-        .status();
+        .spawn()
+        .and_then(|mut session| {
+            if let Err(e) = hold(&seat.name, &task.id, session.id()) {
+                crate::errln!("warning: seat '{}': {e:#}", seat.name);
+            }
+            session.wait()
+        });
     let code = status
         .as_ref()
         .ok()

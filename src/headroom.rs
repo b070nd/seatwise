@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 /// A reading is reused this long: starts stay quick, and an agent's claim is told from what a person's run read.
 const FRESH: i64 = 10 * 60;
+/// A lookup that failed isn't repeated for this long, so that starts don't each wait for the same failure.
+const RETRY: i64 = 2 * 60;
 
 /// Where readings come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +25,11 @@ pub enum Source {
 #[derive(Serialize, Deserialize)]
 struct Kept {
     at: i64,
-    usage: Usage,
+    /// The account it was taken for ([`claude::account_mark`]); records of 0.18.0 and before don't say.
+    #[serde(default)]
+    account: Option<String>,
+    /// `None`: the lookup failed.
+    usage: Option<Usage>,
 }
 
 fn file(seat: &Seat) -> PathBuf {
@@ -32,11 +38,11 @@ fn file(seat: &Seat) -> PathBuf {
         .join(format!("{}.json", seat.name))
 }
 
-/// Keeps a reading (percentages and reset times only) for `FRESH` seconds of reuse.
-pub fn remember(seat: &Seat, usage: &Usage) {
+fn keep(seat: &Seat, account: Option<String>, usage: Option<Usage>) {
     let kept = Kept {
         at: usage::now(),
-        usage: usage.clone(),
+        account,
+        usage,
     };
     let file = file(seat);
     if let Some(dir) = file.parent() {
@@ -47,21 +53,39 @@ pub fn remember(seat: &Seat, usage: &Usage) {
     }
 }
 
+/// Keeps a reading (percentages and reset times only) for `FRESH` seconds of reuse.
+pub fn remember(seat: &Seat, usage: &Usage) {
+    keep(seat, claude::account_mark(seat), Some(usage.clone()));
+}
+
+/// What is remembered about the account `seat` is on now. An account that can't be told matches nothing.
+fn recall(seat: &Seat) -> Option<Kept> {
+    let text = std::fs::read_to_string(file(seat)).ok()?;
+    let kept: Kept = serde_json::from_str(&text).ok()?;
+    if let Some(then) = &kept.account
+        && claude::account_mark(seat).as_ref() != Some(then)
+    {
+        return None;
+    }
+    let lasts = if kept.usage.is_some() { FRESH } else { RETRY };
+    // One from the future (the clock was wrong when it was kept) is not fresh.
+    (0..lasts)
+        .contains(&usage::now().saturating_sub(kept.at))
+        .then_some(kept)
+}
+
 pub fn reading(seat: &Seat, source: Source) -> Option<Usage> {
-    let kept = std::fs::read_to_string(file(seat))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Kept>(&t).ok())
-        // One from the future (the clock was wrong when it was kept) is not fresh.
-        .filter(|k| (0..FRESH).contains(&usage::now().saturating_sub(k.at)));
-    if let Some(k) = kept {
-        return Some(k.usage);
+    if let Some(kept) = recall(seat) {
+        return kept.usage;
     }
     if source == Source::Remembered {
         return None;
     }
-    let usage = usage::fetch(seat).ok()?;
-    remember(seat, &usage);
-    Some(usage)
+    // Taken before asking: a sign-in during the lookup must not claim its answer.
+    let account = claude::account_mark(seat);
+    let usage = usage::fetch(seat).ok();
+    keep(seat, account, usage.clone());
+    usage
 }
 
 /// A 5-hour or weekly window: the limits the hint is about.
@@ -94,8 +118,7 @@ fn may_work(cfg: &Config, seat: &Seat, dir: &Path) -> bool {
 }
 
 fn signed_in_as_pinned(seat: &Seat) -> bool {
-    let account = claude::read_account(seat).unwrap_or_default();
-    guard::check_identity(seat, account.org_uuid.as_deref(), account.email.as_deref()).is_ok()
+    guard::check_account(seat, None).is_ok()
 }
 
 /// The hint for `seat`, if it is near its limit and another seat that passes `may` has room: the first sentence, and

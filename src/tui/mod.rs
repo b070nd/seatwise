@@ -493,40 +493,42 @@ impl App {
             self.msg = what;
             return;
         }
-        if let Act::QuitWithoutSeat = act {
-            let mut said = Vec::new();
-            for i in self.snap.desktops.iter().filter(|i| i.seat.is_none()) {
-                match desktop::quit_without_seat(&self.cfg, i) {
-                    Ok(lines) => said.extend(lines),
-                    Err(e) => said.push(self::said(&e)),
-                }
-            }
-            self.msg = if said.is_empty() {
-                "no desktop window runs without a seat".into()
-            } else {
-                said.join("; ")
-            };
-            self.world();
-            return;
-        }
-        let Some(s) = self.cfg.seat(&seat).cloned() else {
-            return;
-        };
-        let result = match act {
-            Act::Desktop => desktop::open(&self.cfg, &s, &self.exe),
-            Act::Quit => desktop::quit(&self.cfg, &s),
-            Act::Restart => desktop::restart(&self.cfg, &s, &self.exe),
-            Act::Term(dir) => {
+        let result = match (act, self.cfg.seat(&seat).cloned()) {
+            (Act::QuitWithoutSeat, _) => return self.quit_windows_without_seat(),
+            (_, None) => return,
+            (Act::Desktop, Some(s)) => desktop::open(&self.cfg, &s, &self.exe),
+            (Act::Quit, Some(s)) => desktop::quit(&self.cfg, &s),
+            (Act::Restart, Some(s)) => desktop::restart(&self.cfg, &s, &self.exe),
+            (Act::Term(dir), Some(s)) => {
                 let profile: Vec<String> = self.cfg.terminal.profile.iter().cloned().collect();
                 let words = crate::term::run_words(&self.exe, &s.name, &profile, false, &[]);
                 crate::term::open(&self.cfg, &dir, &crate::term::shell_line(&dir, &words))
                     .map(|()| vec![format!("{what}: done")])
             }
-            Act::QuitWithoutSeat => unreachable!("handled above"),
         };
         self.msg = match result {
             Ok(lines) => lines.join("; "),
             Err(e) => said(&e),
+        };
+        self.world();
+    }
+
+    fn quit_windows_without_seat(&mut self) {
+        if let Some(why) = &self.snap.unlisted {
+            self.msg = format!("which windows run is unknown: {why}");
+            return;
+        }
+        let mut said = Vec::new();
+        for i in self.snap.desktops.iter().filter(|i| i.seat.is_none()) {
+            match desktop::quit_without_seat(&self.cfg, i) {
+                Ok(lines) => said.extend(lines),
+                Err(e) => said.push(self::said(&e)),
+            }
+        }
+        self.msg = if said.is_empty() {
+            "no desktop window runs without a seat".into()
+        } else {
+            said.join("; ")
         };
         self.world();
     }

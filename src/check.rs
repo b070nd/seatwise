@@ -125,9 +125,10 @@ fn save(seat: &Seat, cache: &Cache) {
 }
 
 fn slow(kind: CheckKind) -> bool {
+    // Not `Login`: a sign-out has to show at the next start, and nothing cheaper than looking tells of one.
     matches!(
         kind,
-        CheckKind::Login | CheckKind::Version | CheckKind::Doctor | CheckKind::Sentinel
+        CheckKind::Version | CheckKind::Doctor | CheckKind::Sentinel
     )
 }
 
@@ -247,13 +248,24 @@ fn folder(c: &Context) -> (Status, String) {
 }
 
 fn identity(c: &Context) -> (Status, String) {
-    let Some(a) = claude::read_account(c.seat) else {
-        return (
-            Status::Warn,
-            format!("not signed in (`seat login {}`)", c.seat.name),
-        );
+    let pinned = c.seat.org_uuid.is_some() || c.seat.email.is_some();
+    let a = match claude::account(c.seat) {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            return (
+                Status::Warn,
+                format!("not signed in (`seat login {}`)", c.seat.name),
+            );
+        }
+        Err(e) => {
+            let status = if pinned { Status::Fail } else { Status::Warn };
+            return (
+                status,
+                format!("which account is signed in is unknown: {e:#}"),
+            );
+        }
     };
-    if c.seat.org_uuid.is_none() && c.seat.email.is_none() {
+    if !pinned {
         return (Status::Ok, "nothing pinned".into());
     }
     match guard::check_identity(c.seat, a.org_uuid.as_deref(), a.email.as_deref()) {
@@ -267,20 +279,21 @@ fn login(c: &Context) -> (Status, String) {
         return (Status::Skipped, "Claude Code seats only".into());
     }
     if usage::has_login(c.seat) {
-        (Status::Ok, "signed in".into())
-    } else if claude::read_account(c.seat).is_none() {
-        (
+        return (Status::Ok, "signed in".into());
+    }
+    match claude::account(c.seat) {
+        Ok(None) => (
             Status::Warn,
             format!("never signed in (`seat login {}`)", c.seat.name),
-        )
-    } else {
-        (
+        ),
+        // An account on record, or a state file that can't say: either way there is no login to use.
+        Ok(Some(_)) | Err(_) => (
             Status::Fail,
             format!(
                 "no login for its config folder (`seat login {}`)",
                 c.seat.name
             ),
-        )
+        ),
     }
 }
 

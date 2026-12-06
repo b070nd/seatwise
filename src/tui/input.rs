@@ -454,12 +454,10 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) => self.drag_move(at),
             MouseEventKind::Up(MouseButton::Left) => {
                 let press = self.press.take();
-                if let Some(Mode::Drag(d)) = self.modes.last()
-                    && d.pointer.is_some()
-                {
-                    let Some(Mode::Drag(d)) = self.modes.pop() else {
-                        unreachable!()
-                    };
+                let dragged = self
+                    .modes
+                    .pop_if(|m| matches!(m, Mode::Drag(d) if d.pointer.is_some()));
+                if let Some(Mode::Drag(d)) = dragged {
                     match region {
                         Some(Region::Drop(i)) => self.drop_on(&d, i),
                         _ => self.msg = "not moved".into(),

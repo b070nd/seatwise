@@ -628,11 +628,10 @@ pub(crate) fn compact_cmd(seat: Option<String>, value: Option<String>) -> Result
                 Some(s) => vec![cfg.seat(s).expect("checked")],
             };
             for s in seats {
-                let changed = compact::enforce(&cfg, s)?;
-                let note = if changed.is_some() {
-                    ", written to its settings.json"
-                } else {
-                    ""
+                let note = match compact::enforce(&cfg, s)? {
+                    Some(compact::Change::Set(_)) => ", written to its settings.json",
+                    Some(compact::Change::TakenBack) => ", taken back from its settings.json",
+                    None => "",
                 };
                 outln!("seat '{}': compaction {}{note}", s.name, shown(&cfg, s));
             }

@@ -205,6 +205,32 @@ pub fn check_identity(seat: &Seat, org: Option<&str>, email: Option<&str>) -> Re
     Ok(())
 }
 
+/// [`check_identity`] against what `seat`'s state file says. `org` is one already known from elsewhere and wins over
+/// the file's. A file that can't be read is not a sign-out: for a pin it would have to answer, that is not a pass.
+pub fn check_account(seat: &Seat, org: Option<&str>) -> Result<(), Refusal> {
+    match crate::claude::account(seat) {
+        Ok(account) => {
+            let account = account.unwrap_or_default();
+            let org = org.or(account.org_uuid.as_deref());
+            check_identity(seat, org, account.email.as_deref())
+        }
+        Err(e) => {
+            let unanswered = seat.email.is_some() || (seat.org_uuid.is_some() && org.is_none());
+            if !unanswered {
+                return check_identity(seat, org, None);
+            }
+            Err(Refusal::new(format!(
+                "seat '{}' has an account pinned, and which one is signed in can't be read: {e:#}.",
+                seat.name
+            ))
+            .resolve(format!(
+                "Repair that file, or move it aside and run `seat login {}` (SEATWISE_FORCE=1 to start anyway).",
+                seat.name
+            )))
+        }
+    }
+}
+
 /// What a hook tells Claude Code.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -238,14 +264,12 @@ pub fn hook_prompt(cfg: &Config, seat: &Seat, input: &Value) -> Verdict {
         .unwrap_or_else(paths::home);
     let start = check_start(cfg, seat, &normalize(&dir, &paths::home()));
     // The desktop app exports the org it is signed into; the CLI keeps it in the state file.
-    let account = crate::claude::read_account(seat).unwrap_or_default();
     let org = std::env::var("CLAUDE_CODE_ORGANIZATION_UUID")
         .ok()
-        .filter(|o| !o.is_empty())
-        .or(account.org_uuid);
+        .filter(|o| !o.is_empty());
     Verdict::at(
         level,
-        start.and_then(|()| check_identity(seat, org.as_deref(), account.email.as_deref())),
+        start.and_then(|()| check_account(seat, org.as_deref())),
     )
 }
 

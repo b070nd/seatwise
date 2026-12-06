@@ -2,6 +2,25 @@
 
 use super::*;
 
+/// Copies the file at `path`, if there is one, beside it, where no earlier copy is: `<name>.bak`, `.bak.2`, ...
+fn keep_old(path: &std::path::Path) -> Result<Option<std::path::PathBuf>> {
+    let Some(old) = seatwise::store::read(path)? else {
+        return Ok(None);
+    };
+    let name = path.as_os_str().to_string_lossy();
+    let beside = (1..)
+        .map(|n| match n {
+            1 => format!("{name}.bak"),
+            n => format!("{name}.bak.{n}"),
+        })
+        .map(std::path::PathBuf::from)
+        .find(|p| !p.exists())
+        .expect("a free name");
+    // It names accounts, like the config.
+    seatwise::store::write_private(&beside, old)?;
+    Ok(Some(beside))
+}
+
 pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
     match cmd {
         Cmd::Home(HomeCmd::Init { seat, path }) => {
@@ -125,7 +144,11 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             if let Some(dir) = target.parent() {
                 std::fs::create_dir_all(dir)?;
             }
+            let kept = keep_old(&target)?;
             seatwise::store::write(&target, proposal)?;
+            if let Some(kept) = kept {
+                outln!("the config it replaces is kept as {}", kept.display());
+            }
             outln!("wrote {}", target.display());
             out!("{}", status::list(&cfg, &exe));
             outln!(
@@ -168,7 +191,14 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             );
             if let Some(src) = source {
                 let copied = share::copy_setup(&src, seat)?;
-                outln!("copied from '{}': {}", src.name, copied.join(", "));
+                outln!("copied from '{}': {}", src.name, copied.items.join(", "));
+                if !copied.left_out.is_empty() {
+                    outln!(
+                        "left with '{}' (its login or plugin data): {}",
+                        src.name,
+                        copied.left_out.join(", ")
+                    );
+                }
             }
             if claude::install_hooks(&cfg, seat, &exe)? {
                 outln!(
@@ -214,7 +244,13 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             if purge {
                 seatwise::remove::check_purge(&plan)?;
             }
-            let busy = seatwise::remove::in_use(&cfg, &seat);
+            let busy = seatwise::remove::in_use(&cfg, &seat).map_err(|e| {
+                seatwise::error::UserError::new(format!(
+                    "can't tell whether seat '{}' is in use: {e:#}",
+                    seat.name
+                ))
+                .resolution("Quit the sessions that can't be read, or remove it once they and the process list can be")
+            })?;
             if !busy.is_empty() {
                 bail!(
                     seatwise::error::UserError::new(format!(
@@ -514,7 +550,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
 
 /// Pin `seat` to the account it is signed into. Returns a description of what was pinned.
 pub(crate) fn pin(seat: &Seat) -> Result<String> {
-    let account = claude::read_account(seat).with_context(|| {
+    let account = claude::account(seat)?.with_context(|| {
         format!(
             "seat '{}' is not signed in (`seat login {}`)",
             seat.name, seat.name

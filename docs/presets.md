@@ -54,7 +54,8 @@ near = 90        # percent from which a seat counts as near its limit
 With `hint = true`, `seat run` prints it before the session starts, and `seat team work` after claiming a task names
 the other seats the task is addressed to. That asks about usage with each seat's own login, only when the seat at hand
 is near, for the others. Readings (percentages and reset times, nothing else) are reused for 10 minutes from
-`<data dir>/usage/`. A task claimed by an agent through the team tools only ever uses those remembered readings, so
+`<data dir>/usage/`, for the account they were read for only. A lookup that failed is remembered for 2 minutes, so
+that starts don't each wait for it again; `seat usage` always asks. A task claimed by an agent through the team tools only ever uses those remembered readings, so
 an agent's call never makes seatwise read another seat's login.
 
 `[sumup] usage = true` keeps the same readings without the hint, so [`seat sumup`](commands.md#catching-up) can show a
@@ -81,7 +82,9 @@ seat run --with lazy work     # this one session only
 
 An enforced tier is kept in the seat's `settings.json` (so desktop app sessions get it too, and a change made there
 is put back on the next start) and passed with every session seatwise starts, where it beats project and local
-settings. Claude Code caps the window at the model's own, so on a 200K model every tier above it compacts at 200K.
+settings. When a window is no longer enforced (`off`, or the key removed from the config), the value from before comes
+back at once with `seat compact`, or at the seat's next start, unless it was changed since. A window written by
+seatwise 0.18.0 or older isn't on record and stays: remove `autoCompactWindow` by hand. Claude Code caps the window at the model's own, so on a 200K model every tier above it compacts at 200K.
 The tiers are profiles too: a preset can list one in its `profiles`.
 
 ## Presets and folder groups
@@ -106,7 +109,12 @@ to its parent.
 Each group chooses how its preset arrives (`apply`, default `preset_apply`):
 - `session`: passed as `--settings` when seatwise starts the session. Nothing on disk changes, and `--settings` outranks
   the project's files.
-- `project`: written into `.claude/settings.local.json` on start, so a plain `claude` gets it too.
+- `project`: written into `.claude/settings.local.json` on start, so a plain `claude` gets it too. Lists there (such
+  as permission rules) get the preset's items added. seatwise keeps a record of what it changed. Once the preset no
+  longer applies as `project` to the folder it was written for (group removed, disabled or set to `none` or `session`),
+  the next `seat run` with a Claude Code seat in that project takes it back: what it added goes, what it replaced
+  comes back, and a value you changed since stays. Until that start the file keeps it. Presets written by seatwise
+  0.18.0 or older aren't on record and stay.
 
 `sources = ["user", "local"]` loads only those layers (Claude Code's `--setting-sources`), so a project's committed
 `settings.json` can't change how your sessions run. `seat explain` prints the layers in order and, for every value,
@@ -265,6 +273,8 @@ checks, so none of theirs are counted. The record is each Claude Code seat's tra
 left neither isn't seen: a `-p` run older than the transcripts, or a history that was cleared or not written. The default stays 90: the sentinel only advises, old projects would bury what matters, and the count keeps
 nothing hidden; `0` checks every project. A seat's start in a project always checks it.
 
-With `sentinel.enabled`, a seat's start checks that seat and project at most once per `sentinel.interval`. `seat
+With `sentinel.enabled`, a seat's start checks that seat and project at most once per `sentinel.interval`. What it
+finds replaces what the saved report said about them; the rest of the report stays, and the report is dated by its
+oldest part. `seat
 sentinel install` also runs it on that interval in the background (a launchd agent, a systemd user timer, or a Task
 Scheduler task) and shows findings as notifications; `--dry-run` prints what it would write.
