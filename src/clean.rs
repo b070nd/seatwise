@@ -115,7 +115,9 @@ fn links(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
 struct Kept {
     /// The agents' and seats' folders and everything their links lead to, resolved.
     roots: Vec<PathBuf>,
-    config_text: String,
+    /// The config as written, to find folders it names. `None` when it can't be read: then nothing is known about
+    /// what it names.
+    config_text: Option<String>,
     /// A seat's folder given relative to wherever `seat` runs: nothing can then safely be called unused.
     relative: bool,
 }
@@ -149,7 +151,7 @@ impl Kept {
         }
         Kept {
             roots,
-            config_text: std::fs::read_to_string(paths::config_file()).unwrap_or_default(),
+            config_text: config_text(&paths::config_file()),
             relative,
         }
     }
@@ -157,6 +159,7 @@ impl Kept {
     /// Whether something of the setup reaches into `dir` or holds it, or the config names it.
     fn uses(&self, dir: &Path) -> bool {
         let at = real(dir);
+        let text = self.config_text.as_deref().unwrap_or_default();
         let below = paths::contract(dir)
             .trim_start_matches('~')
             .replace('\\', "/");
@@ -168,9 +171,9 @@ impl Kept {
         ];
         self.roots.iter().any(|r| overlap(&at, r))
             || named.iter().any(|n| {
-                self.config_text.match_indices(n.as_str()).any(|(i, _)| {
+                text.match_indices(n.as_str()).any(|(i, _)| {
                     // `~/.claude-old` is not a mention of `~/.claude-o`.
-                    !self.config_text[i + n.len()..]
+                    !text[i + n.len()..]
                         .starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c))
                 })
             })
@@ -178,10 +181,21 @@ impl Kept {
 
     /// Why `--orphans` leaves everything, if it does.
     fn unsure(&self) -> Option<&'static str> {
-        self.relative.then_some(
-            "a seat's folder in the config is a relative path, so nothing is safe to call unused: left alone",
-        )
+        if self.config_text.is_none() {
+            Some("the config couldn't be read, so nothing is safe to call unused: left alone")
+        } else {
+            self.relative.then_some(
+                "a seat's folder in the config is a relative path, so nothing is safe to call unused: left alone",
+            )
+        }
     }
+}
+
+/// The config's text; empty when there is none yet, `None` when it exists and can't be read.
+fn config_text(file: &Path) -> Option<String> {
+    crate::store::read_text(file)
+        .ok()
+        .map(Option::unwrap_or_default)
 }
 
 fn overlap(a: &Path, b: &Path) -> bool {
@@ -911,4 +925,44 @@ pub fn prune_apply(plan: &Prune) -> Result<PathBuf> {
         crate::store::write_json(&plan.file, &json)?;
     }
     Ok(to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kept(config_text: Option<String>) -> Kept {
+        Kept {
+            roots: Vec::new(),
+            config_text,
+            relative: false,
+        }
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_leaves_everything_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder where the file should be: it exists, and can't be read.
+        let damaged = dir.path().join("config.toml");
+        std::fs::create_dir(&damaged).unwrap();
+        assert!(kept(config_text(&damaged)).unsure().is_some());
+    }
+
+    #[test]
+    fn a_config_that_is_not_there_yet_names_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = config_text(&dir.path().join("config.toml"));
+        assert_eq!(text.as_deref(), Some(""));
+        assert!(kept(text).unsure().is_none());
+    }
+
+    #[test]
+    fn a_config_that_names_a_folder_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        crate::store::write(&file, "dir = \"~/.claude-spare\"\n").unwrap();
+        let k = kept(config_text(&file));
+        assert!(k.uses(&paths::home().join(".claude-spare")));
+        assert!(!k.uses(&paths::home().join(".claude-spar")));
+    }
 }

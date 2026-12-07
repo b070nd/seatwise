@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `seat clean` read a config it couldn't read as an empty one, so `--orphans` could offer to move folders the config
+  names. Now it says the config couldn't be read and leaves everything alone.
 - `seat team resume` said "wasn't paused" when the pause file could not be removed (the seat stayed paused). Only a
   missing file means it wasn't paused now; anything else is an error that names the file.
 - A session that lost track of a task it claimed (after a compaction or a resume) is reminded: `inbox` lists its
