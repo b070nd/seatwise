@@ -1401,6 +1401,56 @@ fn settling_puts_the_guard_hooks_in_line_with_enforcement() {
     );
 }
 
+/// The same for a Codex seat: its hooks live in `hooks.json`, next to hooks of the user's own, and no
+/// `settings.json` is made for it.
+#[test]
+fn settling_puts_a_codex_seats_hooks_json_in_line_with_enforcement() {
+    let e = setup_with("");
+    let dir = e.home.join(".seat-c");
+    fs::create_dir_all(&dir).unwrap();
+    let hooks = dir.join("hooks.json");
+    let mine = serde_json::json!({ "hooks": { "PreToolUse": [
+        { "hooks": [{ "type": "command", "command": "my-linter" }] }
+    ] } });
+    fs::write(&hooks, mine.to_string()).unwrap();
+    let off = read(&e.config)
+        + "\n[[seat]]\nname = \"c\"\nagent = \"codex\"\nconfig_dir = \"~/.seat-c\"\n";
+    fs::write(&e.config, format!("enforcement = \"strict\"\n{off}")).unwrap();
+
+    let out = e.seat("", &["team", "sync", "c"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("seat 'c': guard hooks installed"),
+        "{}",
+        text(&out)
+    );
+    let on = read(&hooks);
+    assert!(
+        on.contains("hook prompt c") && on.contains("hook tool c") && on.contains("my-linter"),
+        "{on}"
+    );
+    assert!(
+        !dir.join("settings.json").exists(),
+        "a Codex seat has no settings.json"
+    );
+    let again = e.seat("", &["team", "sync", "c"]).output().unwrap();
+    assert!(
+        text(&again).contains("seat 'c': up to date"),
+        "{}",
+        text(&again)
+    );
+
+    fs::write(&e.config, off).unwrap();
+    let out = e.seat("", &["team", "sync", "c"]).output().unwrap();
+    assert!(
+        text(&out).contains("seat 'c': guard hooks removed"),
+        "{}",
+        text(&out)
+    );
+    let v: serde_json::Value = serde_json::from_str(&read(&hooks)).unwrap();
+    assert_eq!(v, mine, "ours removed, the user's hook kept");
+}
+
 #[test]
 fn browser_is_only_redirected_for_seats_that_want_it() {
     let e = setup_with("");
