@@ -1,6 +1,6 @@
 //! The machine-readable interface: `--json` on `owner`, `list`, `ps`, `explain`, `doctor` and `check`
-//! (which is built in `check`), for orchestrators (bb,
-//! IDEs, CI, agent frameworks) that need to ask "which seat?" before they start an agent.
+//! (which is built in `check`), for orchestrators (IDEs,
+//! CI, agent frameworks) that need to ask "which seat?" before they start an agent.
 //!
 //! Every document is a JSON object with `"schema": SCHEMA`. Within a schema version fields are only ever added;
 //! renaming or removing one, or changing its meaning, raises the version. Account identifiers (org UUIDs and names,

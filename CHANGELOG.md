@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- serde_json 1.0.157: RUSTSEC-2026-0649, a stack overflow when parsing deeply nested JSON. seatwise parses JSON that
+  other programs write (settings files, the input of its hooks). RUSTSEC-2026-0650 (`RawValue`) is fixed by the same
+  version; seatwise doesn't use `RawValue`.
+
 ### Fixed
 
 - `seat clean` read a config it couldn't read as an empty one, so `--orphans` could offer to move folders the config
@@ -16,7 +22,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A session that lost track of a task it claimed (after a compaction or a resume) is reminded: `inbox` lists its
   unfinished claims, and a task recorded failed when what claimed it was gone, which it may claim again; every tool
   call ends with a count of both.
-
 - `seat add --from` copied a login kept in the other seat's `settings.json` (an API key or token in `env`,
   `apiKeyHelper`, a forced organization) and what its plugins had saved in `plugins/data`. They stay behind now, and
   the command names them. A settings file that isn't a JSON object isn't copied.
@@ -729,7 +734,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/b070nd/seatwise/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/b070nd/seatwise/compare/v0.16.5...v0.17.0
 [0.16.5]: https://github.com/b070nd/seatwise/compare/v0.16.4...v0.16.5
 [0.16.4]: https://github.com/b070nd/seatwise/compare/v0.16.3...v0.16.4

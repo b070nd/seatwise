@@ -9,11 +9,13 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 - <a id="changes-are-yours"></a>**Changes are yours, sessions read** (not yet seen in a live session). Inside a
   session, `seat` refuses (exit 3) every command that changes seats, folders or the guard: `link`, `unlink`,
   `import`, `enable`, `disable`, `install-hooks`, `doctor --fix`, `init`, `add`, `remove`, `login`, `pin`,
-  `home init`, `hybrid --link` and `--preset`, `share`, `skills install`, `desktop --own-folder`, setting a
-  `profile`, `compact` or `sandbox`, changing presets, folder groups, shell commands or the vault, `shim`,
-  `statusline install`, `sync restore`, `sentinel install`, `ignore` and `unignore`, and `tui`. No setting hands
-  them back. Commands that only read run, such as `seat list`, `owner` and `doctor`. This holds with enforcement off
-  too.
+  `home init`, `hybrid --link` and `--preset`, `share`, `skills install`, `desktop --own-folder` and
+  `--update --yes`, setting a `profile`, `compact` or `sandbox`, changing presets, folder groups, shell commands or
+  the vault, `shim`, `statusline install` and `uninstall`, `sync restore`, `sentinel install`, `uninstall`, `ignore`
+  and `unignore`, `clean --apply` (pruning an allow list included), `session move`, setting up, switching or taking
+  down a team and deciding its requests, and `tui`. No setting hands them back. Commands that only read run, such as
+  `seat list`, `owner` and `doctor`; `seat sessions` is the exception and is refused too. This holds with
+  enforcement off too.
 - **Exit codes** say why a command failed: 1 failure, 2 usage error, 3 refused by the isolation guard (wrong or closed
   folder, wrong org), 4 no such seat, preset or group. An error may add a `resolution:` line with what to do.
 - **Logs.** Every `seat run` and every failing command writes a run log in `<data dir>/logs` (the newest 50 are kept;

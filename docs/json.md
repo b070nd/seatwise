@@ -2,7 +2,7 @@
 
 [← docs](README.md) · [README](../README.md)
 
-Tools that start agent sessions themselves (orchestrators such as bb, IDEs, CI jobs, agent frameworks) can ask
+Tools that start agent sessions themselves (orchestrators, IDEs, CI jobs, agent frameworks) can ask
 seatwise which seat a folder belongs to before they start `claude` or `codex`, and read the state of every seat.
 
 ## Commands
