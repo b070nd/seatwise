@@ -35,9 +35,14 @@ one file per command area.
 | `draft`, `wizard` | Building a preset one valid choice at a time (`seat preset new/edit/set`), and the step-by-step wizard over it |
 | `catalog` | The settings catalog (`catalog/claude-code.toml`): every Claude Code setting and env var, where it's honored, and checks |
 | `plan`, `usage` | The seat's plan, usage profiles sized to it, and the rate limits used |
+| `compact` | Compaction tiers: the `autoCompactWindow` enforced in a seat's `settings.json`, kept on record, and the earlier value put back when it is turned off |
 | `sentinel` | Fixed checks for costly settings, the report, notifications and the OS scheduler entries |
 | `oplog` | The opt-in operation log: one entry per tool call (title, operation, commands), written by the `hook log` PostToolUse hook that `launch` adds to a session |
 | `comments`, `prompt` | The opt-in `comments = "callback"` preset key and its hooks; appending to a session's system prompt without losing what is already appended, and the text of the opt-in `test_hardening` key |
+| `output` | Everything seatwise prints: when output may reach an agent or isn't a terminal, each line is redacted here before it is written |
+| `error`, `suggest` | Errors a user can act on, with a `resolution:` line and an exit code; "unknown seat 'wrk' (maybe you meant 'work')" |
+| `runlog` | What seatwise decided, kept in `<data dir>/logs`: a run log per invocation (the newest 50), `hooks.log` (blocks and warnings) and `operations.log`, redacted |
+| `machine` | The `--json` documents of `owner`, `list`, `ps`, `explain` and `doctor`, and the `schema` number every `--json` document carries ([JSON output](json.md)) |
 | `privacy` | Redaction of account identifiers whenever an agent may read seatwise's output |
 | `init` | Finding existing config folders and proposing a config |
 | `status`, `doctor`, `ps` | `seat list`, `seat doctor`, `seat ps` |
