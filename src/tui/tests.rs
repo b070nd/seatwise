@@ -870,3 +870,85 @@ fn the_skill_listing_budget_takes_valid_numbers_and_asks_before_a_costly_one() {
     a.key(KeyCode::Esc);
     assert_eq!(value(&a), Some(serde_json::json!(0.08)));
 }
+
+/// Set in the copy of this test binary that [`a_live_write_settles_the_guard_hooks`] starts.
+const LIVE_CHILD: &str = "SEATWISE_TUI_LIVE_CHILD";
+
+/// A live TUI (`seat tui`) settles the seats after it writes: a change of enforcement installs, refreshes and
+/// removes the guard hooks there and then. The other tests run offline (`live = false`), and a live app reads the
+/// board and the sandbox records from the data folder, so this runs in a copy of the test binary whose home, config
+/// and data folder are a temporary folder.
+#[test]
+fn a_live_write_settles_the_guard_hooks() {
+    let t = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(t.path()).unwrap();
+    std::fs::create_dir_all(root.join(".cw")).unwrap();
+    std::fs::write(root.join(".cw/settings.json"), r#"{"model":"keep-me"}"#).unwrap();
+    let config = root.join("config.toml");
+    std::fs::write(
+        &config,
+        "[[seat]]\nname = \"w\"\nconfig_dir = \"~/.cw\"\nenforcement = \"off\"\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["tui::tests::live_write_child", "--exact", "--nocapture"])
+        .env(LIVE_CHILD, "1")
+        .env("SEATWISE_HOME", &root)
+        .env("SEATWISE_CONFIG", &config)
+        .env("SEATWISE_DATA", root.join("data"))
+        .env("SEATWISE_NO_KEYCHAIN", "1")
+        .env("SEATWISE_DESKTOP_PS", root.join("no-processes"))
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .env_remove("CODEX_SANDBOX")
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran: {said}");
+}
+
+/// The live half of [`a_live_write_settles_the_guard_hooks`]; does nothing on its own.
+#[test]
+fn live_write_child() {
+    if std::env::var_os(LIVE_CHILD).is_none() {
+        return;
+    }
+    let settings = paths::home().join(".cw/settings.json");
+    let exe = paths::home().join("bin/seat");
+    let mut a = App::new(ConfigFile::open().unwrap(), &exe, true).unwrap();
+    a.from_session = false;
+    assert_eq!(a.current(), Tab::Seats);
+
+    a.key(KeyCode::Char('e')); // seat w: off → warn
+    a.key(KeyCode::Char('w'));
+    assert!(
+        a.msg.contains("seat 'w': guard hooks installed"),
+        "{}",
+        a.msg
+    );
+    let on = std::fs::read_to_string(&settings).unwrap();
+    assert!(
+        on.contains("hook prompt w") && on.contains("hook tool w") && on.contains("keep-me"),
+        "{on}"
+    );
+
+    a.key(KeyCode::Char('e')); // warn → strict: the hooks change shape
+    a.key(KeyCode::Char('w'));
+    assert!(
+        a.msg.contains("seat 'w': guard hooks refreshed"),
+        "{}",
+        a.msg
+    );
+
+    a.key(KeyCode::Char('e')); // strict → global, which is off
+    a.key(KeyCode::Char('w'));
+    assert!(a.msg.contains("seat 'w': guard hooks removed"), "{}", a.msg);
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(v, serde_json::json!({ "model": "keep-me" }));
+}
