@@ -540,7 +540,7 @@ pub fn now(cfg: &Config, i: &Intent, ctx: &Ctx) -> Result<String> {
     }
 }
 
-/// After the config is written: put each seat's team wiring and sandbox in line with it. Returns what changed
+/// After the config is written: put each seat's guard hooks, sandbox and team wiring in line with it. Returns what changed
 /// (a seat that couldn't be brought in line is said too).
 pub fn settle(cfg: &Config, exe: &Path) -> Settled {
     let mut out = Settled::default();
@@ -554,6 +554,30 @@ pub fn settle(cfg: &Config, exe: &Path) -> Settled {
 /// [`settle`] for one seat: the one place that knows which steps keep a seat in line with the config.
 pub fn settle_seat(cfg: &Config, seat: &Seat, exe: &Path) -> Settled {
     let mut out = Settled::default();
+    // Enforcement changed (in the TUI, or by hand): hooks go in, are refreshed, or come out. Without this a seat
+    // turned strict stayed unguarded until its next `seat run`.
+    let before = crate::claude::hook_state(cfg, seat, exe);
+    match crate::claude::install_hooks(cfg, seat, exe) {
+        Ok(on) => {
+            let after = crate::claude::hook_state(cfg, seat, exe);
+            if after != before {
+                let what = match (on, before) {
+                    (false, _) => "removed",
+                    (true, crate::claude::HookState::Missing) => "installed",
+                    (true, _) => "refreshed",
+                };
+                out.notes
+                    .push(format!("seat '{}': guard hooks {what}", seat.name));
+            }
+        }
+        // Said, not failed: settling runs after every config change, for every seat, and one seat's damaged
+        // settings file must not fail a change to another. `seat run` stays the gate: it refuses to start a
+        // guarded seat whose hooks it can't put back.
+        Err(e) => out.notes.push(format!(
+            "seat '{}': guard hooks not updated ({e:#}); `seat run {}` puts them back or refuses to start",
+            seat.name, seat.name
+        )),
+    }
     match crate::sandbox::enforce(cfg, seat) {
         Ok(Some(n)) => out.notes.push(format!("seat '{}': {n}", seat.name)),
         Ok(None) => {}
