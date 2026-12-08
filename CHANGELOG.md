@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-08
+A process list or an account file that can't be read now counts as unknown instead of empty or signed out, a task's
+claim ends when what claimed it is gone, and serde_json is updated for a security advisory.
+
 ### Security
 
 - serde_json 1.0.157: RUSTSEC-2026-0649, a stack overflow when parsing deeply nested JSON. seatwise parses JSON that
@@ -734,7 +738,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.18.1...HEAD
+[0.18.1]: https://github.com/b070nd/seatwise/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/b070nd/seatwise/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/b070nd/seatwise/compare/v0.16.5...v0.17.0
 [0.16.5]: https://github.com/b070nd/seatwise/compare/v0.16.4...v0.16.5
