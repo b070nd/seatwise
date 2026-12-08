@@ -1369,6 +1369,38 @@ fn install_hooks_removes_them_when_enforcement_is_turned_off() {
     assert_eq!(v, serde_json::json!({ "model": "keep-me" }));
 }
 
+/// Settling after a config change (the TUI's write, `team sync`, any committed change) puts the guard hooks in line
+/// with the new enforcement too, not only the sandbox and wiring: a seat turned strict is not left without hooks.
+#[test]
+fn settling_puts_the_guard_hooks_in_line_with_enforcement() {
+    let e = setup_with("");
+    let settings = e.home.join(".seat-a/settings.json");
+    fs::write(&settings, r#"{"model":"keep-me"}"#).unwrap();
+    let cfg = fs::read_to_string(&e.config).unwrap();
+    fs::write(&e.config, format!("enforcement = \"strict\"\n{cfg}")).unwrap();
+    let out = e.seat("", &["team", "sync", "a"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("guard hooks"), "{}", text(&out));
+    let on = fs::read_to_string(&settings).unwrap();
+    assert!(
+        on.contains("hook prompt") && on.contains("hook tool"),
+        "{on}"
+    );
+    let again = e.seat("", &["team", "sync", "a"]).output().unwrap();
+    assert!(text(&again).contains("up to date"), "{}", text(&again));
+
+    fs::write(&e.config, cfg).unwrap();
+    let out = e.seat("", &["team", "sync", "a"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({ "model": "keep-me" }),
+        "removed, the rest kept"
+    );
+}
+
 #[test]
 fn browser_is_only_redirected_for_seats_that_want_it() {
     let e = setup_with("");
@@ -1510,6 +1542,11 @@ fn add_from_leaves_a_login_kept_in_settings_with_its_seat() {
     let out = e.seat("", &["add", "f", "--from", "a"]).output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("not copied"), "{}", text(&out));
+    assert!(
+        text(&out).contains("seat 'a': guard hooks not updated"),
+        "a's damaged settings are said, not failed or rewritten: {}",
+        text(&out)
+    );
     assert!(!read(&e.home.join(".claude-f/settings.json")).contains("key-of-a"));
 }
 

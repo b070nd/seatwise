@@ -15,7 +15,8 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   It is not complete: see [Limits](limits.md#limits-what-is-enforced-and-what-isnt).
 - **Checked at start.** A guarded seat starts only with its hooks in place. Missing or outdated hooks (another `seat`
   binary, seat name or hook contract) are put back before the session starts; a `strict` seat whose hooks can't be
-  put back doesn't start. A hook that fails to run later is a [limit](limits.md#limits-what-is-enforced-and-what-isnt).
+  put back doesn't start. Changing enforcement through seatwise (the TUI, or a hand edit followed by
+  `seat team sync`) installs, refreshes or removes the hooks right away. A hook that fails to run later is a [limit](limits.md#limits-what-is-enforced-and-what-isnt).
 - **Guard variables.** `SEATWISE_FORCE=1` gets one start past the start checks (to run `/login` on a
   seat signed into the wrong org), and only when typed in a terminal: inside an agent session, in a hook, or without
   a terminal it is ignored, and the hooks of a forced session still check it. The tool hook treats a shell command

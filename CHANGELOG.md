@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Changing a seat's enforcement in `seat tui` (or by hand, then `seat team sync`) left its guard hooks as they
+  were: a seat turned `strict` had no hooks until its next `seat run`, `seat install-hooks` or `seat doctor --fix`.
+  Settling after a config change now installs, refreshes or removes them too. A seat whose settings file can't be
+  read is named in a note and left as it is; `seat run` still refuses to start it when it is `strict`.
+
 ## [0.18.1] - 2026-12-08
 A process list or an account file that can't be read now counts as unknown instead of empty or signed out, a task's
 claim ends when what claimed it is gone, and serde_json is updated for a security advisory.
