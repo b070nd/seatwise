@@ -677,6 +677,25 @@ impl ConfigFile {
         had
     }
 
+    /// Make what `from` may do to `to` one rule allowing `allow`, in place of every rule between exactly these two;
+    /// empty removes them. Rules through `*` or a seat's other roles stay.
+    pub fn set_edge(&mut self, from: &str, to: &str, allow: &[&str]) {
+        let rules = self.tables("rule");
+        let mut i = 0;
+        while i < rules.len() {
+            let t = rules.get(i).expect("in range");
+            let said = |k: &str| t.get(k).and_then(|v| v.as_str());
+            if said("from") == Some(from) && said("to") == Some(to) {
+                rules.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        if !allow.is_empty() {
+            self.add_rule(from, to, allow);
+        }
+    }
+
     /// Remove one `[[rule]]` that says exactly this. Returns whether there was one.
     pub fn remove_rule(&mut self, rule: &crate::team::Rule) -> bool {
         let rules = self.tables("rule");

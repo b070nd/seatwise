@@ -50,9 +50,13 @@ fn shapes(c: &Ctx) -> Vec<Action> {
         .map(|s| s.name.as_str())
         .collect();
     [
+        ('f', Shape::Functional),
+        ('d', Shape::Divisional),
         ('o', Shape::Chart),
-        ('x', Shape::Cross),
         ('h', Shape::Chain),
+        ('t', Shape::Topologies),
+        ('m', Shape::Matrix),
+        ('x', Shape::Cross),
     ]
     .into_iter()
     .map(|(key, shape)| {
@@ -279,6 +283,7 @@ impl Pane for Team {
     fn drops(&self, c: &Ctx, id: &ItemId) -> Vec<Drop> {
         match id {
             ItemId::Member { seat, .. } => super::role_drops(c, seat),
+            ItemId::Role(from) => edge_drops(c, from),
             _ => Vec::new(),
         }
     }
@@ -502,4 +507,45 @@ fn member_card(c: &Ctx, role: &str, seat: &str) -> Vec<Line<'static>> {
         )));
     }
     out
+}
+
+/// A role dragged onto another adds the next edge from it: message, then task, then manage, then none again.
+fn edge_drops(c: &Ctx, from: &str) -> Vec<Drop> {
+    use crate::team::Action;
+    c.cfg
+        .roles
+        .keys()
+        .filter(|to| to.as_str() != from)
+        .map(|to| {
+            let mut has: Vec<Action> = Vec::new();
+            for r in c.cfg.rules.iter().filter(|r| r.from == from && r.to == *to) {
+                for a in &r.allow {
+                    if !has.contains(a) {
+                        has.push(*a);
+                    }
+                }
+            }
+            let next = [Action::Message, Action::Task, Action::Manage]
+                .into_iter()
+                .find(|a| !has.contains(a));
+            let (label, allow) = match next {
+                Some(a) if has.is_empty() => (a.as_str().to_string(), vec![a]),
+                Some(a) => {
+                    let mut allow = has.clone();
+                    allow.push(a);
+                    (format!("+ {}", a.as_str()), allow)
+                }
+                None => ("remove".to_string(), Vec::new()),
+            };
+            Drop {
+                target: super::super::model::Target::Role(to.clone()),
+                label: format!("→ {to}: {label}"),
+                cmd: Cmd::Do(Intent::Edge {
+                    from: from.to_string(),
+                    to: to.clone(),
+                    allow,
+                }),
+            }
+        })
+        .collect()
 }

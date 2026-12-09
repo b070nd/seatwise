@@ -51,7 +51,7 @@ pub(crate) fn team_init(
     } else {
         bail!(
             seatwise::error::UserError::new("describe the team, or pick a shape")
-                .resolution("seat team init \"a lead and two devs\", or seat team init --shape chart|cross|chain")
+                .resolution("seat team init \"a lead and two devs\", or seat team init --shape functional|divisional|hub|pipeline|topologies|matrix|flat")
         );
     };
     b.check(cfg)?;

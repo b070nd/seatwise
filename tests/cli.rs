@@ -11110,3 +11110,77 @@ fn unlinking_a_project_or_removing_a_seat_takes_its_vault_scopes_along() {
     );
     ok(&e.seat("", &["vault", "list"]).output().unwrap());
 }
+
+#[test]
+fn every_org_template_sets_up_a_team_the_config_accepts() {
+    let e = setup_with("");
+    let roles_of = |shape: &str| -> String {
+        let r = e
+            .seat("", &["team", "init", "--shape", shape])
+            .output()
+            .unwrap();
+        text(&r)
+    };
+    for (shape, roles) in [
+        ("functional", &["head", "backend", "frontend", "qa"][..]),
+        ("divisional", &["head", "product-a", "product-b"]),
+        ("hub", &["lead", "team"]),
+        ("pipeline", &["plan", "build", "review"]),
+        ("topologies", &["lead", "stream", "platform", "enabling"]),
+        ("matrix", &["lead", "squad-a", "squad-b"]),
+        ("flat", &["frontend", "backend", "qa"]),
+    ] {
+        let shown = roles_of(shape);
+        for r in roles {
+            assert!(shown.contains(&format!("[role.{r}]")), "{shape}: {shown}");
+        }
+    }
+    // Team Topologies: a stream-aligned team asks the platform as a service and hears its changes; the enabling
+    // team only advises.
+    let r = e
+        .seat("", &["team", "init", "--shape", "topologies", "--yes"])
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", text(&r));
+    let cfg: toml::Value = toml::from_str(&read(&e.config)).unwrap();
+    let rules = cfg["rule"].as_array().unwrap();
+    let allows = |from: &str, to: &str| -> Vec<String> {
+        rules
+            .iter()
+            .filter(|r| r["from"].as_str() == Some(from) && r["to"].as_str() == Some(to))
+            .flat_map(|r| {
+                r["allow"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|a| a.as_str().unwrap().to_string())
+            })
+            .collect()
+    };
+    assert_eq!(allows("stream", "platform"), ["message", "task"]);
+    assert!(
+        allows("platform", "stream").is_empty(),
+        "no task back to the consumer"
+    );
+    assert_eq!(allows("enabling", "stream"), ["message"]);
+    assert_eq!(allows("platform", "#platform-changes"), ["message"]);
+    assert!(
+        cfg["role"]["stream"]["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t.as_str() == Some("platform-changes")),
+        "{cfg}"
+    );
+    // The old names still work, and a wrong one lists them all.
+    assert!(roles_of("chain").contains("[role.plan]"));
+    let r = e
+        .seat("", &["team", "init", "--shape", "spotify"])
+        .output()
+        .unwrap();
+    assert!(
+        text(&r).contains("topologies") && text(&r).contains("matrix"),
+        "{}",
+        text(&r)
+    );
+}
