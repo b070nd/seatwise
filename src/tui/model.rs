@@ -18,24 +18,30 @@ pub enum Tab {
     Requests,
     Vault,
     Projects,
-    Presets,
     Groups,
     Agents,
-    General,
+    /// The general settings and the presets, a section each.
+    Settings,
 }
 
-pub const TABS: [Tab; 10] = [
+pub const TABS: [Tab; 9] = [
     Tab::Seats,
     Tab::Team,
     Tab::Tasks,
     Tab::Requests,
     Tab::Vault,
     Tab::Projects,
-    Tab::Presets,
     Tab::Groups,
     Tab::Agents,
-    Tab::General,
+    Tab::Settings,
 ];
+
+/// A section of the Settings tab, headed by its own row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Presets,
+}
 
 /// An item by what it is, not where it is in a list: it survives a refresh and is what a drag carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,8 +54,9 @@ pub enum ItemId {
     Preset(String),
     Group(String),
     Agent(crate::config::Agent),
-    /// A row of the General tab.
+    /// A general setting's row, and a section's heading (Settings tab).
     Setting(usize),
+    Section(Section),
     /// The team as a whole, a role of it, a seat in a role, a suggestion of its flow (Team tab).
     Team,
     Role(String),

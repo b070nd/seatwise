@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::{Apply, Enforcement};
+use model::Section;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -172,7 +173,8 @@ fn toggles_cycle_and_write_keeping_comments() {
     a.key(KeyCode::Down);
     a.key(KeyCode::Char(' ')); // codex off
     assert!(!a.cfg.agents.codex);
-    goto(&mut a, Tab::Presets); // explore first
+    goto(&mut a, Tab::Settings);
+    a.select(&ItemId::Preset("explore".into()));
     a.key(KeyCode::Char(' '));
     assert!(!crate::preset::get(&a.cfg, "explore").unwrap().enabled);
     assert_eq!(
@@ -194,7 +196,8 @@ fn toggles_cycle_and_write_keeping_comments() {
         g.sources.as_deref(),
         Some(&["user".to_string(), "local".to_string()][..])
     );
-    goto(&mut a, Tab::General);
+    goto(&mut a, Tab::Settings);
+    a.select(&ItemId::Setting(0));
     a.key(KeyCode::Char(' '));
     a.key(KeyCode::Down);
     a.key(KeyCode::Enter);
@@ -238,7 +241,8 @@ fn writing_keeps_what_was_changed_elsewhere_meanwhile() {
 #[test]
 fn the_editor_only_takes_valid_settings() {
     let (t, mut a) = app(CFG);
-    goto(&mut a, Tab::Presets);
+    goto(&mut a, Tab::Settings);
+    a.select(&ItemId::Preset("explore".into()));
     a.key(KeyCode::Down); // build
     a.key(KeyCode::Char('e'));
     for c in "effortlevel".chars() {
@@ -815,7 +819,8 @@ fn every_tab_draws() {
         "help drawn"
     );
     a.key(KeyCode::Esc);
-    goto(&mut a, Tab::Presets);
+    goto(&mut a, Tab::Settings);
+    a.select(&ItemId::Preset("explore".into()));
     a.key(KeyCode::Char('e'));
     draw(&mut a, &mut t);
     assert!(format!("{:?}", t.backend().buffer()).contains("editing preset"));
@@ -866,7 +871,8 @@ fn show_screens() {
 #[test]
 fn the_skill_listing_budget_takes_valid_numbers_and_asks_before_a_costly_one() {
     let (_t, mut a) = app(CFG);
-    goto(&mut a, Tab::Presets);
+    goto(&mut a, Tab::Settings);
+    a.select(&ItemId::Preset("explore".into()));
     a.key(KeyCode::Down); // build
     a.key(KeyCode::Char('e'));
     for c in "skilllistingbudget".chars() {
@@ -1038,7 +1044,8 @@ fn every_choice_is_picked_not_cycled() {
     a.key(KeyCode::Char(char::from_digit(i as u32 + 1, 10).unwrap()));
     assert!(a.cfg.folders.iter().any(|f| f.owner == "p"), "{}", a.msg);
     // A setting from the values it takes.
-    goto(&mut a, Tab::General);
+    goto(&mut a, Tab::Settings);
+    a.select(&ItemId::Setting(0));
     let f = field(&a, "sentinel interval");
     a.go(Cmd::Field(f));
     assert!(
@@ -1189,4 +1196,39 @@ fn the_update_command_is_copied_with_a_button() {
         ["copy `seat desktop --update --yes`"]
     );
     assert!(a.msg.contains("copied"), "{}", a.msg);
+}
+
+#[test]
+fn general_and_presets_are_sections_of_one_settings_tab() {
+    assert!(TABS.contains(&Tab::Settings));
+    assert_eq!(TABS.last(), Some(&Tab::Settings), "0 goes to it");
+    let (_t, mut a) = app(CFG);
+    a.key(KeyCode::Char('0'));
+    assert_eq!(a.current(), Tab::Settings);
+    let ids: Vec<ItemId> = a.items().into_iter().map(|i| i.id).collect();
+    let general = ids
+        .iter()
+        .position(|i| *i == ItemId::Section(Section::General));
+    let presets = ids
+        .iter()
+        .position(|i| *i == ItemId::Section(Section::Presets));
+    let (Some(g), Some(p)) = (general, presets) else {
+        panic!("both sections are headed: {ids:?}")
+    };
+    assert!(g < p);
+    assert!(matches!(ids[g + 1], ItemId::Setting(0)), "{ids:?}");
+    assert!(matches!(ids[p + 1], ItemId::Preset(_)), "{ids:?}");
+    // A section's heading says what is in it.
+    a.select(&ItemId::Section(Section::Presets));
+    let card: String = a.card().iter().map(|l| l.to_string() + "\n").collect();
+    assert!(card.contains("preset"), "{card}");
+    // The rows still change what they did in their own tabs.
+    a.select(&ItemId::Setting(0));
+    a.key(KeyCode::Char(' '));
+    assert!(a.cfg.sentinel.enabled, "{}", a.msg);
+    a.select(&ItemId::Preset("explore".into()));
+    a.key(KeyCode::Char(' '));
+    assert!(!crate::preset::get(&a.cfg, "explore").unwrap().enabled);
+    let bar: Vec<String> = a.actions().iter().map(|x| x.label.clone()).collect();
+    assert!(bar.iter().any(|l| l.contains("edit")), "{bar:?}");
 }

@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- `seat tui`: the General and Presets tabs are one Settings tab, the last one (`0`). Each is a section under a
+  heading row whose card says what it holds; the rows change what they did before.
+
 ## [0.20.0] - 2026-12-09
 `seat tui` updates the seats' desktop apps with `U`: it asks first and shows a throbber until the update is done.
 `c` copies the update command. serde moves off a yanked version.

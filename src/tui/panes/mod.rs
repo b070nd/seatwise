@@ -8,6 +8,7 @@ mod projects;
 mod requests;
 mod running;
 mod seats;
+mod settings;
 mod tasks;
 mod team;
 mod vault;
@@ -23,10 +24,9 @@ pub fn pane(tab: Tab) -> &'static dyn Pane {
         Tab::Requests => &requests::Requests,
         Tab::Vault => &vault::Vault,
         Tab::Projects => &projects::Projects,
-        Tab::Presets => &presets::Presets,
         Tab::Groups => &groups::Groups,
         Tab::Agents => &agents::Agents,
-        Tab::General => &general::General,
+        Tab::Settings => &settings::Settings,
     }
 }
 
