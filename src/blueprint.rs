@@ -18,52 +18,113 @@ pub struct Blueprint {
     pub rules: Vec<Rule>,
 }
 
-/// The shapes a team commonly takes.
+/// The shapes a team commonly takes: org structures that are well described, mapped onto roles and the message, task
+/// and manage edges between them. Each is a starting point; the graph can be changed freely afterwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
-    /// A lead who assigns and manages, and a team that reports back.
+    /// One lead per discipline under a head; work across disciplines goes through the head.
+    Functional,
+    /// One lead per product or area, each owning it end to end (Amazon's single-threaded owners).
+    Divisional,
+    /// A lead who assigns and manages, and a team that reports back (hub and spoke).
     Chart,
+    /// Steps in order, each handing on to the next; review can send work back.
+    Chain,
+    /// Team Topologies: stream-aligned teams use a platform as a service, an enabling team advises.
+    Topologies,
+    /// Squads take tasks from a product lead; chapters and guilds are topics, not a second boss.
+    Matrix,
     /// Peers who message and hand work to each other.
     Cross,
-    /// Steps in order, each handing on to the next.
-    Chain,
 }
 
 impl Shape {
-    pub const ALL: [Shape; 3] = [Shape::Chart, Shape::Cross, Shape::Chain];
+    pub const ALL: [Shape; 7] = [
+        Shape::Functional,
+        Shape::Divisional,
+        Shape::Chart,
+        Shape::Chain,
+        Shape::Topologies,
+        Shape::Matrix,
+        Shape::Cross,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Shape::Chart => "chart",
-            Shape::Cross => "cross",
-            Shape::Chain => "chain",
+            Shape::Functional => "functional",
+            Shape::Divisional => "divisional",
+            Shape::Chart => "hub",
+            Shape::Chain => "pipeline",
+            Shape::Topologies => "topologies",
+            Shape::Matrix => "matrix",
+            Shape::Cross => "flat",
         }
     }
 
+    /// The name, or the one it had before (chart, chain, cross).
     pub fn parse(s: &str) -> Result<Self> {
+        let s = match s {
+            "chart" => "hub",
+            "chain" => "pipeline",
+            "cross" => "flat",
+            s => s,
+        };
         Self::ALL
             .into_iter()
             .find(|x| x.as_str() == s)
-            .ok_or_else(|| UserError::new(format!("no shape '{s}': chart, cross or chain")).into())
+            .ok_or_else(|| {
+                let all: Vec<&str> = Self::ALL.iter().map(|x| x.as_str()).collect();
+                UserError::new(format!("no shape '{s}': {}", all.join(", "))).into()
+            })
     }
 
     pub fn about(self) -> &'static str {
         match self {
-            Shape::Chart => {
-                "org chart: a lead who assigns and manages, and a team that reports back"
+            Shape::Functional => {
+                "functional: a head, and one lead per discipline who hand work across through the head"
             }
-            Shape::Cross => "cross-functional: peers who message and hand work to each other",
-            Shape::Chain => "chain of experts: each step hands its work on to the next",
+            Shape::Divisional => {
+                "divisional: a head, and one owner per product or area who runs it end to end"
+            }
+            Shape::Chart => {
+                "hub and spoke: a lead who assigns and manages, and a team that reports back"
+            }
+            Shape::Chain => {
+                "pipeline: each step hands its work on to the next, and review can send it back"
+            }
+            Shape::Topologies => {
+                "team topologies: a stream-aligned team uses a platform as a service, an enabling team advises"
+            }
+            Shape::Matrix => {
+                "matrix: squads take tasks from a product lead; chapters and guilds are topics"
+            }
+            Shape::Cross => "flat: peers who message and hand work to each other",
         }
     }
 
     /// The role names it starts with.
     pub fn roles(self) -> &'static [&'static str] {
         match self {
+            Shape::Functional => &["head", "backend", "frontend", "qa"],
+            Shape::Divisional => &["head", "product-a", "product-b"],
             Shape::Chart => &["lead", "team"],
-            Shape::Cross => &["frontend", "backend", "qa"],
             Shape::Chain => &["plan", "build", "review"],
+            Shape::Topologies => &["lead", "stream", "platform", "enabling"],
+            Shape::Matrix => &["lead", "squad-a", "squad-b"],
+            Shape::Cross => &["frontend", "backend", "qa"],
         }
+    }
+
+    /// Whether the first role leads the others (and gets a seat of its own).
+    pub fn led(self) -> bool {
+        matches!(
+            self,
+            Shape::Functional
+                | Shape::Divisional
+                | Shape::Chart
+                | Shape::Topologies
+                | Shape::Matrix
+        )
     }
 }
 
@@ -75,58 +136,167 @@ fn rule(from: &str, to: &str, allow: &[Action]) -> Rule {
     }
 }
 
+/// What a role is told it is, by its place in the shape.
+fn instructions(shape: Shape, names: &[&str], i: usize) -> String {
+    let name = names[i];
+    let others = |skip: usize| {
+        names
+            .iter()
+            .skip(skip)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match shape {
+        Shape::Chart if i == 0 => format!(
+            "You lead the team ({}). Split the work into tasks, hand them out with the `task` tool, and check what \
+             comes back.",
+            others(1)
+        ),
+        Shape::Chart => format!(
+            "You are on the team. Take tasks from the board, and report to {} with the `message` tool when you are \
+             stuck or done.",
+            names[0]
+        ),
+        Shape::Functional if i == 0 => format!(
+            "You head the disciplines ({}). Split work by discipline, hand each part to its lead with the `task` \
+             tool, and join the parts up. Announce releases on #release.",
+            others(1)
+        ),
+        Shape::Functional => format!(
+            "You lead the {name} discipline. Do the {name} part of what {} hands you; work that belongs to another \
+             discipline goes back to {} rather than straight across.",
+            names[0], names[0]
+        ),
+        Shape::Divisional if i == 0 => format!(
+            "You head the divisions ({}). Give each a goal, not steps, and stay out of the way; settle what two \
+             divisions both need.",
+            others(1)
+        ),
+        Shape::Divisional => format!(
+            "You own {name} end to end: plan, build, test and ship it. Tell other divisions what you change that \
+             touches them; ask {} when two divisions need the same thing.",
+            names[0]
+        ),
+        Shape::Topologies if i == 0 => format!(
+            "You lead the teams ({}). Hand work to the stream-aligned team; pause or redirect when needed.",
+            others(1)
+        ),
+        Shape::Topologies => match i {
+            1 => format!(
+                "You are the stream-aligned team: you deliver the work end to end.{}{}",
+                names.get(2).map(|p| format!(" Ask {p} for what the platform provides with the `task` tool, and follow #{p}-changes.")).unwrap_or_default(),
+                names.get(3).map(|e| format!(" {e} can advise you; ask it.")).unwrap_or_default()
+            ),
+            2 => format!(
+                "You are the platform: you provide a service the stream-aligned team uses with little talk. Take \
+                 its tasks, and announce every change it should know about on #{name}-changes."
+            ),
+            3 => format!(
+                "You are the enabling team: you help {} learn and unblock itself. Advise with the `message` tool; \
+                 don't take its work over.",
+                names[1]
+            ),
+            _ => "You are a further stream-aligned team: you deliver your part of the work end to end.".to_string(),
+        },
+        Shape::Matrix if i == 0 => format!(
+            "You are the product lead: you decide what the squads ({}) build and hand them tasks. How it is built is \
+             theirs, and their chapters'.",
+            others(1)
+        ),
+        Shape::Matrix => format!(
+            "You are squad {name}: take your tasks from {}. Share how you do things on #chapter (your discipline) \
+             and #guild (anyone interested); those are conversations, not orders.",
+            names[0]
+        ),
+        Shape::Cross => format!(
+            "You are the {name} part of a team of peers ({}). Hand work that belongs to another part to it with \
+             the `task` tool.",
+            names.join(", ")
+        ),
+        Shape::Chain => match names.get(i + 1) {
+            Some(next) => format!(
+                "You are step {} of {} ({}). Finish your step, then hand the result on to {next} with the `task` \
+                 tool.",
+                i + 1,
+                names.len(),
+                names.join(" → ")
+            ),
+            None => format!(
+                "You are the last step ({}). Check the work; send it back to the step that should fix it, or finish \
+                 the task.",
+                names.join(" → ")
+            ),
+        },
+    }
+}
+
 /// A shape filled with roles (in order) and their seats.
 pub fn template(shape: Shape, roles: &[(String, Vec<String>)]) -> Blueprint {
     use Action::{Manage, Message, Task};
     let mut b = Blueprint::default();
     let names: Vec<&str> = roles.iter().map(|(n, _)| n.as_str()).collect();
     for (i, (name, seats)) in roles.iter().enumerate() {
-        let instructions = match shape {
-            Shape::Chart if i == 0 => format!(
-                "You lead the team ({}). Split the work into tasks, hand them out with the `task` tool, and check what \
-                 comes back.",
-                names[1..].join(", ")
-            ),
-            Shape::Chart => format!(
-                "You are on the team. Take tasks from the board, and report to {} with the `message` tool when you are \
-                 stuck or done.",
-                names[0]
-            ),
-            Shape::Cross => format!(
-                "You are the {name} part of a cross-functional team ({}). Hand work that belongs to another part to it \
-                 with the `task` tool.",
-                names.join(", ")
-            ),
-            Shape::Chain => match names.get(i + 1) {
-                Some(next) => format!(
-                    "You are step {} of {} ({}). Finish your step, then hand the result on to {next} with the `task` \
-                     tool.",
-                    i + 1,
-                    names.len(),
-                    names.join(" → ")
-                ),
-                None => format!(
-                    "You are the last step ({}). Check the work; send it back to the step that should fix it, or finish \
-                     the task.",
-                    names.join(" → ")
-                ),
-            },
+        let instructions = instructions(shape, &names, i);
+        let topics = match shape {
+            Shape::Functional => vec!["release".to_string()],
+            Shape::Topologies if i == 1 && names.len() > 2 => vec![format!("{}-changes", names[2])],
+            Shape::Matrix if i > 0 => vec!["chapter".to_string(), "guild".to_string()],
+            _ => Vec::new(),
         };
         b.roles.insert(
             name.clone(),
             Role {
                 seats: seats.clone(),
                 instructions: Some(instructions),
+                topics,
                 ..Role::default()
             },
         );
     }
+    let lead = names[0];
+    let rest = &names[1..];
     match shape {
         Shape::Chart => {
-            b.rules.push(rule(names[0], "*", &[Message, Task, Manage]));
-            for team in &names[1..] {
-                b.rules.push(rule(team, names[0], &[Message]));
+            b.rules.push(rule(lead, "*", &[Message, Task, Manage]));
+            for team in rest {
+                b.rules.push(rule(team, lead, &[Message]));
                 b.rules.push(rule(team, team, &[Message]));
+            }
+        }
+        Shape::Functional | Shape::Divisional | Shape::Matrix => {
+            b.rules.push(rule(lead, "*", &[Message, Task, Manage]));
+            for part in rest {
+                // Parts talk to each other, and hand work around inside themselves; across parts it goes through
+                // the lead (functional, divisional) or stays a conversation (matrix).
+                b.rules.push(rule(part, "*", &[Message]));
+                b.rules.push(rule(part, part, &[Message, Task]));
+            }
+            match shape {
+                Shape::Functional => b.rules.push(rule("*", "#release", &[Message])),
+                Shape::Matrix if !rest.is_empty() => {
+                    b.rules.push(rule("*", "#chapter", &[Message]));
+                    b.rules.push(rule("*", "#guild", &[Message]));
+                }
+                _ => {}
+            }
+        }
+        Shape::Topologies => {
+            // The lead manages; Team Topologies itself has no command line between teams.
+            b.rules.push(rule(lead, "*", &[Message, Task, Manage]));
+            for team in rest {
+                b.rules.push(rule(team, lead, &[Message]));
+            }
+            if let (Some(stream), Some(platform)) = (names.get(1), names.get(2)) {
+                // X-as-a-Service: the stream-aligned team asks, the platform announces its changes.
+                b.rules.push(rule(stream, platform, &[Message, Task]));
+                b.rules
+                    .push(rule(platform, &format!("#{platform}-changes"), &[Message]));
+            }
+            if let (Some(stream), Some(enabling)) = (names.get(1), names.get(3)) {
+                // Facilitating: advice both ways, no tasks.
+                b.rules.push(rule(enabling, stream, &[Message]));
+                b.rules.push(rule(stream, enabling, &[Message]));
             }
         }
         Shape::Cross => b.rules.push(rule("*", "*", &[Message, Task])),
@@ -341,12 +511,16 @@ pub fn wizard(cfg: &Config, input: &mut dyn BufRead, out: &mut dyn Write) -> Res
     for (i, s) in Shape::ALL.iter().enumerate() {
         menu += &format!("\n  {}) {}", i + 1, s.about());
     }
-    let shape = ask(&format!("{menu}\nWhich"), "1")?;
-    let shape = match shape.as_str() {
-        "1" => Shape::Chart,
-        "2" => Shape::Cross,
-        "3" => Shape::Chain,
-        s => Shape::parse(s)?,
+    // Hub and spoke is the usual start for a team of agents.
+    let hub = Shape::ALL
+        .iter()
+        .position(|s| *s == Shape::Chart)
+        .unwrap_or(0)
+        + 1;
+    let shape = ask(&format!("{menu}\nWhich"), &hub.to_string())?;
+    let shape = match shape.parse::<usize>() {
+        Ok(n) if (1..=Shape::ALL.len()).contains(&n) => Shape::ALL[n - 1],
+        _ => Shape::parse(&shape)?,
     };
     let names = ask("Roles, in order", &shape.roles().join(", "))?;
     let names: Vec<String> = names
@@ -385,8 +559,8 @@ pub fn default_seats<'a>(
         return Vec::new();
     }
     let (pool, slot, slots) = match shape {
-        Shape::Chart if role == 0 => return vec![seats[0]],
-        Shape::Chart if seats.len() > 1 => (&seats[1..], role - 1, roles - 1),
+        s if s.led() && role == 0 => return vec![seats[0]],
+        s if s.led() && seats.len() > 1 && roles > 1 => (&seats[1..], role - 1, roles - 1),
         _ => (seats, role, roles),
     };
     let mine: Vec<&str> = pool
@@ -429,13 +603,15 @@ mod tests {
         b.check(&c).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(
-            text.contains("org chart") && text.contains("Seats for 'team'"),
+            text.contains("hub and spoke")
+                && text.contains("topologies")
+                && text.contains("Seats for 'team'"),
             "{text}"
         );
         // A chain, named and seated by hand.
         let b = wizard(
             &c,
-            &mut "3\nspec, code\nc\na, b\n".as_bytes(),
+            &mut "pipeline\nspec, code\nc\na, b\n".as_bytes(),
             &mut Vec::new(),
         )
         .unwrap();

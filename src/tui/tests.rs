@@ -1316,3 +1316,27 @@ fn a_vault_value_is_set_for_a_seat_project_and_environment_and_revealed_on_reque
         a.msg
     );
 }
+
+#[test]
+fn a_role_dragged_onto_another_adds_the_next_edge_between_them() {
+    let (_t, mut a) = app(&format!("{TEAM}[role.qa]\nseats = [\"p\"]\n"));
+    let mut t = term();
+    goto(&mut a, Tab::Team);
+    let allow = |a: &App| -> Vec<String> {
+        a.cfg
+            .rules
+            .iter()
+            .filter(|r| r.from == "dev" && r.to == "qa")
+            .flat_map(|r| r.allow.iter().map(|x| x.as_str().to_string()))
+            .collect()
+    };
+    drag(&mut a, &mut t, ItemId::Role("dev".into()), "→ qa: message");
+    assert_eq!(allow(&a), ["message"], "{}", a.msg);
+    drag(&mut a, &mut t, ItemId::Role("dev".into()), "→ qa: + task");
+    assert_eq!(allow(&a), ["message", "task"], "{}", a.msg);
+    drag(&mut a, &mut t, ItemId::Role("dev".into()), "→ qa: + manage");
+    assert_eq!(allow(&a), ["message", "task", "manage"]);
+    // Everything allowed: dropping again takes the edge away.
+    drag(&mut a, &mut t, ItemId::Role("dev".into()), "→ qa: remove");
+    assert!(allow(&a).is_empty(), "{:?}", a.cfg.rules);
+}

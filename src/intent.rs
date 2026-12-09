@@ -71,6 +71,12 @@ pub enum Intent {
         to: String,
         action: Action,
     },
+    /// What `from` may do to `to`, as one rule in place of every rule between exactly these two; empty removes them.
+    Edge {
+        from: String,
+        to: String,
+        allow: Vec<Action>,
+    },
     /// Give a folder to a seat ("any" for every seat).
     Link {
         folder: PathBuf,
@@ -197,6 +203,17 @@ impl Intent {
             Intent::AddRule { from, to, action } => {
                 format!("let {from} {} {to}", action.as_str())
             }
+            Intent::Edge { from, to, allow } if allow.is_empty() => {
+                format!("remove the edge {from} → {to}")
+            }
+            Intent::Edge { from, to, allow } => format!(
+                "let {from} {} {to}",
+                allow
+                    .iter()
+                    .map(|a| a.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Intent::Link { folder, owner } => {
                 format!("give {} to {owner}", crate::paths::contract(folder))
             }
@@ -413,6 +430,14 @@ fn change(f: &mut ConfigFile, cfg: &Config, i: &Intent) -> Result<()> {
         }
         Intent::AddRule { from, to, action } => {
             f.add_rule(from, to, &[action.as_str()]);
+            Ok(())
+        }
+        Intent::Edge { from, to, allow } => {
+            f.set_edge(
+                from,
+                to,
+                &allow.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+            );
             Ok(())
         }
         Intent::Link { folder, owner } => {

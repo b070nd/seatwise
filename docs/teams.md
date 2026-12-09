@@ -37,13 +37,28 @@ seat team off review                # switch a role off; `seat team on review` b
 
 ## Setting one up
 
-`seat team init` asks three questions (the shape, the role names, the seats in each) and fills a template:
+`seat team init` asks three questions (the shape, the role names, the seats in each) and fills a template. The
+templates are org structures that are well described, mapped onto roles and edges; the first role of a led shape gets
+a seat of its own.
 
-- **chart:** an org chart. A lead who assigns and manages, and a team that reports back.
-- **cross:** a cross-functional team. Peers who message and hand work to each other.
-- **chain:** a chain of experts. Each step hands its work on to the next.
+| Shape | Roles it starts with | Edges |
+|---|---|---|
+| **functional** | head, backend, frontend, qa | head → everyone: message, task, manage. Each discipline messages everyone and hands work around inside itself; across disciplines it goes through the head. All follow `#release`. |
+| **divisional** | head, product-a, product-b | As functional, but each division owns its product end to end (Amazon's single-threaded owners). Divisions only message each other. |
+| **hub** (was chart) | lead, team | lead → everyone: message, task, manage; the team reports back. The usual start for agents, and the wizard's default. |
+| **pipeline** (was chain) | plan, build, review | Each step hands on to the next and back: message, task. |
+| **topologies** | lead, stream, platform, enabling | Team Topologies. X-as-a-Service: stream → platform message and task, never back; the platform announces on `#platform-changes`, which stream follows. Facilitating: enabling ↔ stream message only. Team Topologies has no command line between teams, so only the lead manages. |
+| **matrix** | lead, squad-a, squad-b | Squads take tasks from the product lead; chapters and guilds are the topics `#chapter` and `#guild`, conversations rather than a second boss. |
+| **flat** (was cross) | frontend, backend, qa | Everyone messages and hands work to everyone; no one manages. Suits 2 to 4 seats. |
 
-`seat team init --shape chain` takes the defaults without asking. `seat team init "a lead, two devs and a reviewer"`
+Holacracy and sociocracy circles are left out: what they add is a way of meeting and deciding, which edges can't
+express.
+
+**Building blocks.** A template is a start, not a cage. In the TUI's Team tab, drag a role onto another to add the
+next edge from it: message, then task, then manage; once all three are allowed, the drop removes the edge. Drag a seat
+onto a role to put it in or take it out.
+
+`seat team init --shape topologies` takes the defaults without asking. `seat team init "a lead, two devs and a reviewer"`
 has a seat's agent draft it from your words instead (`--seat` picks which; it runs once, without tools that change
 anything). The agent may only propose seats, instructions, topics and rules: a draft that sets a sandbox, sources or
 switches is refused. Either way you see the roles and rules as they would read in the config, and nothing is written

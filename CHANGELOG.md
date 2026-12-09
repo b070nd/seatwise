@@ -20,6 +20,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   project's `.env.local` with its placeholders, and with `--all` its secrets too, only when git ignores the file.
 - `seat tui`: the Vault tab lists entries as names and values, a secret masked, with how many scopes hold one; the
   card lists every value by who holds it.
+- Seven team templates, from well-described org structures: functional, divisional, hub (was chart), pipeline (was
+  chain), Team Topologies, matrix and flat (was cross). The old names still work; in the wizard, hub stays the default
+  and the shapes are numbered anew.
+- In the TUI's Team tab, a role dragged onto another adds the next edge from it (message, then task, then manage, then
+  none), so a team is built from blocks after any template.
 
 ### Fixed
 

@@ -442,7 +442,7 @@ pub(crate) enum TeamCmd {
     Init {
         /// What the team should be, in your words ("a lead, two devs and a reviewer"): a seat's agent drafts it
         description: Vec<String>,
-        /// Start from a shape without questions: chart (a lead and a team), cross (peers), chain (steps in order)
+        /// Start from a shape without questions: functional, divisional, hub, pipeline, topologies, matrix or flat
         #[arg(long)]
         shape: Option<String>,
         /// The seat whose agent drafts from the description (default: the first enabled seat)
