@@ -108,6 +108,11 @@ pub enum Act {
     Term(PathBuf),
     /// Quit the desktop windows that run without a seat (the seat is ignored).
     QuitWithoutSeat,
+    /// Take the seats' desktop apps through an update, in the background: install the downloaded version, or with
+    /// none downloaded let one seat run alone to fetch one.
+    Update {
+        staged: Option<String>,
+    },
 }
 
 /// What an action, a drop or a finished prompt does. The App carries it out.
@@ -134,6 +139,8 @@ pub enum Cmd {
     /// Change field `i` of the selected item in place: flip a toggle, list a choice's values, type its text.
     Field(usize),
     Say(String),
+    /// Put text on the clipboard: the mouse belongs to the screen, so dragging doesn't select it.
+    Copy(String),
     /// Offer a choice of actions, as a menu.
     Choose(Vec<Action>),
     Seq(Vec<Cmd>),
@@ -256,6 +263,12 @@ pub struct Ctx<'a> {
     pub from_session: bool,
     /// Drawn for real (macOS-only text is shown as such).
     pub live: bool,
+    /// Whether this screen runs inside a desktop app window (a panel of the app); `None`: can't tell.
+    pub inside_app: Option<bool>,
+    /// The desktop update running in the background, or the last one: what it said.
+    pub run_log: &'a [String],
+    /// A desktop update runs now.
+    pub running_job: bool,
 }
 
 /// One tab: its items, the card of the selected one, what can be done, and what it can drag.

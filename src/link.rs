@@ -135,14 +135,14 @@ fn spawn(cmd: &mut Command) -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn set_clipboard(text: &str) -> Result<()> {
+pub(crate) fn set_clipboard(text: &str) -> Result<()> {
     arboard::Clipboard::new()?.set_text(text)?;
     Ok(())
 }
 
 /// X11 and Wayland clipboards vanish with the process that owns them, so hand the text to a tool that stays around.
 #[cfg(target_os = "linux")]
-fn set_clipboard(text: &str) -> Result<()> {
+pub(crate) fn set_clipboard(text: &str) -> Result<()> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let tools: [(&str, &[&str]); 3] = [

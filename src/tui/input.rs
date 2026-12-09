@@ -334,6 +334,11 @@ impl App {
     }
 
     fn ask_quit(&mut self) {
+        if self.job.is_some() {
+            // Gone mid-update, the seats' windows it quit would stay closed.
+            self.msg = "the desktop update is still running: wait for it to finish".into();
+            return;
+        }
         if self.dirty {
             self.modes.push(Mode::Confirm {
                 ask: "unsaved changes: quit without writing them? q again or y quits, n stays (w writes them)"

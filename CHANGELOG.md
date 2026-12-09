@@ -7,6 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `seat tui`: `U` on the desktop app's row updates the seats' desktop apps, as `seat desktop --update --yes` does. It
+  asks first, then runs in the background: a throbber turns in the status line with the time and the latest step,
+  the card lists every step, and quitting waits until it is done. It is refused from a panel inside the desktop app,
+  which the update would quit, and when that can't be told. `c` copies the command, which couldn't be selected
+  because the screen takes the mouse; the help says how to select text anyway.
+
+### Fixed
+
+- `seat tui`: the desktop app's row said "up to date" when the updater only had nothing downloaded; seatwise doesn't
+  ask for the latest version. It says "no update downloaded" now, and the card says what it reads.
+
 ## [0.19.0] - 2026-12-09
 `seat tui` has one Seats tab for a seat and what runs on it, and changes values where they are shown, from a list of
 the values or with a button. `./build.sh` installs the latest release. Changing a seat's enforcement settles its guard
