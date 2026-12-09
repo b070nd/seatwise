@@ -110,13 +110,18 @@ pub fn worktree_main(path: &Path) -> Option<PathBuf> {
 /// Owner of an already-normalized path, or `None` if no configured folder contains it. A linked git worktree
 /// outside every configured folder belongs to whoever owns its main checkout.
 pub fn owner_of<'a>(cfg: &'a Config, path: &Path) -> Option<Owner<'a>> {
-    owner_in(cfg, path).or_else(|| {
+    folder_of(cfg, path).map(|f| f.owner())
+}
+
+/// The configured folder an already-normalized path is in (the innermost), as [`owner_of`] finds it.
+pub fn folder_of<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Folder> {
+    folder_in(cfg, path).or_else(|| {
         let main = worktree_main(path)?;
-        owner_in(cfg, &normalize(&main, &paths::home()))
+        folder_in(cfg, &normalize(&main, &paths::home()))
     })
 }
 
-fn owner_in<'a>(cfg: &'a Config, path: &Path) -> Option<Owner<'a>> {
+fn folder_in<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Folder> {
     let target = key(path);
     let home = paths::home();
     cfg.folders
@@ -124,7 +129,7 @@ fn owner_in<'a>(cfg: &'a Config, path: &Path) -> Option<Owner<'a>> {
         .map(|f| (key(&normalize(&paths::expand(&f.path), &home)), f))
         .filter(|(folder, _)| target.starts_with(folder))
         .max_by_key(|(folder, _)| folder.len())
-        .map(|(_, f)| f.owner())
+        .map(|(_, f)| f)
 }
 
 #[cfg(test)]
@@ -139,6 +144,7 @@ mod tests {
                 .map(|(p, o)| Folder {
                     path: p.to_string_lossy().into(),
                     owner: o.to_string(),
+                    env: None,
                 })
                 .collect(),
             ..Config::default()

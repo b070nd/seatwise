@@ -94,6 +94,7 @@ states, who moves it, and how it gets out of each one.
 | Team and connector wiring | current, missing, stale, extra or taken | `wiring` |
 | Sandbox level | current, differs, leftover or unknown | `sandbox` |
 | Vault grant | placeholder → stored → granted → wired | `vault`, `wiring` |
+| Vault scope | none → made by the first value set for it → dropped, with its values in the config, when its seat is removed or its project unlinked | `vault`, `edit` |
 | Config settling | written → each seat brought in line | `intent::settle_seat` |
 | Preset | resolved → applied to a session, or merged into the project, on record → taken back at a start there | `preset`, `launch` |
 | Compact window | unset → enforced in the seat's settings, on record → taken back | `compact` |
@@ -115,6 +116,8 @@ Open as of 2026-12-05. Remove a line only with the fix and its test.
 - A claim stays with a session that is open but forgot it. It is reminded on every call (inbox and footer), but that it
   then acts on it has not been seen in a live session; nothing else can tell a forgetful session from a busy one. A claim with no record of its processes stays while any tool
   server of its seat runs, even a different session's.
+- A secret's value held by a removed seat or a dropped vault scope stays in the keychain (or the vault's file):
+  `seat remove` and `seat unlink` change the config only. Nothing reads it any more, but nothing deletes it either.
 - A session's claim takes the parent of its team tool server for the agent. Not yet seen in a live Claude Code or
   Codex session, the desktop app included.
 - `seat tui` refuses the desktop update when its process descends from a desktop app instance (a panel inside the

@@ -69,6 +69,10 @@ pub enum Then {
     VaultGrant {
         name: String,
     },
+    /// Which scope (seat:project:environment) a value is set for next; a new one is made.
+    VaultScope {
+        name: String,
+    },
     VaultNew,
     Deny {
         id: String,
@@ -110,6 +114,42 @@ impl Then {
                 }
                 None => Cmd::Say(format!("no seat '{text}'")),
             },
+            Then::VaultScope { name } => {
+                let parts = match crate::vault::parse_label(cfg, text) {
+                    Ok(p) => p,
+                    Err(e) => return Cmd::Say(format!("{e:#}")),
+                };
+                let secret = cfg
+                    .vault
+                    .get(&name)
+                    .is_some_and(|e| e.kind == crate::vault::Kind::Secret);
+                let (made, reference) = match crate::vault::find_scope(cfg, &parts) {
+                    Some(s) => (None, s.reference.clone()),
+                    None => {
+                        let (seat, project, env) = parts;
+                        let s = crate::vault::Scope {
+                            reference: crate::vault::new_ref(cfg),
+                            seat,
+                            project,
+                            env,
+                        };
+                        (Some(s.clone()), s.reference)
+                    }
+                };
+                let mut p = Prompt::new(
+                    format!("{text} value of {name}"),
+                    String::new(),
+                    Then::VaultValue {
+                        name,
+                        seat: Some(reference),
+                    },
+                );
+                p.masked = secret;
+                match made {
+                    Some(s) => Cmd::Seq(vec![Cmd::Do(Intent::Scope(s)), Cmd::Ask(p)]),
+                    None => Cmd::Ask(p),
+                }
+            }
             Then::VaultValue { name, seat } => {
                 if text.is_empty() {
                     return Cmd::Say("nothing typed; not set".into());

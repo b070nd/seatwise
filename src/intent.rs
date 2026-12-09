@@ -123,6 +123,13 @@ pub enum Intent {
         seat: Option<String>,
         value: Option<Val>,
     },
+    /// A new place a vault value can apply to: a seat, a project and an environment.
+    Scope(crate::vault::Scope),
+    /// The environment a project's sessions get vault values for; None goes back to the default.
+    FolderEnv {
+        folder: std::path::PathBuf,
+        env: Option<String>,
+    },
     /// A preset's description, profiles and settings, as the preset editor drafted them.
     Preset(Box<crate::draft::Draft>),
     /// Any other setting: a table path (empty for the top) and a key.
@@ -232,9 +239,24 @@ impl Intent {
                 seat,
                 value,
             } => match seat {
+                Some(s) if s.starts_with('#') => {
+                    format!("{entry} for scope {s}: {}", shown(value.as_ref()))
+                }
                 Some(s) => format!("{entry} for seat '{s}': {}", shown(value.as_ref())),
                 None => format!("{entry} {key}: {}", shown(value.as_ref())),
             },
+            Intent::Scope(x) => format!(
+                "scope {}:{}:{} ({})",
+                x.seat.as_deref().unwrap_or("*"),
+                x.project.as_deref().unwrap_or("*"),
+                x.env.as_deref().unwrap_or("*"),
+                x.reference
+            ),
+            Intent::FolderEnv { folder, env } => format!(
+                "{} environment: {}",
+                crate::paths::contract(folder),
+                env.as_deref().unwrap_or(crate::vault::DEFAULT_ENV)
+            ),
             Intent::Preset(d) => format!("preset '{}' settings", d.name),
             Intent::Set { table, key, value } => {
                 let mut at = table.clone();
@@ -249,9 +271,13 @@ impl Intent {
             }
             Intent::Reassign { id, to } => format!("hand task {id} to {to}"),
             Intent::Secret { entry, seat, value } => {
-                let whose = seat
-                    .as_ref()
-                    .map_or("shared".to_string(), |s| format!("seat '{s}'"));
+                let whose = seat.as_ref().map_or("shared".to_string(), |s| {
+                    if s.starts_with('#') {
+                        format!("scope {s}")
+                    } else {
+                        format!("seat '{s}'")
+                    }
+                });
                 match value {
                     Some(_) => format!("set the {whose} value of {entry}"),
                     None => format!("remove the {whose} value of {entry}"),
@@ -479,11 +505,18 @@ fn change(f: &mut ConfigFile, cfg: &Config, i: &Intent) -> Result<()> {
             }
             match seat {
                 Some(s) => {
-                    let s = cfg.seat_named(s)?.name.clone();
+                    let s = crate::vault::holder_checked(cfg, s)?;
                     f.set(&["vault", n, "values"], &s, value.as_ref().map(Val::toml))
                 }
                 None => f.set(&["vault", n], key, value.as_ref().map(Val::toml)),
             }
+        }
+        Intent::Scope(x) => {
+            f.add_scope(x);
+            Ok(())
+        }
+        Intent::FolderEnv { folder, env } => {
+            f.set_folder(folder, "env", env.as_deref().map(Into::into))
         }
         Intent::Preset(d) => d.save(cfg, f),
         Intent::Set { table, key, value } => {
@@ -519,7 +552,7 @@ pub fn now(cfg: &Config, i: &Intent, ctx: &Ctx) -> Result<String> {
                 bail!(UserError::new(format!("{n} isn't a secret")));
             }
             let seat = match seat {
-                Some(s) => Some(cfg.seat_named(s)?.name.clone()),
+                Some(s) => Some(crate::vault::holder_checked(cfg, s)?),
                 None => None,
             };
             match value {

@@ -7,6 +7,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- The vault scopes values like a variable's environments on Vercel: a scope is any of a seat, a project and an
+  environment, typed as `seat:project:environment` (`*` for any) and kept under a short reference made on first use
+  (`#k7m2`). In a project the most specific value wins. A folder's `env` says which environment its sessions get
+  (default `development`; the environments are `development`, `preview` and `production` unless `environments`
+  names others), changed in `seat tui` on the Projects tab. `seat vault set|unset --scope`, and `p` in the TUI.
+- `seat vault reveal` prints a value, a secret's too, and `v` in the TUI shows an entry's values for 15 seconds; both
+  only for the person at the keyboard.
+- `seat vault import FILE` brings in a `.env` (secrets unless `--kind placeholder`); `seat vault pull` writes a
+  project's `.env.local` with its placeholders, and with `--all` its secrets too, only when git ignores the file.
+- `seat tui`: the Vault tab lists entries as names and values, a secret masked, with how many scopes hold one; the
+  card lists every value by who holds it.
+
+### Fixed
+
+- Setting a seat's own placeholder value failed when the config wrote `values` inline (`values = { b = "us" }`), as
+  the docs show it: "'vault.NAME.values' in the config is not a table". It is set in the inline table now.
+
 ### Changed
 
 - `seat tui`: the General and Presets tabs are one Settings tab, the last one (`0`). Each is a section under a

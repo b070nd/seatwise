@@ -1232,3 +1232,87 @@ fn general_and_presets_are_sections_of_one_settings_tab() {
     let bar: Vec<String> = a.actions().iter().map(|x| x.label.clone()).collect();
     assert!(bar.iter().any(|l| l.contains("edit")), "{bar:?}");
 }
+
+#[test]
+fn a_vault_value_is_set_for_a_seat_project_and_environment_and_revealed_on_request() {
+    let (_t, mut a) = app(&format!(
+        "{TEAM}[vault.REGION]\nkind = \"placeholder\"\nvalue = \"eu\"\ngrant = [\"dev\"]\n"
+    ));
+    goto(&mut a, Tab::Vault);
+    a.select(&ItemId::Vault("TOKEN".into()));
+    // The row shows a secret masked, as a table of keys and values does.
+    let row = a
+        .items()
+        .into_iter()
+        .find(|i| i.id == ItemId::Vault("TOKEN".into()))
+        .unwrap()
+        .line
+        .to_string();
+    assert!(row.contains("TOKEN") && row.contains('•'), "{row}");
+    // A scope by its readable name, made on first use, then the value for it.
+    a.key(KeyCode::Char('p'));
+    typed(&mut a, "w:app:production");
+    assert_eq!(a.cfg.scopes.len(), 1, "{}", a.msg);
+    let s = a.cfg.scopes[0].clone();
+    assert_eq!(
+        (s.seat.as_deref(), s.project.as_deref(), s.env.as_deref()),
+        (Some("w"), Some("~/code/app"), Some("production"))
+    );
+    typed(&mut a, "s3cret");
+    let log = a.recorded.clone().unwrap();
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("scope {}", s.reference))),
+        "{log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.contains("s3cret")),
+        "never in the log: {log:?}"
+    );
+    // The same scope again is the same reference.
+    a.key(KeyCode::Char('p'));
+    typed(&mut a, "w:app:production");
+    a.key(KeyCode::Esc);
+    assert_eq!(a.cfg.scopes.len(), 1);
+    // A placeholder's value for the scope is in the config, and the card lists it by label.
+    a.select(&ItemId::Vault("REGION".into()));
+    a.key(KeyCode::Char('p'));
+    typed(&mut a, "w:app:production");
+    typed(&mut a, "eu-prod");
+    assert_eq!(a.cfg.scopes.len(), 1);
+    assert_eq!(a.cfg.vault["REGION"].values[&s.reference], "eu-prod");
+    let card: String = a.card().iter().map(|l| l.to_string() + "\n").collect();
+    assert!(
+        card.contains("w:app:production") && card.contains("eu-prod"),
+        "{card}"
+    );
+    a.select(&ItemId::Vault("TOKEN".into()));
+    // Revealing is asked for, and refused from a session.
+    let bar: Vec<String> = a.actions().iter().map(|x| x.label.clone()).collect();
+    assert!(bar.iter().any(|l| l.contains("reveal")), "{bar:?}");
+    a.key(KeyCode::Char('v'));
+    assert!(
+        a.recorded
+            .clone()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("reveal TOKEN")),
+        "{}",
+        a.msg
+    );
+    a.from_session = true;
+    a.key(KeyCode::Char('v'));
+    assert!(a.msg.contains("not from a session"), "{}", a.msg);
+    a.from_session = false;
+    // A project's environment is changed on its row.
+    goto(&mut a, Tab::Projects);
+    let f = field(&a, "environment");
+    a.go(Cmd::Field(f));
+    pick(&mut a, "preview");
+    assert_eq!(
+        a.cfg.folders[0].env.as_deref(),
+        Some("preview"),
+        "{}",
+        a.msg
+    );
+}

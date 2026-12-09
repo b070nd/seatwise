@@ -661,6 +661,15 @@ pub(crate) fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
                         seats.join(", ")
                     }
                 );
+                let scoped: Vec<String> = vault::held_by(e, n)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|h| h.starts_with('#'))
+                    .map(|h| vault::holder_label(&cfg, Some(h)))
+                    .collect();
+                if !scoped.is_empty() {
+                    outln!("{:<20} scoped to {}", "", scoped.join(", "));
+                }
             }
             Ok(0)
         }
@@ -704,12 +713,29 @@ pub(crate) fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
             outln!("added {} '{name}'", kind.as_str());
             Ok(0)
         }
-        VaultCmd::Set { name, seat, value } => {
+        VaultCmd::Set {
+            name,
+            seat,
+            scope,
+            value,
+        } => {
             owner_only()?;
             let e = entry(&name)?;
-            let seat = seat
-                .map(|s| cfg.seat_named(&s).map(|x| x.name.clone()))
-                .transpose()?;
+            if seat.is_some() && scope.is_some() {
+                vault::holder_named(&cfg, seat.as_deref(), scope.as_deref())?;
+            }
+            // A scope is made on first use; the value is held by its reference.
+            let seat = match (&seat, &scope) {
+                (_, Some(l)) => Some(vault::scope_ref(&cfg, l, |s| {
+                    write_config(|file| {
+                        file.add_scope(s);
+                        Ok(())
+                    })
+                })?),
+                (Some(s), None) => Some(cfg.seat_named(s)?.name.clone()),
+                (None, None) => None,
+            };
+            let cfg = Config::load()?;
             match e.kind {
                 Kind::Connector => bail!(seatwise::error::UserError::new(format!(
                     "'{name}' is a connector: it takes its values from placeholders and secrets"
@@ -737,10 +763,8 @@ pub(crate) fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
                         );
                     }
                     let v = read_secret(&format!(
-                        "{}value of {name} (not shown): ",
-                        seat.as_ref()
-                            .map(|s| format!("seat '{s}' "))
-                            .unwrap_or_default()
+                        "{} value of {name} (not shown): ",
+                        vault::holder_label(&cfg, seat.as_deref())
                     ))?;
                     if v.is_empty() {
                         bail!(seatwise::error::UserError::new("nothing typed; not set"));
@@ -750,17 +774,14 @@ pub(crate) fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
             }
             outln!(
                 "{name}: {} value set",
-                seat.map(|s| format!("seat '{s}'"))
-                    .unwrap_or_else(|| "shared".into())
+                vault::holder_label(&cfg, seat.as_deref())
             );
             Ok(0)
         }
-        VaultCmd::Unset { name, seat } => {
+        VaultCmd::Unset { name, seat, scope } => {
             owner_only()?;
             let e = entry(&name)?;
-            let seat = seat
-                .map(|s| cfg.seat_named(&s).map(|x| x.name.clone()))
-                .transpose()?;
+            let seat = vault::holder_named(&cfg, seat.as_deref(), scope.as_deref())?;
             let gone = match e.kind {
                 Kind::Secret => vault::forget(&name, seat.as_deref())?,
                 Kind::Placeholder => {
@@ -783,6 +804,109 @@ pub(crate) fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
                     "had no such value"
                 }
             );
+            Ok(0)
+        }
+        VaultCmd::Reveal { name, seat, scope } => {
+            owner_only()?;
+            entry(&name)?;
+            let holder = vault::holder_named(&cfg, seat.as_deref(), scope.as_deref())?;
+            match vault::reveal(&cfg, &name, holder.as_deref())? {
+                Some(v) => {
+                    outln!("{v}");
+                    Ok(0)
+                }
+                None => bail!(seatwise::error::UserError::not_found(format!(
+                    "{name} has no {} value",
+                    vault::holder_label(&cfg, holder.as_deref())
+                ))),
+            }
+        }
+        VaultCmd::Import {
+            file,
+            scope,
+            kind,
+            grant,
+        } => {
+            owner_only()?;
+            let kind = Kind::parse(&kind)
+                .filter(|k| *k != Kind::Connector)
+                .ok_or_else(|| seatwise::error::UserError::new("kind is placeholder or secret"))?;
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            let (pairs, skipped) = vault::parse_dotenv(&text);
+            for (k, _) in &pairs {
+                if let Some(e) = cfg.vault.get(k)
+                    && e.kind != kind
+                {
+                    bail!(seatwise::error::UserError::new(format!(
+                        "{k} is a {} in the vault already, not a {}",
+                        e.kind.as_str(),
+                        kind.as_str()
+                    )));
+                }
+            }
+            let holder = match &scope {
+                Some(l) => Some(vault::scope_ref(&cfg, l, |s| {
+                    write_config(|f| {
+                        f.add_scope(s);
+                        Ok(())
+                    })
+                })?),
+                None => None,
+            };
+            write_config(|f| {
+                for (k, v) in &pairs {
+                    if !cfg.vault.contains_key(k) {
+                        f.set(&["vault", k], "kind", Some(kind.as_str().into()))?;
+                        if !grant.is_empty() {
+                            f.set(&["vault", k], "grant", Some(strings(&grant)))?;
+                        }
+                    }
+                    if kind == Kind::Placeholder {
+                        match &holder {
+                            Some(h) => {
+                                f.set(&["vault", k, "values"], h, Some(v.as_str().into()))?
+                            }
+                            None => f.set(&["vault", k], "value", Some(v.as_str().into()))?,
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+            if kind == Kind::Secret {
+                for (k, v) in &pairs {
+                    vault::store(k, holder.as_deref(), v)?;
+                }
+            }
+            let cfg = Config::load()?;
+            outln!(
+                "imported {} {}s ({}){}",
+                pairs.len(),
+                kind.as_str(),
+                vault::holder_label(&cfg, holder.as_deref()),
+                if skipped.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; skipped {} (empty or not a vault name)",
+                        skipped.join(", ")
+                    )
+                }
+            );
+            Ok(0)
+        }
+        VaultCmd::Pull { dir, all } => {
+            if all {
+                // Secrets in a file the agent can read: a person decides that.
+                owner_only()?;
+            }
+            let cwd = std::env::current_dir()?;
+            let dir = match dir {
+                Some(d) => seatwise::folders::normalize(&d, &cwd),
+                None => cwd,
+            };
+            let (file, n) = vault::pull(&cfg, &dir, all)?;
+            outln!("wrote {n} values to {}", seatwise::paths::contract(&file));
             Ok(0)
         }
         VaultCmd::Grant { name, to } => {

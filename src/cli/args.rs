@@ -611,6 +611,9 @@ pub(crate) enum VaultCmd {
         name: String,
         #[arg(long)]
         seat: Option<String>,
+        /// Where the value applies: seat:project:environment, * for any (made on first use)
+        #[arg(long)]
+        scope: Option<String>,
         /// A placeholder's value (secrets are never taken from the command line)
         #[arg(long)]
         value: Option<String>,
@@ -620,6 +623,35 @@ pub(crate) enum VaultCmd {
         name: String,
         #[arg(long)]
         seat: Option<String>,
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Show a value, a secret's too (the shared one, a seat's or a scope's); for the person at the keyboard
+    Reveal {
+        name: String,
+        #[arg(long)]
+        seat: Option<String>,
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Bring in a .env file: every KEY=value becomes an entry (a secret unless --kind placeholder) with its value
+    /// shared, or for --scope
+    Import {
+        file: std::path::PathBuf,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value = "secret")]
+        kind: String,
+        /// Seats or roles a new entry is granted to (repeatable)
+        #[arg(long)]
+        grant: Vec<String>,
+    },
+    /// Write the project's .env.local with the values its sessions get: placeholders, and secrets with --all (the
+    /// file must be ignored by git)
+    Pull {
+        dir: Option<std::path::PathBuf>,
+        #[arg(long)]
+        all: bool,
     },
     /// Grant an entry to a seat or role
     Grant { name: String, to: String },
