@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-09
+`seat tui` updates the seats' desktop apps with `U`: it asks first and shows a throbber until the update is done.
+`c` copies the update command. serde moves off a yanked version.
+
 ### Added
 
 - `seat tui`: `U` on the desktop app's row updates the seats' desktop apps, as `seat desktop --update --yes` does. It
@@ -778,7 +782,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/b070nd/seatwise/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/b070nd/seatwise/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/b070nd/seatwise/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/b070nd/seatwise/compare/v0.17.0...v0.18.0
