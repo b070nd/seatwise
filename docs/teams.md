@@ -230,6 +230,36 @@ What this gives you:
 - **Early warning about folders.** `seat team assign` with `--project` warns when a seat that would get the task (or a
   later step) has strict enforcement and may not start in that folder. The task is still put on the board.
 
+## Tasks in Kuayle
+
+The tasks can live in [Kuayle](https://kuayle.com), a self-hosted issue tracker, instead of seatwise's own board.
+Kuayle then holds the truth: a task is an issue of one Kuayle team, and people see, add and change them in Kuayle's
+app while the seats work through their `task` tool as before.
+
+```toml
+[tasks]
+store = "kuayle"
+url = "https://kuayle.example.com"
+workspace = "acme"            # the workspace's slug, as in the app's URLs
+team = "SW"                   # the team's key: its issues are SW-1, SW-2, ...
+token = "KUAYLE_TOKEN"        # a vault secret: seat vault add KUAYLE_TOKEN, then seat vault set KUAYLE_TOKEN
+
+[vault.KUAYLE_TOKEN]
+```
+
+- **The token** is a Kuayle personal access token (Settings, API Tokens) with `teams:read`, `issues:read`,
+  `issue:create`, `issue:update`, `labels:read` and `label:manage`. It is a vault secret, sent only to `url`.
+- **What maps to what.** Open is an unstarted issue, claimed a started one, done completed, cancelled cancelled, and
+  failed cancelled with the label `failed`. The address is the label `to:<seat, role or #topic>`, the seat that has
+  it `seat:<name>`, and a result is a comment. Your own labels on an issue stay.
+- **An issue made in Kuayle** is a task under its identifier (`SW-9`), for `*` unless it has a `to:` label. A status
+  or title changed there is the task's; an issue deleted there is gone from the board.
+- **What stays on this computer:** which processes a claim rests on (so a claim whose session is gone still turns
+  failed), a chain's next steps and the folder to work in.
+- **Kuayle out of reach is said**, never shown as an empty board: `seat team tasks` and the `task` tool fail with
+  the reason, the tool footer and the TUI's Tasks tab name it.
+- Tasks from before `[tasks]` was set stay on the board as they are; they are not put into Kuayle.
+
 ## Requests
 
 When a session finds something missing, such as a role, a connector or a rule, it calls `request` and carries on with

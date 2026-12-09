@@ -69,10 +69,24 @@ impl Pane for Tasks {
             .collect()
     }
 
-    fn empty(&self, _c: &Ctx) -> Vec<Line<'static>> {
-        vec![Line::from(
-            "No tasks. A seat hands one over with its `task` tool, or you do: seat team assign <to> <title>.",
-        )]
+    fn empty(&self, c: &Ctx) -> Vec<Line<'static>> {
+        if let Some(e) = &c.snap.tasks_error {
+            return vec![
+                Line::from(ratatui::text::Span::styled(
+                    "The tasks can't be read, so this is not \"no tasks\":",
+                    ratatui::style::Style::new().fg(ratatui::style::Color::Yellow),
+                )),
+                Line::from(format!("  {e}")),
+            ];
+        }
+        let kuayle = if c.cfg.tasks.kuayle() {
+            " They are Kuayle's issues: people add them there too."
+        } else {
+            ""
+        };
+        vec![Line::from(format!(
+            "No tasks. A seat hands one over with its `task` tool, or you do: seat team assign <to> <title>.{kuayle}"
+        ))]
     }
 
     fn card(&self, c: &Ctx, id: &ItemId) -> Vec<Line<'static>> {

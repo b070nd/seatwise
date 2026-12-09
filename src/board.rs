@@ -228,6 +228,9 @@ pub struct Task {
     pub lost: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// Its issue in Kuayle, when the tasks are kept there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
     pub at: u64,
     pub updated: u64,
 }
@@ -301,21 +304,95 @@ fn task_file(id: &str) -> PathBuf {
     tasks_dir().join(format!("{}.json", file(id)))
 }
 
-pub fn save_task(t: &Task) -> Result<()> {
-    store::write_json(&task_file(&t.id), t)
+/// The Kuayle client the config asks for, made once per `[tasks]` setting (the token is read then).
+fn remote(cfg: &crate::config::Config) -> Result<Option<std::sync::Arc<crate::kuayle::Client>>> {
+    use std::sync::{Arc, Mutex};
+    type Held = Option<(crate::kuayle::Tasks, Arc<crate::kuayle::Client>)>;
+    static CLIENT: Mutex<Held> = Mutex::new(None);
+    if !cfg.tasks.kuayle() {
+        return Ok(None);
+    }
+    let mut held = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, c)) = held.as_ref()
+        && *t == cfg.tasks
+    {
+        return Ok(Some(c.clone()));
+    }
+    let c = Arc::new(crate::kuayle::Client::from_config(cfg)?.expect("kuayle is set"));
+    *held = Some((cfg.tasks.clone(), c.clone()));
+    Ok(Some(c))
 }
 
-pub fn task(id: &str) -> Option<Task> {
-    read_json(&task_file(id))
+/// Keep a task: on the board, and in Kuayle when the tasks are kept there (a new task becomes an issue; a result
+/// becomes a comment on it).
+pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
+    let Some(k) = remote(cfg)? else {
+        return store::write_json(&task_file(&t.id), t);
+    };
+    let mut t = t.clone();
+    let before: Option<Task> = store::read_json(&task_file(&t.id))?;
+    match t.remote.clone() {
+        None => t.remote = Some(k.create(&t)?),
+        Some(id) => {
+            let issue = k.issues()?.into_iter().find(|i| i.identifier == id);
+            k.update(&id, &t, issue.as_ref())?;
+        }
+    }
+    let finished = matches!(t.status, Status::Done | Status::Failed);
+    if finished
+        && let Some(r) = t.result.as_deref().filter(|r| !r.is_empty())
+        && before.as_ref().and_then(|b| b.result.as_deref()) != Some(r)
+    {
+        let id = t.remote.clone().unwrap_or_default();
+        k.comment(
+            &id,
+            &format!(
+                "{} ({}): {r}",
+                t.status.as_str(),
+                t.owner.as_deref().unwrap_or("?")
+            ),
+        )?;
+    }
+    store::write_json(&task_file(&t.id), &t)
 }
 
-/// [`task`] that says so when the record is there but can't be read.
-pub fn read_task(id: &str) -> Result<Option<Task>> {
-    store::read_json(&task_file(id))
+/// A task as it is, or None; a record that can't be read, or Kuayle out of reach, is None too (see [`read_task`]).
+pub fn task(cfg: &crate::config::Config, id: &str) -> Option<Task> {
+    read_task(cfg, id).ok().flatten()
 }
 
-pub fn tasks() -> Vec<Task> {
-    list(&tasks_dir())
+/// [`task`] that says so when the record is there but can't be read, or Kuayle can't be asked.
+pub fn read_task(cfg: &crate::config::Config, id: &str) -> Result<Option<Task>> {
+    if remote(cfg)?.is_none() {
+        return store::read_json(&task_file(id));
+    }
+    Ok(tasks(cfg)?.into_iter().find(|t| t.id == id))
+}
+
+/// Every task. With Kuayle, its issues are the tasks (what this computer knows of each laid under them); one deleted
+/// there is gone, and Kuayle out of reach is an error, never an empty board.
+pub fn tasks(cfg: &crate::config::Config) -> Result<Vec<Task>> {
+    let mut local: Vec<Task> = list(&tasks_dir());
+    let Some(k) = remote(cfg)? else {
+        return Ok(local);
+    };
+    let mut out = Vec::new();
+    for i in k.issues()? {
+        match local.iter().position(|t| {
+            t.remote.as_deref() == Some(i.identifier.as_str()) || t.id == i.identifier
+        }) {
+            Some(n) => {
+                let mut t = local.remove(n);
+                i.onto(&mut t);
+                out.push(t);
+            }
+            None => out.push(i.task()),
+        }
+    }
+    // Tasks from before Kuayle was set up were never put in: they stay as they are.
+    out.extend(local.into_iter().filter(|t| t.remote.is_none()));
+    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+    Ok(out)
 }
 
 /// The sole right to change a task. Who has it claimed is in the task itself.

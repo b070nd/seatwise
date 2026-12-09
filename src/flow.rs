@@ -434,6 +434,7 @@ mod tests {
             held_by: Vec::new(),
             lost: None,
             result: None,
+            remote: None,
             at: 100,
             updated: 160,
         }

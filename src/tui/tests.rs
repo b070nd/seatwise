@@ -624,6 +624,7 @@ fn task(id: &str, status: crate::board::Status) -> crate::board::Task {
         held_by: Vec::new(),
         lost: None,
         result: None,
+        remote: None,
         at: 1,
         updated: 1,
     }

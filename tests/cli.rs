@@ -11184,3 +11184,311 @@ fn every_org_template_sets_up_a_team_the_config_accepts() {
         text(&r)
     );
 }
+
+/// A Kuayle instance in a thread: the issue, label, team and status endpoints seatwise uses, kept in memory.
+#[cfg(unix)]
+struct FakeKuayle {
+    url: String,
+    state: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
+}
+
+#[cfg(unix)]
+impl FakeKuayle {
+    fn start() -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let state = std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!({
+            "issues": [], "labels": [], "comments": [], "next": 1
+        })));
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                let mut parts = line.split_whitespace();
+                let (method, target) = (
+                    parts.next().unwrap_or("").to_string(),
+                    parts.next().unwrap_or("").to_string(),
+                );
+                let (mut len, mut auth) = (0usize, String::new());
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    let h = h.trim_end();
+                    if h.is_empty() {
+                        break;
+                    }
+                    let (k, v) = h.split_once(':').unwrap_or((h, ""));
+                    match k.to_ascii_lowercase().as_str() {
+                        "content-length" => len = v.trim().parse().unwrap_or(0),
+                        "authorization" => auth = v.trim().to_string(),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let (code, reply) = if auth != "Bearer kuayle_pat_test" {
+                    (
+                        401,
+                        serde_json::json!({"error": {"code": "UNAUTHORIZED", "message": "no"}}),
+                    )
+                } else {
+                    Self::answer(&mut shared.lock().unwrap(), &method, &target, &body)
+                };
+                let text = reply.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        });
+        FakeKuayle { url, state }
+    }
+
+    fn status(category: &str) -> serde_json::Value {
+        serde_json::json!({"id": format!("st-{category}"), "name": category, "category": category, "color": null, "position": 0})
+    }
+
+    fn answer(
+        s: &mut serde_json::Value,
+        method: &str,
+        target: &str,
+        body: &serde_json::Value,
+    ) -> (u16, serde_json::Value) {
+        let path = target.split('?').next().unwrap_or("");
+        let base = "/api/workspaces/w";
+        let rest = path.strip_prefix(base).unwrap_or("");
+        let label_names = |s: &serde_json::Value, ids: &serde_json::Value| -> serde_json::Value {
+            let ids: Vec<&str> = ids
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            serde_json::Value::Array(
+                s["labels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|l| ids.contains(&l["id"].as_str().unwrap()))
+                    .cloned()
+                    .collect(),
+            )
+        };
+        match (method, rest) {
+            ("GET", "/teams") => (
+                200,
+                serde_json::json!([{"id": "team-1", "key": "SW", "name": "Seats"}]),
+            ),
+            ("GET", "/teams/team-1/statuses") => (
+                200,
+                serde_json::Value::Array(
+                    ["backlog", "unstarted", "started", "completed", "cancelled"]
+                        .iter()
+                        .map(|c| {
+                            let mut v = Self::status(c);
+                            v["team_id"] = "team-1".into();
+                            v
+                        })
+                        .collect(),
+                ),
+            ),
+            ("GET", "/labels") => (200, s["labels"].clone()),
+            ("POST", "/labels") => {
+                let l = serde_json::json!({"id": format!("lb-{}", body["name"].as_str().unwrap()), "name": body["name"]});
+                s["labels"].as_array_mut().unwrap().push(l.clone());
+                (201, l)
+            }
+            ("GET", "/issues") => (
+                200,
+                serde_json::json!({"data": s["issues"], "has_more": false, "page": 1, "per_page": 100, "total_count": s["issues"].as_array().unwrap().len()}),
+            ),
+            ("POST", "/issues") => {
+                let n = s["next"].as_u64().unwrap();
+                s["next"] = (n + 1).into();
+                let category = body["status_id"]
+                    .as_str()
+                    .unwrap_or("st-unstarted")
+                    .trim_start_matches("st-")
+                    .to_string();
+                let issue = serde_json::json!({
+                    "id": format!("i-{n}"), "identifier": format!("SW-{n}"), "title": body["title"],
+                    "description": body["description"], "team_id": "team-1",
+                    "status_info": Self::status(&category), "labels": label_names(s, &body["label_ids"]),
+                    "created_at": "2026-12-09T10:00:00Z", "updated_at": "2026-12-09T10:00:00Z"
+                });
+                s["issues"].as_array_mut().unwrap().push(issue.clone());
+                (201, issue)
+            }
+            ("PATCH", r) if r.starts_with("/issues/") => {
+                let id = r.trim_start_matches("/issues/").to_string();
+                let labels =
+                    (!body["label_ids"].is_null()).then(|| label_names(s, &body["label_ids"]));
+                let Some(i) = s["issues"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|i| i["identifier"] == id)
+                else {
+                    return (
+                        404,
+                        serde_json::json!({"error": {"code": "NOT_FOUND", "message": "no"}}),
+                    );
+                };
+                if let Some(st) = body["status_id"].as_str() {
+                    i["status_info"] = Self::status(st.trim_start_matches("st-"));
+                }
+                for k in ["title", "description"] {
+                    if !body[k].is_null() {
+                        i[k] = body[k].clone();
+                    }
+                }
+                if let Some(l) = labels {
+                    i["labels"] = l;
+                }
+                (200, i.clone())
+            }
+            ("POST", r) if r.ends_with("/comments") => {
+                s["comments"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({"on": r, "body": body["body"]}));
+                (201, serde_json::json!({"id": "c-1"}))
+            }
+            _ => (
+                404,
+                serde_json::json!({"error": {"code": "NOT_FOUND", "message": target}}),
+            ),
+        }
+    }
+
+    fn issue(&self, id: &str) -> serde_json::Value {
+        let s = self.state.lock().unwrap();
+        s["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["identifier"] == id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn labels_of(&self, id: &str) -> Vec<String> {
+        self.issue(id)["labels"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|l| l["name"].as_str().unwrap_or("").to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn with_kuayle_configured_tasks_are_its_issues() {
+    let kuayle = FakeKuayle::start();
+    let e = team_env();
+    let cfg = read(&e.config);
+    fs::write(
+        &e.config,
+        format!(
+            "[tasks]\nstore = \"kuayle\"\nurl = \"{}\"\nworkspace = \"w\"\nteam = \"SW\"\ntoken = \"KUAYLE_TOKEN\"\n{cfg}\n[vault.KUAYLE_TOKEN]\n",
+            kuayle.url
+        ),
+    )
+    .unwrap();
+    {
+        use std::io::Write;
+        let mut child = e
+            .seat("", &["vault", "set", "KUAYLE_TOKEN"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "kuayle_pat_test").unwrap();
+        ok(&child.wait_with_output().unwrap());
+    }
+
+    // A new task is an issue, addressed by a label.
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "build it", "body": "make"}),
+    );
+    assert!(!err, "{said}");
+    let first = task_id(&said);
+    let issue = kuayle.issue("SW-1");
+    assert_eq!(issue["title"], "build it", "{issue}");
+    assert_eq!(issue["status_info"]["category"], "unstarted");
+    assert!(
+        kuayle.labels_of("SW-1").contains(&"to:dev".to_string()),
+        "{issue}"
+    );
+
+    // Claiming starts it and names the seat; finishing completes it with the result as a comment.
+    let (claimed, _) = e.tool("b", "task", serde_json::json!({"action": "next"}));
+    assert!(claimed.contains(&first), "{claimed}");
+    assert_eq!(kuayle.issue("SW-1")["status_info"]["category"], "started");
+    assert!(kuayle.labels_of("SW-1").contains(&"seat:b".to_string()));
+    let (done, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "done", "id": first, "result": "built in out/"}),
+    );
+    assert!(!err, "{done}");
+    assert_eq!(kuayle.issue("SW-1")["status_info"]["category"], "completed");
+    let comments = kuayle.state.lock().unwrap()["comments"].to_string();
+    assert!(comments.contains("built in out/"), "{comments}");
+
+    // An issue people made in Kuayle is a task for the seats, by its identifier.
+    {
+        let mut s = kuayle.state.lock().unwrap();
+        let dev = serde_json::json!({"id": "lb-to:dev", "name": "to:dev"});
+        s["issues"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": "i-9", "identifier": "SW-9", "title": "from the board", "description": "people wrote it",
+            "team_id": "team-1", "status_info": FakeKuayle::status("unstarted"), "labels": [dev],
+            "created_at": "2026-12-09T11:00:00Z", "updated_at": "2026-12-09T11:00:00Z"
+        }));
+    }
+    let t = task_json(&e, "SW-9");
+    assert_eq!(t["status"], "open", "{t}");
+    assert_eq!(t["to"], "dev", "{t}");
+    let (claimed, err) = e.tool(
+        "b",
+        "task",
+        serde_json::json!({"action": "claim", "id": "SW-9"}),
+    );
+    assert!(!err, "{claimed}");
+    assert_eq!(kuayle.issue("SW-9")["status_info"]["category"], "started");
+
+    // Kuayle holds the truth: a status changed there is the task's.
+    {
+        let mut s = kuayle.state.lock().unwrap();
+        let i = s["issues"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|i| i["identifier"] == "SW-9")
+            .unwrap();
+        i["status_info"] = FakeKuayle::status("cancelled");
+    }
+    assert_eq!(task_json(&e, "SW-9")["status"], "cancelled");
+
+    // Kuayle out of reach is said, never an empty board.
+    let down = read(&e.config).replace(&kuayle.url, "http://127.0.0.1:9");
+    fs::write(&e.config, down).unwrap();
+    let out = e.seat("", &["team", "tasks"]).output().unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("Kuayle"),
+        "{}",
+        text(&out)
+    );
+}
