@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   in focus, esc goes back to the list. A field's key does the same from anywhere in the tab. The bar's actions are
   buttons with their key, and the write button counts the changes that wait.
 
+- `./build.sh` without an argument builds and installs the latest release; given a version, `main` or `.` it installs
+  that (as `scripts/install.sh` does). What it did before is `./build.sh dev`; `./build.sh tag` is unchanged.
 
 ### Fixed
 
