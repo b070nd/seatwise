@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-09
+`seat tui` has one Seats tab for a seat and what runs on it, and changes values where they are shown, from a list of
+the values or with a button. `./build.sh` installs the latest release. Changing a seat's enforcement settles its guard
+hooks at once.
+
 ### Changed
 
 - `seat tui`: the Seats and Running tabs are one tab. A seat's row says whether its desktop app and CLI sessions run,
@@ -17,14 +22,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   of stepping to the next one; buttons start, stop and open what runs. `tab` walks the fields, enter changes the one
   in focus, esc goes back to the list. A field's key does the same from anywhere in the tab. The bar's actions are
   buttons with their key, and the write button counts the changes that wait.
-
 - `./build.sh` without an argument builds and installs the latest release; given a version, `main` or `.` it installs
   that (as `scripts/install.sh` does). What it did before is `./build.sh dev`; `./build.sh tag` is unchanged.
 
 ### Fixed
 
 - `seat tui`: the Presets list ran a name of 10 or more characters ("housekeeping") into its profile.
-
 - Changing a seat's enforcement in `seat tui` (or by hand, then `seat team sync`) left its guard hooks as they
   were: a seat turned `strict` had no hooks until its next `seat run`, `seat install-hooks` or `seat doctor --fix`.
   Settling after a config change now installs, refreshes or removes them too. A seat whose settings file can't be
@@ -761,7 +764,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.18.1...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/b070nd/seatwise/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/b070nd/seatwise/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/b070nd/seatwise/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/b070nd/seatwise/compare/v0.16.5...v0.17.0
