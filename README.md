@@ -229,10 +229,11 @@ seat log                 # what the guard stepped in on
 seat tui
 ```
 
-Seats, running sessions, the team, tasks, requests, the vault, projects, presets and more, one tab each. Click,
-scroll, right-click a row for its menu, or drag a row onto a target. For example, drag a vault entry onto a seat to
-grant it, or a task onto a role to hand it over. Press `?` for every key. `w` writes your changes and keeps the
-config's comments.
+Seats and what runs on them, the team, tasks, requests, the vault, projects, presets and more, one tab each. What
+can be changed is changed where it is shown: click a switch to flip it, a value to pick another from its list, a button
+to do it (or `tab` to it and press enter). Right-click a row for its menu, or drag a row onto a target. For example,
+drag a vault entry onto a seat to grant it, or a task onto a role to hand it over. Press `?` for every key. `w` writes
+your changes and keeps the config's comments.
 
 ### Presets for your folders
 

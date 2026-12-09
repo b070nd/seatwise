@@ -1,5 +1,5 @@
-use super::super::model::{Action, Cmd, Ctx, Item, ItemId, Pane};
-use super::super::widgets::{ACCENT, bold, cycle, dim, flag, lines};
+use super::super::model::{Action, Cmd, Control, Ctx, Field, Item, ItemId, Pane};
+use super::super::widgets::{ACCENT, bold, dim, flag, lines};
 use crate::config::{Apply, Group, NONE};
 use crate::intent::{Intent, Val};
 use crate::paths;
@@ -76,8 +76,12 @@ impl Pane for Groups {
         }
     }
 
-    fn actions(&self, c: &Ctx, id: Option<&ItemId>) -> Vec<Action> {
-        let Some(g) = id.and_then(|id| group(c, id)) else {
+    fn actions(&self, _c: &Ctx, _id: Option<&ItemId>) -> Vec<Action> {
+        Vec::new()
+    }
+
+    fn fields(&self, c: &Ctx, id: &ItemId) -> Vec<Field> {
+        let Some(g) = group(c, id) else {
             return Vec::new();
         };
         let set = |key: &str, value: Option<Val>| {
@@ -87,47 +91,57 @@ impl Pane for Groups {
                 value,
             })
         };
-        let mut names: Vec<String> = c.snap.presets.iter().map(|p| p.name.clone()).collect();
-        names.push(NONE.into());
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let preset = cycle(&refs, &g.preset).to_string();
-        let apply = cycle(
-            &["default", "session", "project"],
-            g.apply.map_or("default", Apply::as_str),
-        );
-        let now = g
+        let mut presets: Vec<String> = c.snap.presets.iter().map(|p| p.name.clone()).collect();
+        presets.push(NONE.into());
+        let sources = g
             .sources
             .as_ref()
             .map_or("all".to_string(), |s| s.join(","));
-        let sources = cycle(&["all", "user,local", "user"], &now);
         vec![
-            Action::new(
-                ' ',
-                if g.enabled { "turn off" } else { "turn on" },
-                set("enabled", g.enabled.then_some(Val::Bool(false))),
-            ),
-            Action::new(
-                'p',
-                format!("preset → {preset}"),
-                set("preset", Some(Val::Str(preset.clone()))),
-            ),
-            Action::new(
-                'a',
-                format!("apply → {apply}"),
-                set(
-                    "apply",
-                    (apply != "default").then(|| Val::Str(apply.into())),
-                ),
-            ),
-            Action::new(
-                's',
-                format!("sources → {sources}"),
-                set(
-                    "sources",
-                    (sources != "all")
-                        .then(|| Val::List(sources.split(',').map(String::from).collect())),
-                ),
-            ),
+            Field::new(
+                "enabled",
+                if g.enabled { "yes" } else { "no" },
+                Control::Toggle {
+                    on: g.enabled,
+                    cmd: set("enabled", g.enabled.then_some(Val::Bool(false))),
+                },
+            )
+            .key(' '),
+            Field::choice(
+                "preset",
+                g.preset.clone(),
+                presets.into_iter().map(|p| {
+                    let cmd = set("preset", Some(Val::Str(p.clone())));
+                    (p, cmd)
+                }),
+            )
+            .key('p'),
+            Field::choice(
+                "apply",
+                g.apply.map_or("default", Apply::as_str),
+                ["default", "session", "project"].map(|a| {
+                    (
+                        a.to_string(),
+                        set("apply", (a != "default").then(|| Val::Str(a.into()))),
+                    )
+                }),
+            )
+            .key('a'),
+            Field::choice(
+                "sources",
+                sources,
+                ["all", "user,local", "user"].map(|s| {
+                    (
+                        s.to_string(),
+                        set(
+                            "sources",
+                            (s != "all")
+                                .then(|| Val::List(s.split(',').map(String::from).collect())),
+                        ),
+                    )
+                }),
+            )
+            .key('s'),
         ]
     }
 }

@@ -18,7 +18,6 @@ use crate::intent::Intent;
 pub fn pane(tab: Tab) -> &'static dyn Pane {
     match tab {
         Tab::Seats => &seats::Seats,
-        Tab::Running => &running::Running,
         Tab::Team => &team::Team,
         Tab::Tasks => &tasks::Tasks,
         Tab::Requests => &requests::Requests,

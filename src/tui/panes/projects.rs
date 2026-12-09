@@ -1,5 +1,4 @@
-use super::super::input::{Prompt, Then};
-use super::super::model::{Act, Action, Cmd, Ctx, Drop, Item, ItemId, Pane, Target};
+use super::super::model::{Act, Action, Cmd, Ctx, Drop, Field, Item, ItemId, Pane, Target};
 use super::super::widgets::{ACCENT, bold, color, dim, dot, fact_line, section};
 use crate::intent::Intent;
 use crate::paths;
@@ -133,22 +132,11 @@ impl Pane for Projects {
             ),
             None => Action::refuse(
                 't',
-                format!("no seat owns {}; open it from the Running tab", p.path),
+                format!("no seat owns {}; open it from the Seats tab", p.path),
             ),
         };
         vec![
             term,
-            Action::new(
-                'l',
-                "give to…",
-                Cmd::Ask(Prompt::new(
-                    format!("give {} to (a seat, or any)", p.path),
-                    p.owner.clone(),
-                    Then::Link {
-                        folder: dir.clone(),
-                    },
-                )),
-            ),
             Action::new('X', "unlink", Cmd::Do(Intent::Unlink { folder: dir })),
         ]
     }
@@ -178,5 +166,29 @@ impl Pane for Projects {
             cmd: Cmd::Do(Intent::Unlink { folder: dir }),
         });
         out
+    }
+
+    fn fields(&self, c: &Ctx, id: &ItemId) -> Vec<Field> {
+        let Some(p) = project(c, id) else {
+            return Vec::new();
+        };
+        let folder = paths::expand(&p.path);
+        let mut owners: Vec<String> = c.cfg.seats.iter().map(|s| s.name.clone()).collect();
+        owners.push(crate::config::ANY.into());
+        owners.push(crate::config::NONE.into());
+        vec![
+            Field::choice(
+                "seat",
+                p.owner.clone(),
+                owners.into_iter().map(|o| {
+                    let cmd = Cmd::Do(Intent::Link {
+                        folder: folder.clone(),
+                        owner: o.clone(),
+                    });
+                    (o, cmd)
+                }),
+            )
+            .key('l'),
+        ]
     }
 }

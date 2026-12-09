@@ -34,6 +34,26 @@ fn typed(a: &mut App, text: &str) {
     a.key(KeyCode::Enter);
 }
 
+/// Pick the value labelled `label` from the list a choice opened.
+fn pick(a: &mut App, label: &str) {
+    let key = match a.modes.last() {
+        Some(Mode::Menu { actions, .. }) => {
+            actions
+                .iter()
+                .find(|x| x.label.trim_start_matches(['●', ' ']) == label)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no value '{label}': {:?}",
+                        actions.iter().map(|x| &x.label).collect::<Vec<_>>()
+                    )
+                })
+                .key
+        }
+        _ => panic!("no list of values open"),
+    };
+    a.key(KeyCode::Char(key));
+}
+
 fn term() -> Terminal<TestBackend> {
     Terminal::new(TestBackend::new(140, 40)).unwrap()
 }
@@ -145,7 +165,8 @@ fn toggles_cycle_and_write_keeping_comments() {
     let (t, mut a) = app(CFG);
     a.key(KeyCode::Char(' ')); // seat w off
     assert!(!a.cfg.seats[0].enabled);
-    a.key(KeyCode::Char('e')); // enforcement global → off
+    a.key(KeyCode::Char('e'));
+    pick(&mut a, "off");
     assert_eq!(a.cfg.seats[0].enforcement, Some(Enforcement::Off));
     goto(&mut a, Tab::Agents);
     a.key(KeyCode::Down);
@@ -160,9 +181,12 @@ fn toggles_cycle_and_write_keeping_comments() {
         "a disabled built-in keeps its content"
     );
     goto(&mut a, Tab::Groups);
-    a.key(KeyCode::Char('p')); // build → review
-    a.key(KeyCode::Char('a')); // default → session
-    a.key(KeyCode::Char('s')); // all → user,local
+    a.key(KeyCode::Char('p'));
+    pick(&mut a, "review");
+    a.key(KeyCode::Char('a'));
+    pick(&mut a, "session");
+    a.key(KeyCode::Char('s'));
+    pick(&mut a, "user,local");
     let g = &a.cfg.groups[0];
     assert_eq!(g.preset, "review");
     assert_eq!(g.apply, Some(Apply::Session));
@@ -173,7 +197,8 @@ fn toggles_cycle_and_write_keeping_comments() {
     goto(&mut a, Tab::General);
     a.key(KeyCode::Char(' '));
     a.key(KeyCode::Down);
-    a.key(KeyCode::Enter); // 24h → 7d
+    a.key(KeyCode::Enter);
+    pick(&mut a, "7d");
     assert!(a.cfg.sentinel.enabled);
     assert_eq!(a.cfg.sentinel.interval, "7d");
     a.key(KeyCode::Char('q'));
@@ -254,7 +279,7 @@ fn the_editor_only_takes_valid_settings() {
 #[test]
 fn the_running_tab_does_not_call_an_unread_process_list_empty() {
     let (_t, mut a) = app(CFG);
-    goto(&mut a, Tab::Running);
+    goto(&mut a, Tab::Seats);
     a.snap.unlisted = Some("reading the process list failed".into());
     a.snap.generation += 1;
     assert!(a.rows()[0].contains("desktop ?"), "{:?}", a.rows());
@@ -290,7 +315,7 @@ fn the_running_tab_starts_and_asks_before_it_quits() {
     let (_t, mut a) = app(&format!(
         "{CFG}\n[[seat]]\nname = \"x\"\nagent = \"codex\"\nconfig_dir = \"~/.cx\"\n"
     ));
-    goto(&mut a, Tab::Running);
+    goto(&mut a, Tab::Seats);
     assert_eq!(a.rows().len(), 2, "{:?}", a.rows());
     assert!(a.rows()[0].contains("desktop off"), "{:?}", a.rows());
     assert!(a.rows()[1].contains("no desktop"), "{:?}", a.rows());
@@ -335,7 +360,7 @@ fn the_running_tab_starts_and_asks_before_it_quits() {
 #[test]
 fn the_running_tab_shows_the_desktop_apps_updates_and_windows_without_a_seat() {
     let (_t, mut a) = app(CFG);
-    goto(&mut a, Tab::Running);
+    goto(&mut a, Tab::Seats);
     // Nothing read about the app, nothing without a seat: no row for it.
     assert_eq!(a.rows().len(), 1, "{:?}", a.rows());
     a.snap.updater = Some(desktop::Updater {
@@ -389,7 +414,7 @@ fn a_waiting_update_with_several_windows_up_reads_as_one_sentence() {
     let (_t, mut a) = app(&format!(
         "{CFG}\n[[seat]]\nname = \"v\"\nconfig_dir = \"~/.cv\"\n"
     ));
-    goto(&mut a, Tab::Running);
+    goto(&mut a, Tab::Seats);
     a.snap.desktops = ["w", "v"]
         .map(|seat| desktop::Instance {
             pid: 42,
@@ -420,7 +445,7 @@ fn the_mouse_clicks_tabs_rows_actions_and_buttons() {
     let mut t = term();
     draw(&mut a, &mut t);
     // A tab.
-    click(&mut a, &Region::Tab(5));
+    click(&mut a, &Region::Tab(4));
     assert_eq!(a.current(), Tab::Vault);
     click(&mut a, &Region::Tab(0));
     assert_eq!(a.current(), Tab::Seats);
@@ -429,18 +454,25 @@ fn the_mouse_clicks_tabs_rows_actions_and_buttons() {
     click(&mut a, &Region::Row(ItemId::Seat("p".into())));
     assert_eq!(a.selected(), Some(ItemId::Seat("p".into())));
     draw(&mut a, &mut t);
-    let disable = a
+    let usage = a
         .frame_actions
         .iter()
-        .position(|x| x.label == "disable")
+        .position(|x| x.label == "usage")
         .unwrap();
-    click(&mut a, &Region::Action(disable));
+    click(&mut a, &Region::Action(usage));
+    assert!(a.msg.contains("usage of p"), "{}", a.msg);
+    // A field's switch, flipped where it is.
+    let f = field(&a, "enabled");
+    click(&mut a, &Region::Field(f));
     assert!(!a.cfg.seat("p").unwrap().enabled, "{}", a.msg);
-    // A double-click is the first action.
+    // A double-click is the first action: the seat's desktop app starts.
     draw(&mut a, &mut t);
     click(&mut a, &Region::Row(ItemId::Seat("p".into())));
     click(&mut a, &Region::Row(ItemId::Seat("p".into())));
-    assert!(a.cfg.seat("p").unwrap().enabled, "enabled again: {}", a.msg);
+    assert_eq!(
+        a.recorded.as_deref().unwrap(),
+        ["start seat 'p' desktop".to_string()]
+    );
     // The wheel moves in the list.
     let row = at(&a, &Region::Row(ItemId::Seat("w".into())));
     mouse(&mut a, MouseEventKind::ScrollDown, row);
@@ -452,7 +484,16 @@ fn the_mouse_clicks_tabs_rows_actions_and_buttons() {
     draw(&mut a, &mut t);
     let screen = format!("{:?}", t.backend().buffer());
     assert!(screen.contains("enforcement"), "the menu is drawn");
-    click(&mut a, &Region::Menu(1)); // enforcement → off
+    let entry = match a.modes.last() {
+        Some(Mode::Menu { actions, .. }) => actions
+            .iter()
+            .position(|x| x.label.starts_with("enforcement"))
+            .unwrap(),
+        _ => panic!("a menu"),
+    };
+    click(&mut a, &Region::Menu(entry)); // the values of enforcement
+    draw(&mut a, &mut t);
+    click(&mut a, &Region::Menu(1)); // off
     assert_eq!(a.cfg.seat("w").unwrap().enforcement, Some(Enforcement::Off));
     // The bar's global keys: quit asks, and its question is answered with a click.
     draw(&mut a, &mut t);
@@ -470,7 +511,7 @@ fn the_mouse_clicks_tabs_rows_actions_and_buttons() {
 #[test]
 fn a_question_asked_by_a_key_is_answered_by_a_click() {
     let (_t, mut a) = app(CFG);
-    goto(&mut a, Tab::Running);
+    goto(&mut a, Tab::Seats);
     running_window(&mut a);
     a.key(KeyCode::Char('x'));
     let mut t = term();
@@ -806,6 +847,20 @@ fn show_screens() {
         }
         a.key(KeyCode::Right);
     }
+    // A field in focus, and the list of its values open.
+    goto(&mut a, Tab::Seats);
+    a.key(KeyCode::Tab);
+    a.key(KeyCode::Down);
+    draw(&mut a, &mut t);
+    a.key(KeyCode::Enter);
+    draw(&mut a, &mut t);
+    let b = t.backend().buffer().clone();
+    for y in 0..b.area.height {
+        let line: String = (0..b.area.width)
+            .map(|x| b[(x, y)].symbol().to_string())
+            .collect();
+        println!("{line}");
+    }
 }
 
 #[test]
@@ -869,4 +924,125 @@ fn the_skill_listing_budget_takes_valid_numbers_and_asks_before_a_costly_one() {
     enter(&mut a, "0.2");
     a.key(KeyCode::Esc);
     assert_eq!(value(&a), Some(serde_json::json!(0.08)));
+}
+
+fn field(a: &App, label: &str) -> usize {
+    a.fields()
+        .iter()
+        .position(|f| f.label == label)
+        .unwrap_or_else(|| panic!("no field '{label}'"))
+}
+
+#[test]
+fn the_seats_tab_shows_what_runs_and_keeps_every_action() {
+    let (_t, mut a) = app(&format!(
+        "{CFG}\n[[seat]]\nname = \"x\"\nagent = \"codex\"\nconfig_dir = \"~/.cx\"\n"
+    ));
+    assert!(
+        TABS.iter().all(|t| panes::pane(*t).title() != "Running"),
+        "one tab for seats and what runs on them"
+    );
+    assert_eq!(a.current(), Tab::Seats);
+    assert!(a.rows()[0].contains("desktop off"), "{:?}", a.rows());
+    assert!(a.rows()[1].contains("no desktop"), "{:?}", a.rows());
+    let keys: Vec<char> = a
+        .actions()
+        .iter()
+        .filter(|x| !x.hidden)
+        .map(|x| x.key)
+        .collect();
+    for k in [' ', 'e', 'b', 'u', 'd', 't'] {
+        assert!(keys.contains(&k), "{k:?} in {keys:?}");
+    }
+    let d = a.detail();
+    for part in ["desktop app", "CLI sessions", "usage", "projects"] {
+        assert!(d.contains(part), "{part}: {d}");
+    }
+    running_window(&mut a);
+    assert!(a.rows()[0].contains("desktop on"), "{:?}", a.rows());
+}
+
+#[test]
+fn a_field_is_changed_in_place_from_a_list_of_its_values() {
+    let (_t, mut a) = app(CFG);
+    let mut t = term();
+    draw(&mut a, &mut t);
+    // A click on the value opens its values, the current one marked; a click on one sets it.
+    let f = field(&a, "enforcement");
+    click(&mut a, &Region::Field(f));
+    draw(&mut a, &mut t);
+    let screen = format!("{:?}", t.backend().buffer());
+    assert!(screen.contains("strict"), "the values are drawn");
+    click(&mut a, &Region::Menu(3));
+    assert_eq!(a.cfg.seats[0].enforcement, Some(Enforcement::Strict));
+    // Its key opens the same list; a number picks.
+    a.key(KeyCode::Char('e'));
+    a.key(KeyCode::Char('2'));
+    assert_eq!(a.cfg.seats[0].enforcement, Some(Enforcement::Off));
+    // The field changed last keeps the focus; esc gives it back to the list.
+    assert_eq!(a.focus, Some(f));
+    a.key(KeyCode::Esc);
+    // Tab walks the fields, enter changes the one in focus, esc leaves them without quitting.
+    a.key(KeyCode::Tab);
+    assert_eq!(a.focus, Some(field(&a, "enabled")));
+    a.key(KeyCode::Enter);
+    assert!(!a.cfg.seats[0].enabled, "{}", a.msg);
+    a.key(KeyCode::Esc);
+    assert!(a.focus.is_none() && !a.quit && a.question().is_none());
+    // A value only a person may set says why from a session.
+    a.from_session = true;
+    a.generation += 1;
+    a.key(KeyCode::Char('b'));
+    assert!(a.msg.contains("by a person"), "{}", a.msg);
+}
+
+#[test]
+fn buttons_in_the_card_start_what_runs_and_the_bar_shows_unsaved_changes() {
+    let (_t, mut a) = app(CFG);
+    let mut t = term();
+    draw(&mut a, &mut t);
+    let f = field(&a, "desktop");
+    click(&mut a, &Region::FieldButton(f, 0));
+    assert_eq!(
+        a.recorded.as_deref().unwrap(),
+        ["start seat 'w' desktop".to_string()]
+    );
+    a.key(KeyCode::Esc); // the button had the focus
+    a.key(KeyCode::Char(' '));
+    draw(&mut a, &mut t);
+    let screen = format!("{:?}", t.backend().buffer());
+    assert!(
+        screen.contains("write (1)"),
+        "the write button counts what waits"
+    );
+}
+
+#[test]
+fn every_choice_is_picked_not_cycled() {
+    let (_t, mut a) = app(TEAM);
+    // A folder goes to a seat picked from the seats, not typed.
+    goto(&mut a, Tab::Projects);
+    a.key(KeyCode::Char('l'));
+    let labels: Vec<String> = match a.modes.last() {
+        Some(Mode::Menu { actions, .. }) => actions.iter().map(|x| x.label.clone()).collect(),
+        _ => panic!("a list of owners"),
+    };
+    assert!(
+        labels.iter().any(|l| l.contains('p')) && labels.iter().any(|l| l.contains("any")),
+        "{labels:?}"
+    );
+    let i = labels
+        .iter()
+        .position(|l| l.trim_start_matches(['●', ' ']) == "p")
+        .unwrap();
+    a.key(KeyCode::Char(char::from_digit(i as u32 + 1, 10).unwrap()));
+    assert!(a.cfg.folders.iter().any(|f| f.owner == "p"), "{}", a.msg);
+    // A setting from the values it takes.
+    goto(&mut a, Tab::General);
+    let f = field(&a, "sentinel interval");
+    a.go(Cmd::Field(f));
+    assert!(
+        matches!(a.modes.last(), Some(Mode::Menu { .. })),
+        "a list of intervals"
+    );
 }

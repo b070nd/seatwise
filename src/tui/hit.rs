@@ -26,6 +26,9 @@ pub enum Region {
     Cancel,
     /// A global key shown in the bar (w, q, ?).
     Key(char),
+    /// A field's value at the top of the card (by index into the item's fields), and one of its buttons.
+    Field(usize),
+    FieldButton(usize, usize),
     /// A setting in the preset editor's list.
     EditorRow(usize),
 }

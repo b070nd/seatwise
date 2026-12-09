@@ -1,5 +1,6 @@
-use super::super::model::{Action, Cmd, Ctx, Drop, Item, ItemId, Pane};
+use super::super::model::{Action, Cmd, Control, Ctx, Drop, Field, Item, ItemId, Pane};
 use super::super::widgets::{ACCENT, bar, color, dim, dot, fact_line, hint, project_rows, section};
+use super::running;
 use crate::config::Enforcement;
 use crate::intent::Intent;
 use crate::view::SeatView;
@@ -20,26 +21,39 @@ impl Pane for Seats {
         "Seats"
     }
 
+    fn needs_processes(&self) -> bool {
+        true
+    }
+
     fn items(&self, c: &Ctx) -> Vec<Item> {
         c.snap
             .seats
             .iter()
-            .map(|s| Item {
-                id: ItemId::Seat(s.name.clone()),
-                line: Line::from(vec![
+            .map(|s| {
+                let mut spans = vec![
                     dot(s.health),
                     Span::styled(
-                        format!("{:<12}", s.name),
+                        format!("{:<10}", super::super::widgets::truncate(&s.name, 9)),
                         if s.enabled {
                             Style::new().add_modifier(Modifier::BOLD)
                         } else {
                             dim()
                         },
                     ),
-                    Span::styled(format!("{:<7}", s.agent), dim()),
-                    Span::styled(s.status.clone(), Style::new().fg(color(s.health))),
-                ]),
+                    Span::styled(
+                        format!("{:<12}", super::super::widgets::truncate(&s.status, 11)),
+                        Style::new().fg(color(s.health)),
+                    ),
+                ];
+                if let Some(seat) = c.cfg.seat(&s.name) {
+                    spans.extend(running::row_tail(c, seat));
+                }
+                Item {
+                    id: ItemId::Seat(s.name.clone()),
+                    line: Line::from(spans),
+                }
             })
+            .chain(running::app_row(c))
             .collect()
     }
 
@@ -50,12 +64,18 @@ impl Pane for Seats {
     }
 
     fn card_title(&self, c: &Ctx, id: &ItemId) -> (String, Color) {
+        if *id == ItemId::App {
+            return (" desktop app · updates ".into(), ACCENT);
+        }
         view(c, id).map_or((" seat ".into(), ACCENT), |s| {
             (format!(" {} · {} ", s.name, s.agent), color(s.health))
         })
     }
 
     fn card(&self, c: &Ctx, id: &ItemId) -> Vec<Line<'static>> {
+        if *id == ItemId::App {
+            return running::app_card(c);
+        }
         let Some(s) = view(c, id) else {
             return Vec::new();
         };
@@ -76,7 +96,14 @@ impl Pane for Seats {
             ));
         }
         let mut out: Vec<Line> = vec![Line::from(head), Line::default()];
-        out.extend(s.facts.iter().map(fact_line));
+        // Whether its desktop app runs is in the running part below, read on the snapshot's clock: the view's own
+        // line was read when the config last changed, and could say otherwise.
+        out.extend(
+            s.facts
+                .iter()
+                .filter(|f| f.label != "desktop")
+                .map(fact_line),
+        );
         if let Some(seat) = c.cfg.seat(&s.name) {
             out.push(super::super::widgets::fact(
                 "sandbox",
@@ -88,6 +115,8 @@ impl Pane for Seats {
                     crate::listing::label(&seat.config_dir()),
                 ));
             }
+            out.push(Line::default());
+            out.extend(running::card(c, seat));
         }
         out.push(Line::default());
         out.push(section("usage"));
@@ -135,40 +164,118 @@ impl Pane for Seats {
     }
 
     fn actions(&self, c: &Ctx, id: Option<&ItemId>) -> Vec<Action> {
+        if id == Some(&ItemId::App) {
+            return running::app_actions(c);
+        }
         let Some(ItemId::Seat(name)) = id else {
             return Vec::new();
         };
         let Some(seat) = c.cfg.seat(name) else {
             return Vec::new();
         };
-        let now = seat.enforcement.map_or("global", Enforcement::as_str);
-        let next = super::super::widgets::cycle(&["global", "off", "warn", "strict"], now);
+        let mut out = running::actions(c, seat);
+        out.push(Action::new('u', "usage", Cmd::Usage(name.clone())));
+        out
+    }
+
+    fn fields(&self, c: &Ctx, id: &ItemId) -> Vec<Field> {
+        let ItemId::Seat(name) = id else {
+            return Vec::new();
+        };
+        let Some(seat) = c.cfg.seat(name) else {
+            return Vec::new();
+        };
+        let enforcement = Field::choice(
+            "enforcement",
+            seat.enforcement.map_or("global", Enforcement::as_str),
+            ["global", "off", "warn", "strict"].map(|v| {
+                (
+                    v.to_string(),
+                    Cmd::Do(Intent::Enforcement {
+                        seat: name.clone(),
+                        level: Enforcement::parse(v),
+                    }),
+                )
+            }),
+        )
+        .key('e');
         let sandbox_now = seat.sandbox.map_or("off", |l| l.as_str());
-        let sandbox_next =
-            super::super::widgets::cycle(&["off", "read", "write", "full"], sandbox_now);
+        let sandbox = if c.from_session {
+            Field::new(
+                "sandbox",
+                sandbox_now,
+                Control::Locked("a seat's sandbox is set by a person, not from a session".into()),
+            )
+        } else {
+            let mut levels: Vec<Option<crate::sandbox::Level>> = vec![None];
+            levels.extend(crate::sandbox::LEVELS.iter().copied().map(Some));
+            Field::choice(
+                "sandbox",
+                sandbox_now,
+                levels.into_iter().map(|l| {
+                    (
+                        l.map_or("off", |l| l.as_str()).to_string(),
+                        super::sandbox_cmd(c, name, l),
+                    )
+                }),
+            )
+        }
+        .key('b');
+        let run: Vec<Action> = running::actions(c, seat);
+        // The same actions as the bar's, named shorter on their buttons.
+        let pick = |keys: &[(char, &str)]| -> Vec<Action> {
+            keys.iter()
+                .filter_map(|(k, label)| {
+                    run.iter()
+                        .find(|a| a.key == *k && !a.hidden)
+                        .map(|a| Action {
+                            label: (*label).into(),
+                            ..a.clone()
+                        })
+                })
+                .collect()
+        };
+        let desktop = if seat.agent == crate::config::Agent::Claude {
+            let (word, _) = running::desktop_word(c, seat);
+            let word = word
+                .trim_start_matches("desktop")
+                .trim_start_matches(':')
+                .trim();
+            let up = running::desktop_of(c, seat).is_some();
+            Field::new(
+                "desktop",
+                word,
+                Control::Buttons(if up {
+                    pick(&[('R', "restart"), ('x', "quit")])
+                } else {
+                    pick(&[('d', "start")])
+                }),
+            )
+        } else {
+            Field::new("desktop", "none for Codex", Control::Show)
+        };
+        let dir = running::term_dir(c, name);
         vec![
-            Action::new(
-                ' ',
-                if seat.enabled { "disable" } else { "enable" },
-                Cmd::Do(Intent::SeatOn {
-                    seat: name.clone(),
-                    on: !seat.enabled,
-                }),
+            Field::new(
+                "enabled",
+                if seat.enabled { "yes" } else { "no" },
+                Control::Toggle {
+                    on: seat.enabled,
+                    cmd: Cmd::Do(Intent::SeatOn {
+                        seat: name.clone(),
+                        on: !seat.enabled,
+                    }),
+                },
+            )
+            .key(' '),
+            enforcement,
+            sandbox,
+            desktop,
+            Field::new(
+                "terminal",
+                crate::paths::contract(&dir),
+                Control::Buttons(pick(&[('t', "open")])),
             ),
-            Action::new(
-                'e',
-                format!("enforcement → {next}"),
-                Cmd::Do(Intent::Enforcement {
-                    seat: name.clone(),
-                    level: Enforcement::parse(next),
-                }),
-            ),
-            Action::new(
-                'b',
-                format!("sandbox → {sandbox_next}"),
-                super::sandbox_cmd(c, name, crate::sandbox::Level::parse(sandbox_next)),
-            ),
-            Action::new('u', "usage", Cmd::Usage(name.clone())),
         ]
     }
 

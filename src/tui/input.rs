@@ -11,7 +11,6 @@ use crate::intent::{Intent, Secret, Val};
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// A terminal event the screen answers.
@@ -77,9 +76,6 @@ pub enum Then {
     Reassign {
         id: String,
     },
-    Link {
-        folder: PathBuf,
-    },
 }
 
 impl Then {
@@ -94,10 +90,6 @@ impl Then {
             Then::Reassign { id } => Cmd::Do(Intent::Reassign {
                 id,
                 to: text.into(),
-            }),
-            Then::Link { folder } => Cmd::Do(Intent::Link {
-                folder,
-                owner: text.into(),
             }),
             Then::VaultSeat { name } => match cfg.seat(text) {
                 Some(s) => {
@@ -354,14 +346,52 @@ impl App {
         }
     }
 
+    /// Move the focus through the card's fields: tab and shift+tab, wrapping through the list.
+    fn walk_fields(&mut self, back: bool) {
+        let n = self.fields().len();
+        if n == 0 {
+            self.msg = "nothing to change here".into();
+            return;
+        }
+        self.focus = match (self.focus, back) {
+            (None, false) => Some(0),
+            (None, true) => Some(n - 1),
+            (Some(i), false) => (i + 1 < n).then_some(i + 1),
+            (Some(i), true) => i.checked_sub(1),
+        };
+    }
+
     fn browse_key(&mut self, k: KeyEvent) {
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        // A field in focus takes the keys that change it; the rest go on to the tab.
+        if let Some(i) = self.focus {
+            match k.code {
+                KeyCode::Esc => {
+                    self.focus = None;
+                    return;
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    self.go(Cmd::Field(i));
+                    return;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let n = self.fields().len();
+                    self.focus = Some((i + 1).min(n.saturating_sub(1)));
+                    return;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.focus = Some(i.saturating_sub(1));
+                    return;
+                }
+                _ => {}
+            }
+        }
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => self.ask_quit(),
-            KeyCode::Tab | KeyCode::Right => self.goto_tab((self.tab + 1) % TABS.len()),
-            KeyCode::BackTab | KeyCode::Left => {
-                self.goto_tab((self.tab + TABS.len() - 1) % TABS.len())
-            }
+            KeyCode::Tab => self.walk_fields(false),
+            KeyCode::BackTab => self.walk_fields(true),
+            KeyCode::Right => self.goto_tab((self.tab + 1) % TABS.len()),
+            KeyCode::Left => self.goto_tab((self.tab + TABS.len() - 1) % TABS.len()),
             KeyCode::Char(c @ '1'..='9') => {
                 self.goto_tab((c as usize - '1' as usize).min(TABS.len() - 1))
             }
@@ -565,6 +595,8 @@ impl App {
         match region {
             Some(Region::Tab(i)) => self.goto_tab(i),
             Some(Region::Row(id)) => {
+                // A row takes the focus back from the card's fields.
+                self.focus = None;
                 let again = self.double(&id);
                 self.select(&id);
                 if again {
@@ -573,6 +605,22 @@ impl App {
             }
             Some(Region::Action(i)) => {
                 if let Some(a) = self.frame_actions.get(i).cloned() {
+                    self.go(a.cmd);
+                }
+            }
+            Some(Region::Field(i)) => {
+                self.focus = Some(i);
+                self.go(Cmd::Field(i));
+            }
+            Some(Region::FieldButton(i, j)) => {
+                self.focus = Some(i);
+                let button = match self.fields().into_iter().nth(i).map(|f| f.control) {
+                    Some(super::model::Control::Buttons(b)) => {
+                        b.into_iter().filter(|a| !a.hidden).nth(j)
+                    }
+                    _ => None,
+                };
+                if let Some(a) = button {
                     self.go(a.cmd);
                 }
             }

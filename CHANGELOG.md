@@ -7,7 +7,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- `seat tui`: the Seats and Running tabs are one tab. A seat's row says whether its desktop app and CLI sessions run,
+  and its card has both, with every action of the two tabs and their keys.
+- `seat tui`: what an item has that can be changed is at the top of its card and changed there. A switch flips with a
+  click; a choice (enforcement, sandbox, a folder's seat, a group's preset, apply and sources, a task's addressee, the
+  sentinel interval and the other general settings) opens a list of its values with the current one marked, instead
+  of stepping to the next one; buttons start, stop and open what runs. `tab` walks the fields, enter changes the one
+  in focus, esc goes back to the list. A field's key does the same from anywhere in the tab. The bar's actions are
+  buttons with their key, and the write button counts the changes that wait.
+
+
 ### Fixed
+
+- `seat tui`: the Presets list ran a name of 10 or more characters ("housekeeping") into its profile.
 
 - Changing a seat's enforcement in `seat tui` (or by hand, then `seat team sync`) left its guard hooks as they
   were: a seat turned `strict` had no hooks until its next `seat run`, `seat install-hooks` or `seat doctor --fix`.

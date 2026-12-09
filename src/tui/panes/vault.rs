@@ -1,5 +1,5 @@
 use super::super::input::{Prompt, Then};
-use super::super::model::{Action, Cmd, Ctx, Drop, Item, ItemId, Pane, Target};
+use super::super::model::{Action, Cmd, Control, Ctx, Drop, Field, Item, ItemId, Pane, Target};
 use super::super::widgets::{bold, dim, dot, fact, hint, section};
 use crate::intent::{Intent, Val};
 use crate::vault::{Entry, Has, Kind};
@@ -272,6 +272,66 @@ impl Pane for Vault {
             ),
             new,
         ]
+    }
+
+    fn fields(&self, c: &Ctx, id: &ItemId) -> Vec<Field> {
+        if c.from_session {
+            return vec![Field::new(
+                "vault",
+                "",
+                Control::Locked(FROM_SESSION.into()),
+            )];
+        }
+        let Some((name, e)) = entry(c, id) else {
+            return Vec::new();
+        };
+        let acts = self.actions(c, Some(id));
+        let pick = |keys: &[char]| -> Vec<Action> {
+            keys.iter()
+                .filter_map(|k| acts.iter().find(|a| a.key == *k && !a.hidden).cloned())
+                .collect()
+        };
+        let granted = if e.grant.is_empty() {
+            "nobody".to_string()
+        } else {
+            e.grant.join(", ")
+        };
+        let mut out = vec![Field::new("kind", e.kind.as_str(), Control::Show)];
+        if e.kind == Kind::Connector {
+            out.push(Field::new(
+                "granted",
+                granted,
+                Control::Buttons(pick(&['g'])),
+            ));
+            return out;
+        }
+        let value = match (&e.kind, &e.value) {
+            // Whether the keychain holds it, as the card says; the value itself is never shown.
+            (Kind::Secret, _) => c.snap.has(name, None).as_str().to_string(),
+            (_, Some(v)) => v.clone(),
+            (_, None) => "-".to_string(),
+        };
+        let export = pick(&['e']).into_iter().next();
+        out.extend([
+            Field::new("value", value, Control::Buttons(pick(&['s', 'x']))),
+            Field::new(
+                "own values",
+                format!("{} seat(s)", e.values.len()),
+                Control::Buttons(pick(&['o'])),
+            ),
+            Field::new("granted", granted, Control::Buttons(pick(&['g']))),
+        ]);
+        if let Some(a) = export {
+            out.push(Field::new(
+                "export",
+                if e.export { "yes" } else { "no" },
+                Control::Toggle {
+                    on: e.export,
+                    cmd: a.cmd,
+                },
+            ));
+        }
+        out
     }
 
     fn drops(&self, c: &Ctx, id: &ItemId) -> Vec<Drop> {

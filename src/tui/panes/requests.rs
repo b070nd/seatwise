@@ -1,5 +1,5 @@
 use super::super::input::{Prompt, Then};
-use super::super::model::{Action, Cmd, Ctx, Drop, Item, ItemId, Pane, Target};
+use super::super::model::{Action, Cmd, Control, Ctx, Drop, Field, Item, ItemId, Pane, Target};
 use super::super::widgets::{badge, bold, dim, fact, hint};
 use crate::board::{Decision, Request};
 use crate::intent::Intent;
@@ -154,6 +154,18 @@ impl Pane for Requests {
             Action::new('a', "approve", approve(c, r)),
             Action::new('d', "deny…", deny(r)),
         ]
+    }
+
+    fn fields(&self, c: &Ctx, id: &ItemId) -> Vec<Field> {
+        let Some(r) = request(c, id) else {
+            return Vec::new();
+        };
+        let control = if r.status == Decision::Pending {
+            Control::Buttons(self.actions(c, Some(id)))
+        } else {
+            Control::Show
+        };
+        vec![Field::new("decision", r.status.as_str(), control)]
     }
 
     fn drops(&self, c: &Ctx, id: &ItemId) -> Vec<Drop> {

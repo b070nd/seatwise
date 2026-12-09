@@ -1,6 +1,10 @@
 //! `seat tui`: one screen for what is otherwise spread over many commands. Tabs along the top, a list on the left,
 //! the selected item's card on the right, what can be done to it along the bottom.
 //!
+//! The values of the selected item that can be changed are fields at the top of its card, changed where they are:
+//! a click (or tab to it, then enter) flips a switch, lists a choice's values, or asks for the text. What can be done
+//! to the item is a row of buttons along the bottom, each with its key.
+//!
 //! Everything works with the keyboard and the mouse: click a tab, a row or an action; scroll with the wheel;
 //! right-click (or `.`) for a menu; double-click (or enter) for the first action; drag a row onto a target in the
 //! drop bar (or `m`, then ←/→ and enter): a vault entry onto a seat or a role grants it, a project onto a seat gives
@@ -31,7 +35,7 @@ use crate::{desktop, paths};
 use anyhow::Result;
 use hit::{HitMap, Region};
 use input::{Input, Mode, Press, Prompt};
-use model::{Act, Action, Cmd, Ctx, Item, ItemId, Pane, TABS, Tab};
+use model::{Act, Action, Cmd, Control, Ctx, Field, Item, ItemId, Pane, TABS, Tab};
 use ratatui::crossterm::event;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -78,6 +82,8 @@ pub struct App {
     exe: PathBuf,
     cursors: Vec<Cursor>,
     card_scroll: u16,
+    /// The field of the card in focus (tab walks them); None: the list has it.
+    pub focus: Option<usize>,
     /// Usage lines per seat, loaded on `u` (it asks the vendor's endpoint).
     usage: HashMap<String, std::result::Result<crate::usage::Usage, String>>,
     modes: Vec<Mode>,
@@ -124,6 +130,7 @@ impl App {
             exe: exe.to_path_buf(),
             cursors: vec![Cursor::default(); TABS.len()],
             card_scroll: 0,
+            focus: None,
             usage: HashMap::new(),
             modes: Vec::new(),
             hits: HitMap::default(),
@@ -218,6 +225,7 @@ impl App {
             let c = &mut self.cursors[self.tab];
             if c.id.as_ref() != Some(id) {
                 self.card_scroll = 0;
+                self.focus = None;
             }
             c.id = Some(id.clone());
             c.index = i;
@@ -239,6 +247,7 @@ impl App {
         if i != self.tab {
             self.tab = i;
             self.card_scroll = 0;
+            self.focus = None;
             self.world();
         }
     }
@@ -247,10 +256,88 @@ impl App {
         self.card_scroll = (self.card_scroll as i32 + by).max(0) as u16;
     }
 
-    /// What can be done now in the tab, for the selected item.
+    /// What can be done now in the tab, for the selected item: the tab's own actions, then a key for each field
+    /// that has one (the tab's own win a key they share).
     fn actions(&self) -> Vec<Action> {
         let id = self.selected();
-        self.pane().actions(&self.ctx(), id.as_ref())
+        let mut out = self.pane().actions(&self.ctx(), id.as_ref());
+        for (i, f) in self.fields().into_iter().enumerate() {
+            let Some(key) = f.key else { continue };
+            if out.iter().any(|a| a.key == key) {
+                continue;
+            }
+            out.push(match &f.control {
+                Control::Locked(why) => Action::refuse(key, why.clone()),
+                Control::Toggle { on, .. } => Action::new(
+                    key,
+                    format!("{}: {}", f.label, if *on { "on" } else { "off" }),
+                    Cmd::Field(i),
+                ),
+                Control::Choice(_) => {
+                    Action::new(key, format!("{}: {} ▾", f.label, f.value), Cmd::Field(i))
+                }
+                Control::Text(_) => {
+                    Action::new(key, format!("{}: {} ✎", f.label, f.value), Cmd::Field(i))
+                }
+                Control::Buttons(_) | Control::Show => continue,
+            });
+        }
+        out
+    }
+
+    /// The fields of the selected item.
+    fn fields(&self) -> Vec<Field> {
+        match self.selected() {
+            Some(id) => self.pane().fields(&self.ctx(), &id),
+            None => Vec::new(),
+        }
+    }
+
+    /// Change field `i` in place: what its control does when clicked or entered.
+    fn change_field(&mut self, i: usize) -> bool {
+        let Some(f) = self.fields().into_iter().nth(i) else {
+            return false;
+        };
+        let at = self
+            .hits
+            .find(&hit::Region::Field(i))
+            .map_or_else(|| self.row_anchor(), |r| (r.x, r.y + 1));
+        match f.control {
+            Control::Toggle { cmd, .. } => self.exec(cmd),
+            Control::Choice(opts) => {
+                let sel = opts.iter().position(|o| o.current).unwrap_or(0);
+                let actions = opts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, o)| {
+                        let key = char::from_digit(n as u32 + 1, 36).unwrap_or('·');
+                        let mark = if o.current { "● " } else { "  " };
+                        Action::new(key, format!("{mark}{}", o.label), o.cmd)
+                    })
+                    .collect();
+                self.modes.push(Mode::Menu { actions, sel, at });
+                true
+            }
+            Control::Text(p) => self.exec(Cmd::Ask(p)),
+            Control::Buttons(actions) => {
+                let mut actions: Vec<Action> = actions.into_iter().filter(|a| !a.hidden).collect();
+                if actions.is_empty() {
+                    return false;
+                }
+                // One button: pressing the field presses it.
+                if actions.len() == 1 {
+                    return self.exec(actions.remove(0).cmd);
+                }
+                self.modes.push(Mode::Menu {
+                    actions,
+                    sel: 0,
+                    at,
+                });
+                true
+            }
+            Control::Locked(why) => self.exec(Cmd::Say(why)),
+            Control::Show => self.exec(Cmd::Say(format!("{} can't be changed here", f.label))),
+        }
     }
 
     fn card(&self) -> Vec<Line<'static>> {
@@ -436,6 +523,7 @@ impl App {
                 self.select(&id);
                 true
             }
+            Cmd::Field(i) => self.change_field(i),
             Cmd::Say(text) => {
                 self.msg = text;
                 false
@@ -720,26 +808,135 @@ impl App {
             None => (" details ".into(), ACCENT),
         };
         let lines = self.card();
-        let height = area.height.saturating_sub(2);
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(border))
+            .title(title.bold());
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        self.hits.add(area, Region::Card);
+        let fields = self.fields();
+        // The fields first, each on its own line; the rest of the card scrolls below them.
+        let shown = (fields.len() as u16).min(inner.height.saturating_sub(3) / 2);
+        let label_w = fields
+            .iter()
+            .map(|f| f.label.chars().count())
+            .max()
+            .unwrap_or(0)
+            .clamp(8, 20)
+            + 2;
+        for (i, f) in fields.iter().take(shown as usize).enumerate() {
+            let y = inner.y + i as u16;
+            self.draw_field(frame, i, f, label_w, Rect::new(inner.x, y, inner.width, 1));
+        }
+        let mut rest = inner;
+        if shown > 0 {
+            let rule = Rect::new(inner.x, inner.y + shown, inner.width, 1);
+            frame.render_widget(
+                Paragraph::new(Span::styled("─".repeat(inner.width as usize), dim())),
+                rule,
+            );
+            rest.y += shown + 1;
+            rest.height = rest.height.saturating_sub(shown + 1);
+        }
         // Without knowing the wrapped height exactly, keep at least one screen of lines below the top.
-        let max = (lines.len() as u16).saturating_sub(height.max(1) / 2);
+        let max = (lines.len() as u16).saturating_sub(rest.height.max(1) / 2);
         self.card_scroll = self.card_scroll.min(max);
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: false })
-                .scroll((self.card_scroll, 0))
-                .block(
-                    Block::bordered()
-                        .border_type(BorderType::Rounded)
-                        .border_style(Style::new().fg(border))
-                        .title(title.bold()),
-                ),
-            area,
+                .scroll((self.card_scroll, 0)),
+            rest,
         );
-        self.hits.add(area, Region::Card);
     }
 
-    /// A row of clickable chips from x; returns where it ended.
+    /// One field: its label, then its value as a control (a switch, a list, a text, buttons).
+    fn draw_field(
+        &mut self,
+        frame: &mut ratatui::Frame,
+        i: usize,
+        f: &Field,
+        label_w: usize,
+        area: Rect,
+    ) {
+        let focused = self.focus == Some(i);
+        let mut spans = vec![Span::styled(
+            format!(
+                "{}{:<label_w$}",
+                if focused { "▸ " } else { "  " },
+                widgets::truncate(&f.label, label_w - 1)
+            ),
+            if focused {
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                dim()
+            },
+        )];
+        let mut x = area.x + spans[0].content.chars().count() as u16;
+        let hovered = |s: &Self, x: u16, w: u16| {
+            s.hover
+                .is_some_and(|(hx, hy)| hy == area.y && hx >= x && hx < x + w)
+        };
+        let value = match &f.control {
+            Control::Toggle { on, .. } => Some(if *on {
+                " ● on  ".to_string()
+            } else {
+                " ○ off ".to_string()
+            }),
+            Control::Choice(_) => Some(format!(" {} ▾ ", f.value)),
+            Control::Text(_) => Some(format!(" {} ✎ ", widgets::truncate(&f.value, 40))),
+            Control::Buttons(_) | Control::Show => None,
+            Control::Locked(_) => {
+                spans.push(Span::styled(format!("{}  ⊘ locked", f.value), dim()));
+                None
+            }
+        };
+        if let Some(v) = value {
+            let w = v.chars().count() as u16;
+            let on = matches!(f.control, Control::Toggle { on: true, .. });
+            spans.push(Span::styled(
+                v,
+                widgets::button(focused || hovered(self, x, w), on),
+            ));
+            self.hits.add(Rect::new(x, area.y, w, 1), Region::Field(i));
+            x += w;
+        }
+        if matches!(f.control, Control::Buttons(_) | Control::Show) {
+            let value = format!(" {} ", f.value);
+            x += value.chars().count() as u16;
+            spans.push(Span::raw(value));
+            let actions: Vec<&Action> = match &f.control {
+                Control::Buttons(a) => a.iter().filter(|a| !a.hidden).collect(),
+                _ => Vec::new(),
+            };
+            for (j, a) in actions.iter().enumerate() {
+                let label = format!(" {} ", a.label);
+                let w = label.chars().count() as u16;
+                if x + w + 1 > area.right() {
+                    break;
+                }
+                spans.push(Span::raw(" "));
+                x += 1;
+                let hot = hovered(self, x, w) || (focused && j == 0);
+                spans.push(Span::styled(label, widgets::button(hot, false)));
+                self.hits
+                    .add(Rect::new(x, area.y, w, 1), Region::FieldButton(i, j));
+                x += w;
+            }
+        }
+        if let Some(k) = f.key {
+            let key = if k == ' ' {
+                "space".to_string()
+            } else {
+                k.to_string()
+            };
+            spans.push(Span::styled(format!("  {key}"), dim()));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    }
+
+    /// A row of buttons from x, each "KEY LABEL": the key on the left of the button, the label on it. Returns
+    /// where the row ended.
     fn chips(
         &mut self,
         spans: &mut Vec<Span<'static>>,
@@ -749,22 +946,31 @@ impl App {
         chips: Vec<(String, Region, bool)>,
     ) -> u16 {
         for (label, region, picked) in chips {
-            let w = label.chars().count() as u16;
+            let (key, text) = label.split_once(' ').unwrap_or(("", label.as_str()));
+            let key = if key.is_empty() {
+                String::new()
+            } else {
+                format!(" {key}")
+            };
+            let text = format!(" {text} ");
+            let w = (key.chars().count() + text.chars().count()) as u16;
             if x + w > right {
                 break;
             }
-            let hovered = self
-                .hover
-                .is_some_and(|(hx, hy)| hy == y && hx >= x && hx < x + w);
-            let style = if picked || hovered {
-                Style::new()
-                    .fg(Color::Black)
-                    .bg(ACCENT)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::new().fg(ACCENT)
-            };
-            spans.push(Span::styled(label, style));
+            let hot = picked
+                || self
+                    .hover
+                    .is_some_and(|(hx, hy)| hy == y && hx >= x && hx < x + w);
+            let face = widgets::button(hot, false);
+            spans.push(Span::styled(
+                key,
+                if hot {
+                    face
+                } else {
+                    face.fg(ACCENT).add_modifier(Modifier::BOLD)
+                },
+            ));
+            spans.push(Span::styled(text, face));
             self.hits.add(Rect::new(x, y, w, 1), region);
             spans.push(Span::raw(" "));
             x += w + 1;
@@ -778,12 +984,20 @@ impl App {
         let x = bar.x + 1;
         let global: Vec<(String, Region, bool)> = vec![
             ("? help".into(), Region::Key('?'), false),
-            ("w write".into(), Region::Key('w'), false),
+            (
+                if self.dirty {
+                    format!("w write ({})", self.staged.len())
+                } else {
+                    "w write".into()
+                },
+                Region::Key('w'),
+                false,
+            ),
             ("q quit".into(), Region::Key('q'), false),
         ];
         let global_w: u16 = global
             .iter()
-            .map(|(l, ..)| l.chars().count() as u16 + 1)
+            .map(|(l, ..)| l.chars().count() as u16 + 3)
             .sum();
         let room = bar.right().saturating_sub(global_w + 1);
         let end = if let Some(d) = self.dragging().cloned() {
@@ -809,7 +1023,12 @@ impl App {
             ));
             room
         } else {
-            let actions: Vec<Action> = self.actions().into_iter().filter(|a| !a.hidden).collect();
+            // The fields' keys are shown by the fields; the bar is for what is done to the item.
+            let actions: Vec<Action> = self
+                .actions()
+                .into_iter()
+                .filter(|a| !a.hidden && !matches!(a.cmd, Cmd::Field(_)))
+                .collect();
             let chips = actions
                 .iter()
                 .enumerate()
@@ -872,7 +1091,7 @@ impl App {
         let hint = if self.dragging().is_some() {
             " release on a target (or ←/→ and enter, a number, esc to cancel)"
         } else {
-            " ←/→ tab  ↑/↓ move  enter do  m move  . menu  · mouse: click, wheel, right-click, drag a row onto a target"
+            " ←/→ tab  ↑/↓ move  enter do  tab fields  m move  . menu  · mouse: click a value to change it, wheel, right-click, drag a row onto a target"
         };
         frame.render_widget(Paragraph::new(Span::styled(hint, dim())), help);
     }
@@ -908,8 +1127,8 @@ impl App {
                     y,
                     inner.right(),
                     vec![
-                        ("[ yes ]".into(), Region::Yes, false),
-                        ("[ no ]".into(), Region::No, false),
+                        ("y yes".into(), Region::Yes, false),
+                        ("n no".into(), Region::No, false),
                     ],
                 );
                 frame.render_widget(
@@ -993,11 +1212,17 @@ impl App {
                         "  ↑/↓ j/k     move; pgup/pgdn, home/end; shift+↑/↓ scrolls the card",
                     ),
                     Line::from("  enter       the first action; .  a menu of them"),
+                    Line::from(
+                        "  tab         walk the card's fields; enter or space changes the one in",
+                    ),
+                    Line::from(
+                        "              focus (a switch flips, a list opens, text asks); esc back",
+                    ),
                     Line::from("  m           move the row: ←/→ pick a target, enter drops it"),
                     Line::from("  w           write the config (comments kept); q quit"),
                     Line::default(),
                     widgets::section("mouse"),
-                    Line::from("  click       a tab, a row, an action, a button"),
+                    Line::from("  click       a tab, a row, an action, a field's value, a button"),
                     Line::from("  double      the first action"),
                     Line::from("  right       a menu of what can be done"),
                     Line::from("  wheel       move in the list, scroll the card"),
