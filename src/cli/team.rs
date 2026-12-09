@@ -134,7 +134,7 @@ pub(crate) fn team_chart(
         .filter(|s| seatwise::board::paused(&s.name).is_some())
         .map(|s| s.name.clone())
         .collect();
-    let f = flow::of(cfg, &seatwise::board::tasks(), &paused);
+    let f = flow::of(cfg, &seatwise::board::tasks(cfg)?, &paused);
     if let Some(n) = apply {
         by_a_person("applying a suggestion")?;
         let s = f
@@ -356,7 +356,7 @@ pub(crate) fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) 
         }
         Some(TeamCmd::Tasks { all, json }) => {
             team::settle_abandoned(&cfg)?;
-            let tasks: Vec<_> = board::tasks()
+            let tasks: Vec<_> = board::tasks(&cfg)?
                 .into_iter()
                 .filter(|t| all || !t.status.finished())
                 .collect();

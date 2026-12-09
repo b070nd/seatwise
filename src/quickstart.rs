@@ -316,7 +316,7 @@ pub fn teardown(exe: &Path) -> Result<i32> {
     let cfg = Config::load()?;
 
     if let Some(id) = &record.task
-        && board::task(id)
+        && board::task(&cfg, id)
             .is_some_and(|t| matches!(t.status, board::Status::Open | board::Status::Claimed))
     {
         outln!(

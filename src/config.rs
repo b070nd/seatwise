@@ -720,6 +720,9 @@ pub struct Config {
     pub seats: Vec<Seat>,
     #[serde(default, rename = "folder")]
     pub folders: Vec<Folder>,
+    /// Where the team's tasks live: seatwise's own board (default) or a Kuayle instance.
+    #[serde(default, skip_serializing_if = "crate::kuayle::Tasks::is_local")]
+    pub tasks: crate::kuayle::Tasks,
     /// The team as a whole: `enabled = false` turns every role off at once (the roles and rules stay as written).
     #[serde(default, skip_serializing_if = "crate::team::TeamOptions::is_default")]
     pub team: crate::team::TeamOptions,

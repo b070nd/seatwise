@@ -36,6 +36,8 @@ pub struct Snapshot {
     pub team: Vec<Member>,
     pub requests: Vec<Request>,
     pub tasks: Vec<Task>,
+    /// Why the tasks couldn't be read (Kuayle out of reach): the Tasks tab says so instead of "no tasks".
+    pub tasks_error: Option<String>,
     pub paused: HashMap<String, Pause>,
     pub report: Option<String>,
     /// Bumped whenever anything here changes; drawing caches by it.
@@ -93,7 +95,16 @@ impl Snapshot {
             )
         });
         self.requests = reqs;
-        let mut tasks = crate::board::tasks();
+        let mut tasks = match crate::board::tasks(cfg) {
+            Ok(t) => {
+                self.tasks_error = None;
+                t
+            }
+            Err(e) => {
+                self.tasks_error = Some(format!("{e:#}"));
+                Vec::new()
+            }
+        };
         tasks.sort_by_key(|t| (t.status.finished(), std::cmp::Reverse(t.updated)));
         self.tasks = tasks;
         self.paused = cfg

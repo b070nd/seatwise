@@ -644,6 +644,11 @@ fn fetch(name: &str, seat: Option<&str>) -> Result<Option<String>> {
     }
 }
 
+/// A secret's shared value, for seatwise's own use (the Kuayle token); never for what an agent reads.
+pub fn shared_secret(name: &str) -> Result<Option<String>> {
+    fetch(name, None)
+}
+
 /// Drop a value; true when there was one.
 pub fn forget(name: &str, seat: Option<&str>) -> Result<bool> {
     let acct = account(name, seat);

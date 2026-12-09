@@ -345,7 +345,7 @@ pub fn call(
                     m.body.trim()
                 );
             }
-            let tasks = board::tasks();
+            let tasks = board::tasks(&cfg)?;
             let waiting: Vec<_> = tasks
                 .iter()
                 .filter(|t| t.status == Status::Open && team::for_seat(&cfg, t, seat))
@@ -525,14 +525,14 @@ fn task_call(cfg: &Config, seat: &str, me: &Caller, args: &Value) -> Result<Stri
         "show" => {
             team::settle_abandoned(cfg)?;
             let id = need(args, "id")?;
-            board::task(id)
+            board::read_task(cfg, id)?
                 .map(|t| task_full(&t))
                 .ok_or_else(|| crate::error::UserError::not_found(format!("no task '{id}'")).into())
         }
         "list" => {
             team::settle_abandoned(cfg)?;
             let filter = arg(args, "filter").unwrap_or("mine");
-            let tasks: Vec<_> = board::tasks()
+            let tasks: Vec<_> = board::tasks(cfg)?
                 .into_iter()
                 .filter(|t| match filter {
                     "all" => true,
@@ -742,14 +742,21 @@ fn footer(seat: &str, delivering: usize) -> String {
     if n > 0 {
         bits.push(format!("{n} unread message(s)"));
     }
-    let t = board::tasks()
+    // The tasks can't be read (Kuayle out of reach): said, not taken for none.
+    let all = match board::tasks(&cfg) {
+        Ok(all) => all,
+        Err(e) => {
+            bits.push(format!("the tasks can't be read: {e:#}"));
+            Vec::new()
+        }
+    };
+    let t = all
         .iter()
         .filter(|t| t.status == Status::Open && team::for_seat(&cfg, t, seat))
         .count();
     if t > 0 {
         bits.push(format!("{t} task(s) waiting for you"));
     }
-    let all = board::tasks();
     let (held, lost) = holding(&all, seat);
     if !held.is_empty() {
         bits.push(format!(
@@ -862,7 +869,13 @@ fn team_text(cfg: &Config, seat: &str) -> String {
             .collect();
         out += &format!("Vault: {}\n", list.join("; "));
     }
-    let tasks = board::tasks();
+    let tasks = match board::tasks(cfg) {
+        Ok(t) => t,
+        Err(e) => {
+            out += &format!("Tasks: can't be read ({e:#})\n");
+            Vec::new()
+        }
+    };
     let mine = tasks
         .iter()
         .filter(|t| team::for_seat(cfg, t, seat))

@@ -520,7 +520,14 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         ));
     }
     // Claimed tasks nobody is working on.
-    for t in crate::board::tasks()
+    let tasks = crate::board::tasks(cfg).unwrap_or_else(|e| {
+        out.push(finding(
+            Level::Warn,
+            format!("the team's tasks can't be read: {e:#}"),
+        ));
+        Vec::new()
+    });
+    for t in tasks
         .into_iter()
         .filter(|t| t.status == crate::board::Status::Claimed)
     {

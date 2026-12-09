@@ -25,6 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   and the shapes are numbered anew.
 - In the TUI's Team tab, a role dragged onto another adds the next edge from it (message, then task, then manage, then
   none), so a team is built from blocks after any template.
+- The team's tasks can live in Kuayle (`[tasks] store = "kuayle"`, its url, workspace, team and a vault secret
+  holding a token). Kuayle holds the truth: a task is an issue, its address and seat are labels, a result is a
+  comment, and an issue people make there is a task under its identifier. Kuayle out of reach is an error, never an
+  empty board.
 
 ### Fixed
 

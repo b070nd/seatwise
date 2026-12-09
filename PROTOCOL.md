@@ -82,7 +82,7 @@ states, who moves it, and how it gets out of each one.
 
 | Machine | States | Where |
 |---|---|---|
-| Task | open → claimed → done, failed or cancelled. A claim whose processes (with no record: its seat's tool servers) are gone → failed and lost, when the board is next read; the seat that lost it may claim it again until someone reopens, reassigns or cancels it | `board`, `team` |
+| Task | open → claimed → done, failed or cancelled; with `[tasks] store = "kuayle"` the status is the issue's (failed: cancelled + label `failed`), the claim's processes stay local. A claim whose processes (with no record: its seat's tool servers) are gone → failed and lost, when the board is next read; the seat that lost it may claim it again until someone reopens, reassigns or cancels it | `board`, `team`, `kuayle` |
 | Task worktree | none → made → committed or left → removed | `worktree`, `commit` |
 | Mail | new → read, by moving the file once the answer carrying it is written out | `board::mark_read`, `mcp` |
 | Presence | beating, or silent past the limit | `board`, `mcp` |
@@ -118,6 +118,9 @@ Open as of 2026-12-05. Remove a line only with the fix and its test.
   server of its seat runs, even a different session's.
 - A secret's value held by a removed seat or a dropped vault scope stays in the keychain (or the vault's file):
   `seat remove` and `seat unlink` change the config only. Nothing reads it any more, but nothing deletes it either.
+- Kuayle as the task store is tested against a fake server built from its OpenAPI document (v0.2.40), not a live
+  instance; two seats claiming one issue at the same moment are kept apart by the local lock only, so seats on two
+  computers can both claim it.
 - A session's claim takes the parent of its team tool server for the agent. Not yet seen in a live Claude Code or
   Codex session, the desktop app included.
 - `seat tui` refuses the desktop update when its process descends from a desktop app instance (a panel inside the

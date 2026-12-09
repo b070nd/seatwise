@@ -104,7 +104,7 @@ pub fn gather(cfg: &Config) -> Result<Sumup> {
         running: Vec::new(),
         failed: Vec::new(),
     };
-    for t in board::tasks() {
+    for t in board::tasks(cfg)? {
         if only.is_some_and(|s| !concerns(cfg, &t, s)) {
             continue;
         }
