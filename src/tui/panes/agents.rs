@@ -1,4 +1,4 @@
-use super::super::model::{Action, Cmd, Ctx, Item, ItemId, Pane};
+use super::super::model::{Action, Cmd, Control, Ctx, Field, Item, ItemId, Pane};
 use super::super::widgets::flag;
 use crate::config::Agent;
 use crate::intent::Intent;
@@ -38,15 +38,25 @@ impl Pane for Agents {
         )]
     }
 
-    fn actions(&self, c: &Ctx, id: Option<&ItemId>) -> Vec<Action> {
-        let Some(ItemId::Agent(a)) = id else {
+    fn actions(&self, _c: &Ctx, _id: Option<&ItemId>) -> Vec<Action> {
+        Vec::new()
+    }
+
+    fn fields(&self, c: &Ctx, id: &ItemId) -> Vec<Field> {
+        let ItemId::Agent(a) = id else {
             return Vec::new();
         };
         let on = c.cfg.agents.on(*a);
-        vec![Action::new(
-            ' ',
-            if on { "turn off" } else { "turn on" },
-            Cmd::Do(Intent::AgentOn { agent: *a, on: !on }),
-        )]
+        vec![
+            Field::new(
+                "enabled",
+                if on { "yes" } else { "no" },
+                Control::Toggle {
+                    on,
+                    cmd: Cmd::Do(Intent::AgentOn { agent: *a, on: !on }),
+                },
+            )
+            .key(' '),
+        ]
     }
 }

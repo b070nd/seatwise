@@ -1,5 +1,7 @@
-use super::super::model::{Act, Action, Cmd, Ctx, Item, ItemId, Pane};
-use super::super::widgets::{ACCENT, bold, color, dim, dot, hint, section};
+//! What runs on a seat (its desktop app, its CLI sessions) and the desktop app itself, for the Seats tab.
+
+use super::super::model::{Act, Action, Cmd, Ctx, Item, ItemId};
+use super::super::widgets::{bold, color, dim, dot, hint, section};
 use crate::config::{Agent, Seat};
 use crate::view::Health;
 use crate::{desktop, paths, ps};
@@ -7,24 +9,15 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use std::path::PathBuf;
 
-pub struct Running;
-
-fn seat<'a>(c: &'a Ctx, id: &ItemId) -> Option<&'a Seat> {
-    match id {
-        ItemId::Seat(n) => c.cfg.seat(n),
-        _ => None,
-    }
-}
-
-fn desktop_of<'a>(c: &'a Ctx, s: &Seat) -> Option<&'a desktop::Instance> {
+pub fn desktop_of<'a>(c: &'a Ctx, s: &Seat) -> Option<&'a desktop::Instance> {
     desktop::instance_of(s, &c.snap.desktops)
 }
 
-fn sessions_of<'a>(c: &'a Ctx, seat: &'a str) -> impl Iterator<Item = &'a ps::Session> {
+pub fn sessions_of<'a>(c: &'a Ctx, seat: &'a str) -> impl Iterator<Item = &'a ps::Session> {
     c.snap.sessions.iter().filter(move |x| x.seat == seat)
 }
 
-fn desktop_word(c: &Ctx, s: &Seat) -> (&'static str, Health) {
+pub fn desktop_word(c: &Ctx, s: &Seat) -> (&'static str, Health) {
     if s.agent != Agent::Claude {
         return ("no desktop", Health::Off);
     }
@@ -65,7 +58,7 @@ fn seats_up(c: &Ctx) -> usize {
 }
 
 /// The desktop app's own row: shown when its updater could be read, or a window runs without a seat.
-fn app_row(c: &Ctx) -> Option<Item> {
+pub fn app_row(c: &Ctx) -> Option<Item> {
     let unlisted = c.snap.unlisted.is_some();
     if c.snap.updater.is_none() && without_seat(c).is_empty() && !unlisted {
         return None;
@@ -98,7 +91,7 @@ fn app_row(c: &Ctx) -> Option<Item> {
     })
 }
 
-fn app_card(c: &Ctx) -> Vec<Line<'static>> {
+pub fn app_card(c: &Ctx) -> Vec<Line<'static>> {
     let mut out = vec![section("desktop app")];
     let updater = c.snap.updater.clone();
     match &updater {
@@ -158,7 +151,7 @@ fn app_card(c: &Ctx) -> Vec<Line<'static>> {
     out
 }
 
-fn app_actions(c: &Ctx) -> Vec<Action> {
+pub fn app_actions(c: &Ctx) -> Vec<Action> {
     let plain = without_seat(c).len();
     let quit = if plain == 0 {
         Action::refuse('x', "no desktop window runs without a seat")
@@ -201,170 +194,129 @@ pub fn term_dir(c: &Ctx, seat: &str) -> PathBuf {
         .map_or_else(paths::home, |p| paths::expand(&p.path))
 }
 
-impl Pane for Running {
-    fn title(&self) -> &'static str {
-        "Running"
-    }
+/// The seat's row, after its own columns: whether its desktop app and CLI sessions run.
+pub fn row_tail(c: &Ctx, s: &Seat) -> Vec<Span<'static>> {
+    let (word, health) = desktop_word(c, s);
+    let n = sessions_of(c, &s.name).count();
+    vec![
+        Span::styled(format!("{word:<13}"), Style::new().fg(color(health))),
+        Span::styled(
+            if c.snap.unlisted.is_some() {
+                "? CLI".to_string()
+            } else {
+                format!("{n} CLI")
+            },
+            if n == 0 { dim() } else { Style::new() },
+        ),
+    ]
+}
 
-    fn needs_processes(&self) -> bool {
-        true
-    }
-
-    fn items(&self, c: &Ctx) -> Vec<Item> {
-        c.cfg
-            .seats
-            .iter()
-            .map(|s| {
-                let (word, health) = desktop_word(c, s);
-                let n = sessions_of(c, &s.name).count();
-                Item {
-                    id: ItemId::Seat(s.name.clone()),
-                    line: Line::from(vec![
-                        dot(health),
-                        Span::styled(format!("{:<10}", s.name), bold()),
-                        Span::styled(format!("{word:<13}"), Style::new().fg(color(health))),
-                        Span::styled(
-                            if c.snap.unlisted.is_some() {
-                                "? CLI".to_string()
-                            } else {
-                                format!("{n} CLI")
-                            },
-                            if n == 0 { dim() } else { Style::new() },
-                        ),
-                    ]),
-                }
-            })
-            .chain(app_row(c))
-            .collect()
-    }
-
-    fn card_title(&self, c: &Ctx, id: &ItemId) -> (String, Color) {
-        if *id == ItemId::App {
-            return (" desktop app · updates ".into(), ACCENT);
-        }
-        (
-            seat(c, id).map_or(" running ".into(), |s| format!(" {} · running ", s.name)),
-            ACCENT,
-        )
-    }
-
-    fn card(&self, c: &Ctx, id: &ItemId) -> Vec<Line<'static>> {
-        if *id == ItemId::App {
-            return app_card(c);
-        }
-        let Some(s) = seat(c, id) else {
-            return Vec::new();
-        };
-        let mut out = vec![section("desktop app")];
-        if s.agent != Agent::Claude {
-            out.push(Line::from("  Codex has no desktop app here"));
-        } else if !cfg!(target_os = "macos") && c.live {
-            out.push(Line::from("  the desktop app is for macOS"));
-        } else {
-            match desktop_of(c, s) {
-                None if c.snap.unlisted.is_some() => {
-                    out.extend(c.snap.unlisted.as_deref().map(unknown));
-                }
-                None => out.push(hint("  not running: d starts it on the seat")),
-                Some(i) => {
-                    out.push(Line::from(format!("  running: {}", i.label())));
-                    if let Some(p) = desktop::problem(c.cfg, s, i, c.exe) {
-                        out.push(Line::from(Span::styled(
-                            format!("  {p}: R restarts it on the seat"),
-                            Style::new().fg(Color::Yellow),
-                        )));
-                    }
+/// What runs on the seat, as card lines.
+pub fn card(c: &Ctx, s: &Seat) -> Vec<Line<'static>> {
+    let mut out = vec![section("desktop app")];
+    if s.agent != Agent::Claude {
+        out.push(Line::from("  Codex has no desktop app here"));
+    } else if !cfg!(target_os = "macos") && c.live {
+        out.push(Line::from("  the desktop app is for macOS"));
+    } else {
+        match desktop_of(c, s) {
+            None if c.snap.unlisted.is_some() => {
+                out.extend(c.snap.unlisted.as_deref().map(unknown));
+            }
+            None => out.push(hint("  not running: d starts it on the seat")),
+            Some(i) => {
+                out.push(Line::from(format!("  running: {}", i.label())));
+                if let Some(p) = desktop::problem(c.cfg, s, i, c.exe) {
+                    out.push(Line::from(Span::styled(
+                        format!("  {p}: R restarts it on the seat"),
+                        Style::new().fg(Color::Yellow),
+                    )));
                 }
             }
         }
-        out.push(Line::default());
-        let mine: Vec<&ps::Session> = sessions_of(c, &s.name).collect();
-        if let Some(why) = &c.snap.unlisted {
-            out.push(section("CLI sessions"));
-            out.push(unknown(why));
-            return out;
-        }
-        out.push(section(&format!("CLI sessions ({})", mine.len())));
-        if mine.is_empty() {
-            out.push(hint("  none running"));
-        }
-        for x in mine {
-            out.push(Line::from(vec![
-                Span::raw(format!("  pid {:<7} {:>4}m  ", x.pid, x.minutes)),
-                Span::raw(x.cwd.as_deref().map_or_else(|| "?".into(), paths::contract)),
-                Span::styled(
-                    x.preset
-                        .as_deref()
-                        .map_or(String::new(), |p| format!("  {p}")),
-                    dim(),
-                ),
-            ]));
-        }
-        out
     }
-
-    fn actions(&self, c: &Ctx, id: Option<&ItemId>) -> Vec<Action> {
-        if id == Some(&ItemId::App) {
-            return app_actions(c);
-        }
-        let Some(s) = id.and_then(|id| seat(c, id)) else {
-            return Vec::new();
-        };
-        let name = s.name.clone();
-        let dir = term_dir(c, &name);
-        let term = Action::new(
-            't',
-            format!("terminal in {}", paths::contract(&dir)),
-            Cmd::Run {
-                seat: name.clone(),
-                act: Act::Term(dir),
-            },
-        );
-        if s.agent != Agent::Claude {
-            let why = format!("seat '{name}' runs Codex, which has no desktop app here");
-            return vec![
-                term,
-                Action::refuse('d', why.clone()),
-                Action::refuse('x', why.clone()),
-                Action::refuse('R', why),
-            ];
-        }
-        let run = |act| Cmd::Run {
-            seat: name.clone(),
-            act,
-        };
-        let Some(pid) = desktop_of(c, s).map(|d| d.pid) else {
-            return vec![
-                Action::new('d', "start desktop", run(Act::Desktop)),
-                term,
-                Action::refuse(
-                    'x',
-                    if c.snap.unlisted.is_some() {
-                        format!("whether seat '{name}' desktop runs is unknown")
-                    } else {
-                        format!("seat '{name}' desktop isn't running")
-                    },
-                ),
-                // Nothing runs: a restart is a start.
-                Action {
-                    hidden: true,
-                    ..Action::new('R', "restart desktop", run(Act::Desktop))
-                },
-            ];
-        };
-        let ask = |verb: &str, key: char, act| Cmd::Confirm {
-            ask: format!(
-                "{verb} seat '{name}' desktop (pid {pid})? Its Code sessions stop, as with Cmd-Q. {key} again or y \
-                 does it, n doesn't"
+    out.push(Line::default());
+    let mine: Vec<&ps::Session> = sessions_of(c, &s.name).collect();
+    if let Some(why) = &c.snap.unlisted {
+        out.push(section("CLI sessions"));
+        out.push(unknown(why));
+        return out;
+    }
+    out.push(section(&format!("CLI sessions ({})", mine.len())));
+    if mine.is_empty() {
+        out.push(hint("  none running"));
+    }
+    for x in mine {
+        out.push(Line::from(vec![
+            Span::raw(format!("  pid {:<7} {:>4}m  ", x.pid, x.minutes)),
+            Span::raw(x.cwd.as_deref().map_or_else(|| "?".into(), paths::contract)),
+            Span::styled(
+                x.preset
+                    .as_deref()
+                    .map_or(String::new(), |p| format!("  {p}")),
+                dim(),
             ),
-            key,
-            yes: Box::new(run(act)),
-        };
-        vec![
+        ]));
+    }
+    out
+}
+
+/// Starting, stopping and opening what runs on the seat. The first is the default.
+pub fn actions(c: &Ctx, s: &Seat) -> Vec<Action> {
+    let name = s.name.clone();
+    let dir = term_dir(c, &name);
+    let term = Action::new(
+        't',
+        format!("terminal in {}", paths::contract(&dir)),
+        Cmd::Run {
+            seat: name.clone(),
+            act: Act::Term(dir),
+        },
+    );
+    if s.agent != Agent::Claude {
+        let why = format!("seat '{name}' runs Codex, which has no desktop app here");
+        return vec![
+            term,
+            Action::refuse('d', why.clone()),
+            Action::refuse('x', why.clone()),
+            Action::refuse('R', why),
+        ];
+    }
+    let run = |act| Cmd::Run {
+        seat: name.clone(),
+        act,
+    };
+    let Some(pid) = desktop_of(c, s).map(|d| d.pid) else {
+        return vec![
             Action::new('d', "start desktop", run(Act::Desktop)),
             term,
-            Action::new('x', "quit desktop", ask("quit", 'x', Act::Quit)),
-            Action::new('R', "restart desktop", ask("restart", 'R', Act::Restart)),
-        ]
-    }
+            Action::refuse(
+                'x',
+                if c.snap.unlisted.is_some() {
+                    format!("whether seat '{name}' desktop runs is unknown")
+                } else {
+                    format!("seat '{name}' desktop isn't running")
+                },
+            ),
+            // Nothing runs: a restart is a start.
+            Action {
+                hidden: true,
+                ..Action::new('R', "restart desktop", run(Act::Desktop))
+            },
+        ];
+    };
+    let ask = |verb: &str, key: char, act| Cmd::Confirm {
+        ask: format!(
+            "{verb} seat '{name}' desktop (pid {pid})? Its Code sessions stop, as with Cmd-Q. {key} again or y \
+                 does it, n doesn't"
+        ),
+        key,
+        yes: Box::new(run(act)),
+    };
+    vec![
+        Action::new('d', "start desktop", run(Act::Desktop)),
+        term,
+        Action::new('x', "quit desktop", ask("quit", 'x', Act::Quit)),
+        Action::new('R', "restart desktop", ask("restart", 'R', Act::Restart)),
+    ]
 }

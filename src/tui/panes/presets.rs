@@ -1,4 +1,4 @@
-use super::super::model::{Action, Cmd, Ctx, Drop, Item, ItemId, Pane, Target};
+use super::super::model::{Action, Cmd, Control, Ctx, Drop, Field, Item, ItemId, Pane, Target};
 use super::super::widgets::{ACCENT, bold, dim, flag, hint, section};
 use crate::catalog;
 use crate::draft::Draft;
@@ -37,7 +37,8 @@ impl Pane for Presets {
                     id: ItemId::Preset(p.name.clone()),
                     line: Line::from(vec![
                         Span::raw(format!("{} ", flag(p.enabled))),
-                        Span::styled(format!("{:<10}", p.name), bold()),
+                        // One space at least after the name, however long: "housekeeping" is 12.
+                        Span::styled(format!("{:<13}", p.name), bold()),
                         Span::styled(format!("{:<10}", p.profiles.join("+")), dim()),
                         Span::styled(
                             if exp { "exp" } else { "" },
@@ -108,16 +109,43 @@ impl Pane for Presets {
         let Some(p) = id.and_then(|id| preset(c, id)) else {
             return Vec::new();
         };
+        vec![Action::new(
+            'e',
+            "edit settings",
+            Cmd::EditPreset(p.name.clone()),
+        )]
+    }
+
+    fn fields(&self, c: &Ctx, id: &ItemId) -> Vec<Field> {
+        let Some(p) = preset(c, id) else {
+            return Vec::new();
+        };
         vec![
-            Action::new(
-                ' ',
-                if p.enabled { "turn off" } else { "turn on" },
-                Cmd::Do(Intent::PresetOn {
-                    preset: p.name.clone(),
-                    on: !p.enabled,
-                }),
+            Field::new(
+                "enabled",
+                if p.enabled { "yes" } else { "no" },
+                Control::Toggle {
+                    on: p.enabled,
+                    cmd: Cmd::Do(Intent::PresetOn {
+                        preset: p.name.clone(),
+                        on: !p.enabled,
+                    }),
+                },
+            )
+            .key(' '),
+            Field::new(
+                "settings",
+                if p.profiles.is_empty() {
+                    "own settings".to_string()
+                } else {
+                    format!("profiles {}", p.profiles.join(", "))
+                },
+                Control::Buttons(vec![Action::new(
+                    'e',
+                    "edit",
+                    Cmd::EditPreset(p.name.clone()),
+                )]),
             ),
-            Action::new('e', "edit settings", Cmd::EditPreset(p.name.clone())),
         ]
     }
 

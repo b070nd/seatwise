@@ -14,9 +14,10 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-`./build.sh` builds `./seat` from the working tree (release profile). `./build.sh tag` builds the tag on HEAD into
-`dist/` and refuses a working tree with changes or a tag that doesn't match `Cargo.toml`. `scripts/install.sh` installs
-a release, `main` or the checkout as your `seat` (`--help` lists how).
+`./build.sh` builds the latest release and installs it as your `seat`; `./build.sh 0.18.1` a given release, `main`
+origin's main, `.` the checkout (`--help` lists how; `scripts/install.sh` does the work). `./build.sh dev` only builds
+`./seat` from the working tree (release profile). `./build.sh tag` builds the tag on HEAD into `dist/` and refuses a
+working tree with changes or a tag that doesn't match `Cargo.toml`.
 
 CI runs the same checks on Linux, macOS and Windows, plus `cargo audit` and `cargo package`.
 

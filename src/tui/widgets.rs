@@ -6,6 +6,21 @@ use ratatui::text::{Line, Span};
 
 pub const ACCENT: Color = Color::Cyan;
 
+/// A button or a control's value: raised from the background, lit while hovered or in focus; `on` for a switch
+/// that is on.
+pub fn button(hot: bool, on: bool) -> Style {
+    if hot {
+        Style::new()
+            .fg(Color::Black)
+            .bg(ACCENT)
+            .add_modifier(Modifier::BOLD)
+    } else if on {
+        Style::new().fg(Color::Black).bg(Color::Green)
+    } else {
+        Style::new().fg(Color::White).bg(Color::Indexed(238))
+    }
+}
+
 pub fn flag(on: bool) -> &'static str {
     if on { "■" } else { "□" }
 }
@@ -29,15 +44,6 @@ pub fn dim() -> Style {
 
 pub fn bold() -> Style {
     Style::new().add_modifier(Modifier::BOLD)
-}
-
-/// The value after `now` in `all`, wrapping; the first when `now` isn't there.
-pub fn cycle<'a>(all: &[&'a str], now: &str) -> &'a str {
-    let i = all
-        .iter()
-        .position(|x| *x == now)
-        .map_or(0, |i| (i + 1) % all.len());
-    all[i]
 }
 
 pub fn fact_line(f: &Fact) -> Line<'static> {

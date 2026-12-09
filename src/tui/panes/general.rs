@@ -1,5 +1,5 @@
-use super::super::model::{Action, Cmd, Ctx, Item, ItemId, Pane};
-use super::super::widgets::{cycle, flag, lines};
+use super::super::model::{Action, Cmd, Control, Ctx, Field, Item, ItemId, Pane};
+use super::super::widgets::{flag, lines};
 use crate::config::Apply;
 use crate::intent::{Intent, Val};
 use ratatui::text::Line;
@@ -52,38 +52,59 @@ impl Pane for General {
         )
     }
 
-    fn actions(&self, c: &Ctx, id: Option<&ItemId>) -> Vec<Action> {
-        let cfg = c.cfg;
+    fn actions(&self, _c: &Ctx, id: Option<&ItemId>) -> Vec<Action> {
         let run = Action::new('r', "run sentinel now", Cmd::Sentinel);
         let Some(ItemId::Setting(i)) = id else {
             return vec![run];
         };
-        let change = match i {
-            0 => set(&["sentinel"], "enabled", Val::Bool(!cfg.sentinel.enabled)),
-            1 => set(
-                &["sentinel"],
-                "interval",
-                Val::Str(cycle(&INTERVALS, &cfg.sentinel.interval).into()),
-            ),
-            2 => set(&["sentinel"], "notify", Val::Bool(!cfg.sentinel.notify)),
-            3 => set(
-                &[],
-                "preset_apply",
-                Val::Str(
-                    if cfg.preset_apply == Apply::Session {
-                        "project"
-                    } else {
-                        "session"
-                    }
-                    .into(),
-                ),
-            ),
-            _ => set(
-                &[],
-                "enforcement",
-                Val::Str(cycle(&["off", "warn", "strict"], cfg.enforcement.as_str()).into()),
-            ),
+        // The setting's row is its field: space or enter changes it there.
+        vec![Action::new(' ', "change", Cmd::Field(*i)), run]
+    }
+
+    /// Every setting, in the order of the rows.
+    fn fields(&self, c: &Ctx, _id: &ItemId) -> Vec<Field> {
+        let cfg = c.cfg;
+        let toggle = |label: &str, on: bool, key: &str| {
+            Field::new(
+                label,
+                if on { "on" } else { "off" },
+                Control::Toggle {
+                    on,
+                    cmd: set(&["sentinel"], key, Val::Bool(!on)),
+                },
+            )
         };
-        vec![Action::new(' ', "change", change), run]
+        let mut intervals: Vec<String> = INTERVALS.iter().map(|s| s.to_string()).collect();
+        if !intervals.contains(&cfg.sentinel.interval) {
+            intervals.push(cfg.sentinel.interval.clone());
+        }
+        vec![
+            toggle("sentinel on start", cfg.sentinel.enabled, "enabled"),
+            Field::choice(
+                "sentinel interval",
+                cfg.sentinel.interval.clone(),
+                intervals.into_iter().map(|v| {
+                    let cmd = set(&["sentinel"], "interval", Val::Str(v.clone()));
+                    (v, cmd)
+                }),
+            ),
+            toggle("notifications", cfg.sentinel.notify, "notify"),
+            Field::choice(
+                "presets apply",
+                cfg.preset_apply.as_str(),
+                [Apply::Session, Apply::Project].map(|a| {
+                    (
+                        a.as_str().to_string(),
+                        set(&[], "preset_apply", Val::Str(a.as_str().into())),
+                    )
+                }),
+            ),
+            Field::choice(
+                "enforcement",
+                cfg.enforcement.as_str(),
+                ["off", "warn", "strict"]
+                    .map(|v| (v.to_string(), set(&[], "enforcement", Val::Str(v.into())))),
+            ),
+        ]
     }
 }

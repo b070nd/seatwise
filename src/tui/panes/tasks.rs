@@ -1,5 +1,5 @@
 use super::super::input::{Prompt, Then};
-use super::super::model::{Action, Cmd, Ctx, Drop, Item, ItemId, Pane, Target};
+use super::super::model::{Action, Cmd, Control, Ctx, Drop, Field, Item, ItemId, Pane, Target};
 use super::super::widgets::{badge, bold, dim, fact, hint, section};
 use crate::board::{Status, Task};
 use crate::intent::Intent;
@@ -139,18 +139,44 @@ impl Pane for Tasks {
                 }),
             ));
         }
-        if t.status != Status::Done {
-            out.push(Action::new(
-                'h',
-                "hand to…",
-                Cmd::Ask(Prompt::new(
-                    format!("hand task {} to (a seat, a role, #topic or *)", t.id),
-                    t.to.clone(),
-                    Then::Reassign { id: t.id.clone() },
-                )),
-            ));
-        }
         out
+    }
+
+    fn fields(&self, c: &Ctx, id: &ItemId) -> Vec<Field> {
+        let Some(t) = task(c, id) else {
+            return Vec::new();
+        };
+        let status = Field::new("status", t.status.as_str(), Control::Show);
+        if t.status == Status::Done {
+            return vec![status, Field::new("to", t.to.clone(), Control::Show)];
+        }
+        let reassign = |to: &str| {
+            Cmd::Do(Intent::Reassign {
+                id: t.id.clone(),
+                to: to.into(),
+            })
+        };
+        let mut options: Vec<(String, Cmd)> = c
+            .cfg
+            .seats
+            .iter()
+            .map(|s| s.name.clone())
+            .chain(c.cfg.roles.keys().cloned())
+            .chain(["*".to_string()])
+            .map(|to| {
+                let cmd = reassign(&to);
+                (to, cmd)
+            })
+            .collect();
+        options.push((
+            "other…".into(),
+            Cmd::Ask(Prompt::new(
+                format!("hand task {} to (a seat, a role, #topic or *)", t.id),
+                t.to.clone(),
+                Then::Reassign { id: t.id.clone() },
+            )),
+        ));
+        vec![status, Field::choice("to", t.to.clone(), options).key('h')]
     }
 
     fn drops(&self, c: &Ctx, id: &ItemId) -> Vec<Drop> {

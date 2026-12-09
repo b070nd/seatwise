@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
+    /// The seats and what runs on them: the desktop app and CLI sessions.
     Seats,
-    Running,
     Team,
     Tasks,
     Requests,
@@ -24,9 +24,8 @@ pub enum Tab {
     General,
 }
 
-pub const TABS: [Tab; 11] = [
+pub const TABS: [Tab; 10] = [
     Tab::Seats,
-    Tab::Running,
     Tab::Team,
     Tab::Tasks,
     Tab::Requests,
@@ -59,7 +58,7 @@ pub enum ItemId {
         seat: String,
     },
     Suggestion(usize),
-    /// The desktop app itself: its version, a waiting update, windows without a seat (Running tab).
+    /// The desktop app itself: its version, a waiting update, windows without a seat (Seats tab).
     App,
 }
 
@@ -132,6 +131,8 @@ pub enum Cmd {
     Sentinel,
     EditPreset(String),
     Select(ItemId),
+    /// Change field `i` of the selected item in place: flip a toggle, list a choice's values, type its text.
+    Field(usize),
     Say(String),
     /// Offer a choice of actions, as a menu.
     Choose(Vec<Action>),
@@ -140,6 +141,76 @@ pub enum Cmd {
     Write,
     /// Quit, whatever is unsaved.
     Quit,
+}
+
+/// A value of the selected item that is changed where it is shown, at the top of its card.
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub label: String,
+    /// What it is now, as shown.
+    pub value: String,
+    /// The key that changes it from anywhere in the tab (it also shows in the action bar).
+    pub key: Option<char>,
+    pub control: Control,
+}
+
+impl Field {
+    pub fn new(label: impl Into<String>, value: impl Into<String>, control: Control) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            key: None,
+            control,
+        }
+    }
+
+    pub fn key(mut self, key: char) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// A field whose values are `options`, each `(label, cmd)`; the one labelled like the value is marked.
+    pub fn choice(
+        label: impl Into<String>,
+        value: impl Into<String>,
+        options: impl IntoIterator<Item = (String, Cmd)>,
+    ) -> Self {
+        let value = value.into();
+        let options = options
+            .into_iter()
+            .map(|(label, cmd)| Opt {
+                current: label == value,
+                label,
+                cmd,
+            })
+            .collect();
+        Self::new(label, value, Control::Choice(options))
+    }
+}
+
+/// How a field is changed.
+#[derive(Debug, Clone)]
+pub enum Control {
+    /// On or off: a click flips it.
+    Toggle { on: bool, cmd: Cmd },
+    /// One of a list: a click lists them.
+    Choice(Vec<Opt>),
+    /// Typed: a click asks, with the value as it is.
+    Text(super::input::Prompt),
+    /// Things done to it, each a button.
+    Buttons(Vec<Action>),
+    /// Not changed from here; a click says why.
+    Locked(String),
+    /// Only shown.
+    Show,
+}
+
+/// A value a choice can take.
+#[derive(Debug, Clone)]
+pub struct Opt {
+    pub label: String,
+    pub current: bool,
+    pub cmd: Cmd,
 }
 
 /// What is being dragged.
@@ -196,6 +267,10 @@ pub trait Pane {
         Vec::new()
     }
     fn card(&self, c: &Ctx, id: &ItemId) -> Vec<Line<'static>>;
+    /// The values of the item that are changed in place, shown above its card.
+    fn fields(&self, _c: &Ctx, _id: &ItemId) -> Vec<Field> {
+        Vec::new()
+    }
     fn card_title(&self, _c: &Ctx, _id: &ItemId) -> (String, Color) {
         (" details ".into(), super::widgets::ACCENT)
     }

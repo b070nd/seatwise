@@ -108,9 +108,9 @@ Or download a prebuilt binary for Linux, macOS or Windows (x86_64 and arm64) fro
 [releases page](https://github.com/b070nd/seatwise/releases) and put `seat` on your `PATH`. Each release has
 `checksums.txt` and build provenance (`gh attestation verify <archive> -R b070nd/seatwise`).
 
-To update, run the same command again, or download the newer release. From a checkout, `scripts/install.sh` builds and
-installs the latest release (`scripts/install.sh 0.16.1` a given one, `main` the unreleased main, `.` the checkout as it
-is) and refreshes the seats' skills.
+To update, run the same command again, or download the newer release. From a checkout, `./build.sh` builds and installs
+the latest release (`./build.sh 0.18.1` a given one, `main` the unreleased main, `.` the checkout as it is) and
+refreshes the seats' skills.
 
 ## Get started in two minutes
 
@@ -229,10 +229,11 @@ seat log                 # what the guard stepped in on
 seat tui
 ```
 
-Seats, running sessions, the team, tasks, requests, the vault, projects, presets and more, one tab each. Click,
-scroll, right-click a row for its menu, or drag a row onto a target. For example, drag a vault entry onto a seat to
-grant it, or a task onto a role to hand it over. Press `?` for every key. `w` writes your changes and keeps the
-config's comments.
+Seats and what runs on them, the team, tasks, requests, the vault, projects, presets and more, one tab each. What
+can be changed is changed where it is shown: click a switch to flip it, a value to pick another from its list, a button
+to do it (or `tab` to it and press enter). Right-click a row for its menu, or drag a row onto a target. For example,
+drag a vault entry onto a seat to grant it, or a task onto a role to hand it over. Press `?` for every key. `w` writes
+your changes and keeps the config's comments.
 
 ### Presets for your folders
 

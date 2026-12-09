@@ -1,7 +1,7 @@
 //! The Team tab: the org chart. The team, its roles in the order work reaches them (the Markov chain of the board,
 //! `flow`), each role's seats, and what the chain suggests. Space switches the selected part on or off.
 
-use super::super::model::{Action, Cmd, Ctx, Drop, Item, ItemId, Pane};
+use super::super::model::{Action, Cmd, Control, Ctx, Drop, Field, Item, ItemId, Pane};
 use super::super::widgets::{badge, bar, bold, color, dim, dot, fact, hint, section};
 use crate::blueprint::{self, Shape};
 use crate::flow::{self, Flow, Node};
@@ -204,43 +204,20 @@ impl Pane for Team {
             return vec![Action::new('i', "set up a team", Cmd::Choose(shapes(c)))];
         }
         match id {
-            Some(ItemId::Team) => {
-                let on = c.cfg.team.enabled;
-                vec![Action::new(
-                    ' ',
-                    if on {
-                        "turn the team off"
-                    } else {
-                        "turn the team on"
-                    },
-                    Cmd::Do(Intent::TeamOn { on: !on }),
-                )]
-            }
-            Some(ItemId::Role(r)) => {
-                let on = c.cfg.roles.get(r).is_some_and(|x| x.enabled);
-                vec![Action::new(
-                    ' ',
-                    if on { "turn off" } else { "turn on" },
-                    Cmd::Do(Intent::RoleOn {
-                        role: r.clone(),
-                        on: !on,
-                    }),
-                )]
-            }
             Some(ItemId::Member { seat, .. }) => {
                 let paused = c.snap.paused.contains_key(seat);
-                let cmd = Cmd::Do(Intent::Pause {
-                    seat: seat.clone(),
-                    paused: !paused,
-                });
                 let label = if paused { "resume" } else { "pause" };
-                vec![
-                    Action::new(' ', label, cmd.clone()),
-                    Action {
-                        hidden: true,
-                        ..Action::new('p', label, cmd)
-                    },
-                ]
+                vec![Action {
+                    hidden: true,
+                    ..Action::new(
+                        'p',
+                        label,
+                        Cmd::Do(Intent::Pause {
+                            seat: seat.clone(),
+                            paused: !paused,
+                        }),
+                    )
+                }]
             }
             Some(ItemId::Suggestion(i)) => match flow_of(c)
                 .suggestions
@@ -250,6 +227,51 @@ impl Pane for Team {
                 Some(intent) => vec![Action::new('a', "apply", Cmd::Do(intent))],
                 None => vec![Action::refuse('a', "not one change: do it by hand")],
             },
+            _ => Vec::new(),
+        }
+    }
+
+    fn fields(&self, c: &Ctx, id: &ItemId) -> Vec<Field> {
+        let toggle = |label: &str, on: bool, cmd: Cmd| {
+            Field::new(
+                label,
+                if on { "yes" } else { "no" },
+                Control::Toggle { on, cmd },
+            )
+            .key(' ')
+        };
+        match id {
+            ItemId::Team => {
+                let on = c.cfg.team.enabled;
+                vec![toggle("enabled", on, Cmd::Do(Intent::TeamOn { on: !on }))]
+            }
+            ItemId::Role(r) => {
+                let on = c.cfg.roles.get(r).is_some_and(|x| x.enabled);
+                vec![toggle(
+                    "enabled",
+                    on,
+                    Cmd::Do(Intent::RoleOn {
+                        role: r.clone(),
+                        on: !on,
+                    }),
+                )]
+            }
+            ItemId::Member { seat, .. } => {
+                let paused = c.snap.paused.contains_key(seat);
+                vec![toggle(
+                    "paused",
+                    paused,
+                    Cmd::Do(Intent::Pause {
+                        seat: seat.clone(),
+                        paused: !paused,
+                    }),
+                )]
+            }
+            ItemId::Suggestion(_) => vec![Field::new(
+                "suggestion",
+                "",
+                Control::Buttons(self.actions(c, Some(id))),
+            )],
             _ => Vec::new(),
         }
     }
