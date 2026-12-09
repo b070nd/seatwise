@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- serde 1.0.230: the 1.0.229 in the lock was yanked from crates.io.
 - `seat tui`: the desktop app's row said "up to date" when the updater only had nothing downloaded; seatwise doesn't
   ask for the latest version. It says "no update downloaded" now, and the card says what it reads.
 
