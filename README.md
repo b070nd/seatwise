@@ -229,8 +229,8 @@ seat log                 # what the guard stepped in on
 seat tui
 ```
 
-Seats and what runs on them, the team, tasks, requests, the vault, projects, presets and more, one tab each. What
-can be changed is changed where it is shown: click a switch to flip it, a value to pick another from its list, a button
+Seats and what runs on them, the team, tasks, requests, the vault, projects and more, one tab each; the general
+settings and the presets are sections of the Settings tab. What can be changed is changed where it is shown: click a switch to flip it, a value to pick another from its list, a button
 to do it (or `tab` to it and press enter). Right-click a row for its menu, or drag a row onto a target. For example,
 drag a vault entry onto a seat to grant it, or a task onto a role to hand it over. Press `?` for every key. `w` writes
 your changes and keeps the config's comments.
