@@ -10878,3 +10878,235 @@ fn a_claim_made_while_processes_cannot_be_listed_records_nobody() {
     // With the tool server gone too, nothing is left to finish it.
     assert_eq!(task_json(&e, &id)["status"], "failed");
 }
+
+#[cfg(unix)]
+#[test]
+fn vault_values_follow_the_seat_the_project_and_its_environment() {
+    let e = team_env();
+    let server = e.home.join("fake-server");
+    executable(&server, "#!/bin/sh\necho \"T=$T R=$*\"\n");
+    let cfg = read(&e.config).replace(
+        "path = \"~/proj-b\"\n        owner = \"b\"",
+        "path = \"~/proj-b\"\n        owner = \"b\"\n        env = \"production\"",
+    );
+    assert!(cfg.contains("env = \"production\""), "the fixture changed");
+    fs::write(
+        &e.config,
+        format!(
+            "{cfg}\n[vault.TOKEN]\ngrant = [\"dev\"]\n[vault.tools]\nkind = \"connector\"\ncommand = \"{}\"\nargs = [\"${{REGION}}\"]\nenv = {{ T = \"${{TOKEN}}\" }}\ngrant = [\"dev\"]\n",
+            server.display()
+        ),
+    )
+    .unwrap();
+    let piped = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = e
+            .seat("", args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{input}").unwrap();
+        child.wait_with_output().unwrap()
+    };
+    ok(&piped(&["vault", "set", "TOKEN"], "shared"));
+    // A scope by its readable name: seat, project and environment. It is made on first use.
+    let set = piped(
+        &["vault", "set", "TOKEN", "--scope", "b:proj-b:production"],
+        "prod",
+    );
+    ok(&set);
+    assert!(text(&set).contains("b:proj-b:production"), "{}", text(&set));
+    ok(&e
+        .seat(
+            "",
+            &[
+                "vault",
+                "set",
+                "REGION",
+                "--scope",
+                "*:*:production",
+                "--value",
+                "eu-prod",
+            ],
+        )
+        .output()
+        .unwrap());
+    let written = read(&e.config);
+    let refs: Vec<&str> = written
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("ref = \""))
+        .collect();
+    assert_eq!(refs.len(), 2, "one internal reference per scope: {written}");
+    assert!(
+        refs.iter().all(|r| r.len() <= 7 && r.starts_with('#')),
+        "{refs:?}"
+    );
+    assert_ne!(refs[0], refs[1]);
+    assert!(
+        !written.contains("prod\n") || !written.contains("\"prod\""),
+        "a secret stays out"
+    );
+    // Setting it again reuses the scope.
+    ok(&piped(
+        &["vault", "set", "TOKEN", "--scope", "b:proj-b:production"],
+        "prod2",
+    ));
+    assert_eq!(read(&e.config).matches("ref = \"#").count(), 2);
+    let list = e.seat("", &["vault", "list"]).output().unwrap();
+    assert!(
+        text(&list).contains("b:proj-b:production"),
+        "{}",
+        text(&list)
+    );
+
+    // In the project, the most specific value wins; elsewhere the seat's own or the shared one.
+    let run = |dir: &str| {
+        text(
+            &e.seat(dir, &["vault", "run", "tools", "--seat", "b"])
+                .output()
+                .unwrap(),
+        )
+        .trim()
+        .to_string()
+    };
+    assert_eq!(run("proj-b"), "T=prod2 R=eu-prod");
+    assert_eq!(run(""), "T=shared R=us");
+
+    // Revealing a secret is for the person at the keyboard.
+    let shown = e
+        .seat(
+            "",
+            &["vault", "reveal", "TOKEN", "--scope", "b:proj-b:production"],
+        )
+        .output()
+        .unwrap();
+    assert_eq!(text(&shown).trim(), "prod2");
+    let agent = e
+        .seat("", &["vault", "reveal", "TOKEN"])
+        .env("SEATWISE_SEAT", "b")
+        .output()
+        .unwrap();
+    assert!(
+        !agent.status.success() && !text(&agent).contains("shared"),
+        "{}",
+        text(&agent)
+    );
+
+    // A .env comes in: secrets by default, placeholders when asked.
+    fs::write(
+        e.home.join("in.env"),
+        "# from the old host\nexport API_URL=\"https://api\"\nDB_PASS='p w'\n\nEMPTY=\n",
+    )
+    .unwrap();
+    let imp = e
+        .seat(
+            "",
+            &[
+                "vault",
+                "import",
+                "in.env",
+                "--scope",
+                "b:proj-b:production",
+                "--grant",
+                "dev",
+            ],
+        )
+        .output()
+        .unwrap();
+    ok(&imp);
+    assert!(
+        text(&imp).contains("imported 2") && text(&imp).contains("skipped EMPTY"),
+        "{}",
+        text(&imp)
+    );
+    let secret = e
+        .seat("", &["vault", "set", "API_URL", "--value", "x"])
+        .output()
+        .unwrap();
+    assert!(
+        text(&secret).contains("command line"),
+        "imported as a secret: {}",
+        text(&secret)
+    );
+    let after = read(&e.config);
+    assert!(!after.contains("p w"), "{after}");
+
+    // Pulling writes the project's .env.local: placeholders only, unless --all, which needs it ignored by git.
+    let pull = e.seat("proj-b", &["vault", "pull"]).output().unwrap();
+    ok(&pull);
+    let local = read(&e.home.join("proj-b/.env.local"));
+    assert!(local.contains("REGION=eu-prod"), "{local}");
+    assert!(
+        !local.contains("prod2") && !local.contains("p w"),
+        "{local}"
+    );
+    let all = e
+        .seat("proj-b", &["vault", "pull", "--all"])
+        .output()
+        .unwrap();
+    assert!(
+        !all.status.success() && text(&all).contains("ignore"),
+        "{}",
+        text(&all)
+    );
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(e.home.join("proj-b"))
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    };
+    git(&["init", "-q"]);
+    fs::write(e.home.join("proj-b/.gitignore"), ".env.local\n").unwrap();
+    ok(&e
+        .seat("proj-b", &["vault", "pull", "--all"])
+        .output()
+        .unwrap());
+    let local = read(&e.home.join("proj-b/.env.local"));
+    assert!(
+        local.contains("TOKEN=prod2") && local.contains("DB_PASS=\"p w\""),
+        "{local}"
+    );
+    let agent = e
+        .seat("proj-b", &["vault", "pull", "--all"])
+        .env("SEATWISE_SEAT", "b")
+        .output()
+        .unwrap();
+    assert!(!agent.status.success(), "{}", text(&agent));
+}
+
+#[test]
+fn unlinking_a_project_or_removing_a_seat_takes_its_vault_scopes_along() {
+    let e = team_env();
+    for scope in ["b:*:*", "*:proj-a:*", "*:*:production"] {
+        ok(&e
+            .seat(
+                "",
+                &["vault", "set", "REGION", "--scope", scope, "--value", scope],
+            )
+            .output()
+            .unwrap());
+    }
+    assert_eq!(read(&e.config).matches("[[scope]]").count(), 3);
+    ok(&e
+        .seat("", &["unlink", &p(&e.home.join("proj-a"))])
+        .output()
+        .unwrap());
+    let after = read(&e.config);
+    assert_eq!(after.matches("[[scope]]").count(), 2, "{after}");
+    assert!(!after.contains("*:proj-a:*"), "its value went too: {after}");
+    ok(&e.seat("", &["remove", "b", "--yes"]).output().unwrap());
+    let after = read(&e.config);
+    assert_eq!(after.matches("[[scope]]").count(), 1, "{after}");
+    assert!(
+        after.contains("*:*:production") && !after.contains("b:*:*"),
+        "{after}"
+    );
+    ok(&e.seat("", &["vault", "list"]).output().unwrap());
+}

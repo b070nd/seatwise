@@ -189,6 +189,23 @@ impl Pane for Projects {
                 }),
             )
             .key('l'),
+            // The environment its sessions get vault values for.
+            Field::choice(
+                "environment",
+                c.cfg
+                    .folders
+                    .iter()
+                    .find(|f| paths::expand(&f.path) == folder)
+                    .map_or(crate::vault::DEFAULT_ENV, crate::vault::env_of)
+                    .to_string(),
+                crate::vault::environments(c.cfg).into_iter().map(|env| {
+                    let cmd = Cmd::Do(Intent::FolderEnv {
+                        folder: folder.clone(),
+                        env: (env != crate::vault::DEFAULT_ENV).then(|| env.clone()),
+                    });
+                    (env, cmd)
+                }),
+            ),
         ]
     }
 }

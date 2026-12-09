@@ -98,6 +98,8 @@ pub struct App {
     pub job: Option<Job>,
     /// What the running or last job said, line by line.
     run_log: Vec<String>,
+    /// Values shown on request, and since when.
+    revealed: Option<(model::Revealed, Instant)>,
     /// This process's parents (see [`desktop::ancestors`]); `None`: unknown.
     pub ancestors: Option<Vec<u32>>,
     exe: PathBuf,
@@ -150,6 +152,7 @@ impl App {
             live,
             job: None,
             run_log: Vec::new(),
+            revealed: None,
             ancestors: if live {
                 desktop::ancestors()
             } else {
@@ -214,6 +217,11 @@ impl App {
             },
             run_log: &self.run_log,
             running_job: self.job.is_some(),
+            revealed: self
+                .revealed
+                .as_ref()
+                .filter(|(_, at)| at.elapsed() < model::REVEAL_FOR)
+                .map(|(r, _)| r),
         }
     }
 
@@ -586,6 +594,7 @@ impl App {
                 true
             }
             Cmd::Seq(cmds) => cmds.into_iter().all(|c| self.exec(c)),
+            Cmd::Reveal(name) => self.reveal(&name),
             Cmd::Write => match self.write() {
                 Ok(()) => {
                     self.dirty = false;
@@ -608,6 +617,49 @@ impl App {
             Cmd::Quit => {
                 self.quit = true;
                 true
+            }
+        }
+    }
+
+    /// Read an entry's values for the card: the shared one, the seats' and the scopes'. For the person at the
+    /// keyboard only; the keychain may ask first.
+    fn reveal(&mut self, name: &str) -> bool {
+        if self.from_session {
+            self.msg = "the vault is managed by a person, not from a session".into();
+            return false;
+        }
+        if let Some(log) = self.recorded.as_mut() {
+            log.push(format!("reveal {name}"));
+            self.msg = format!("reveal {name}");
+            return true;
+        }
+        let Some(e) = self.cfg.vault.get(name) else {
+            return false;
+        };
+        let read = || -> Result<Vec<(String, String)>> {
+            let mut holders: Vec<Option<String>> = vec![None];
+            holders.extend(crate::vault::held_by(e, name)?.into_iter().map(Some));
+            let mut out = Vec::new();
+            for h in holders {
+                if let Some(v) = crate::vault::reveal(&self.cfg, name, h.as_deref())? {
+                    out.push((crate::vault::holder_label(&self.cfg, h.as_deref()), v));
+                }
+            }
+            Ok(out)
+        };
+        match read() {
+            Ok(values) => {
+                self.msg = format!(
+                    "{name}: {} value(s) shown for {}s",
+                    values.len(),
+                    model::REVEAL_FOR.as_secs()
+                );
+                self.revealed = Some(((name.to_string(), values), Instant::now()));
+                true
+            }
+            Err(e) => {
+                self.msg = format!("couldn't read {name}: {}", said(&e));
+                false
             }
         }
     }
@@ -1489,6 +1541,13 @@ pub fn run(exe: &Path) -> Result<()> {
             // A job running: the throbber turns, and what it says shows as it comes.
             if app.job.is_some() {
                 wait = wait.min(std::time::Duration::from_millis(100));
+            }
+            // A revealed value goes when its time is up, without waiting for a key.
+            if let Some((_, at)) = &app.revealed {
+                match model::REVEAL_FOR.checked_sub(at.elapsed()) {
+                    Some(left) => wait = wait.min(left + std::time::Duration::from_millis(50)),
+                    None => app.revealed = None,
+                }
             }
             if event::poll(wait)? {
                 // Take what is queued (a mouse sweep is many events) before drawing again.

@@ -66,13 +66,35 @@ impl Pane for Vault {
                 } else {
                     Health::Good
                 };
+                // KEY = value, as a table of variables shows it: a secret masked, a connector by its kind.
+                let shown = match e.kind {
+                    Kind::Secret => "••••••••".to_string(),
+                    Kind::Placeholder => view::short_path(e.value.as_deref().unwrap_or("-"), 12),
+                    Kind::Connector => "connector".to_string(),
+                };
+                let scoped = c
+                    .cfg
+                    .scopes
+                    .iter()
+                    .filter(|s| {
+                        e.values.contains_key(&s.reference) || c.snap.scoped(name, &s.reference)
+                    })
+                    .count();
                 Item {
                     id: ItemId::Vault(name.clone()),
                     line: Line::from(vec![
                         dot(health),
                         Span::styled(format!("{:<18}", view::short_path(name, 17)), bold()),
-                        Span::styled(format!("{:<12}", e.kind.as_str()), dim()),
+                        Span::styled(format!("{shown:<13}"), dim()),
                         Span::raw(format!("{} seat(s)", seats.len())),
+                        Span::styled(
+                            if scoped > 0 {
+                                format!(" · {scoped} scope(s)")
+                            } else {
+                                String::new()
+                            },
+                            dim(),
+                        ),
                     ]),
                 }
             })
@@ -170,10 +192,54 @@ impl Pane for Vault {
                 "  none: drag it onto a seat or a role, or g grants it",
             ));
         }
-        if e.kind == Kind::Secret {
+        if e.kind != Kind::Connector {
+            out.push(Line::default());
+            out.push(section("values"));
+            let revealed = c.revealed.filter(|(n, _)| n == name).map(|(_, v)| v);
+            let shown = |label: &str, plain: Option<&String>| -> String {
+                if let Some(v) = revealed.and_then(|v| v.iter().find(|(l, _)| l == label)) {
+                    return v.1.clone();
+                }
+                match (e.kind, plain) {
+                    (Kind::Placeholder, Some(v)) => v.clone(),
+                    _ => "••••••••".into(),
+                }
+            };
+            let mut rows: Vec<(String, Option<&String>)> = Vec::new();
+            let shared = match e.kind {
+                Kind::Placeholder => e.value.is_some(),
+                _ => c.snap.has(name, None) == Has::Shared,
+            };
+            if shared {
+                rows.push(("shared".into(), e.value.as_ref()));
+            }
+            for s in &c.cfg.seats {
+                if e.values.contains_key(&s.name)
+                    || (e.kind == Kind::Secret && c.snap.scoped(name, &s.name))
+                {
+                    rows.push((format!("seat '{}'", s.name), e.values.get(&s.name)));
+                }
+            }
+            for sc in &c.cfg.scopes {
+                if e.values.contains_key(&sc.reference) || c.snap.scoped(name, &sc.reference) {
+                    rows.push((crate::vault::label(c.cfg, sc), e.values.get(&sc.reference)));
+                }
+            }
+            if rows.is_empty() {
+                out.push(Line::from(
+                    "  none yet: s sets the shared one, p one for a scope",
+                ));
+            }
+            for (label, plain) in &rows {
+                out.push(Line::from(vec![
+                    Span::raw(format!("  {label:<26}")),
+                    Span::styled(shown(label, *plain), bold()),
+                ]));
+            }
             out.push(Line::default());
             out.push(hint(
-                "  Secret values stay in the keychain and are never shown; connectors get them when they start.",
+                "  A scope is seat:project:environment (* for any); in a project the most specific value wins. \
+                 v reveals secrets for a few seconds; seat vault pull writes a project's .env.local.",
             ));
         }
         out
@@ -181,7 +247,7 @@ impl Pane for Vault {
 
     fn actions(&self, c: &Ctx, id: Option<&ItemId>) -> Vec<Action> {
         if c.from_session {
-            return "nsoxge"
+            return "nsoxgepv"
                 .chars()
                 .map(|k| Action::refuse(k, FROM_SESSION))
                 .collect();
@@ -215,10 +281,22 @@ impl Pane for Vault {
                 new,
                 Action::refuse('s', why),
                 Action::refuse('o', why),
+                Action::refuse('p', why),
+                Action::refuse('v', why),
                 Action::refuse('x', why),
                 Action::refuse('e', why),
             ];
         }
+        let scope = Action::new(
+            'p',
+            "for a scope…",
+            Cmd::Ask(Prompt::new(
+                format!("{name} for (seat:project:environment, * for any)"),
+                String::new(),
+                Then::VaultScope { name: name.clone() },
+            )),
+        );
+        let reveal = Action::new('v', "reveal", Cmd::Reveal(name.clone()));
         let secret = e.kind == Kind::Secret;
         let remove = if secret {
             Cmd::Do(Intent::Secret {
@@ -249,6 +327,8 @@ impl Pane for Vault {
         set.masked = secret;
         vec![
             Action::new('s', "set value", Cmd::Ask(set)),
+            scope,
+            reveal,
             grant,
             Action::new(
                 'o',
@@ -316,8 +396,24 @@ impl Pane for Vault {
             Field::new("value", value, Control::Buttons(pick(&['s', 'x']))),
             Field::new(
                 "own values",
-                format!("{} seat(s)", e.values.len()),
+                format!(
+                    "{} seat(s)",
+                    e.values.keys().filter(|k| !k.starts_with('#')).count()
+                ),
                 Control::Buttons(pick(&['o'])),
+            ),
+            Field::new(
+                "scoped",
+                format!(
+                    "{} scope(s)",
+                    c.cfg
+                        .scopes
+                        .iter()
+                        .filter(|s| e.values.contains_key(&s.reference)
+                            || c.snap.scoped(name, &s.reference))
+                        .count()
+                ),
+                Control::Buttons(pick(&['p', 'v'])),
             ),
             Field::new("granted", granted, Control::Buttons(pick(&['g']))),
         ]);

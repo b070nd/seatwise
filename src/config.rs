@@ -748,6 +748,12 @@ pub struct Config {
         skip_serializing_if = "std::collections::BTreeMap::is_empty"
     )]
     pub vault: std::collections::BTreeMap<String, crate::vault::Entry>,
+    /// The environments a vault value can be scoped to (unset: development, preview and production).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environments: Vec<String>,
+    /// Where a vault value applies: a seat, a project and an environment, by an internal reference.
+    #[serde(default, rename = "scope", skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<crate::vault::Scope>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -833,6 +839,9 @@ pub struct Folder {
     pub path: String,
     /// A seat name, `"any"` or `"none"`.
     pub owner: String,
+    /// The environment its sessions get vault values for (unset: development).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -290,6 +290,10 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         if crate::team::is_member(cfg, n) {
             for (name, e) in crate::vault::of_seat(cfg, n) {
                 let wrong = match crate::vault::has(e, name, Some(n)) {
+                    // Values for some projects or environments only: that is a choice, not a gap.
+                    crate::vault::Has::Missing if crate::vault::scoped_for(cfg, e, name, n) => {
+                        continue;
+                    }
                     crate::vault::Has::Missing => "has no value for it: `seat vault set",
                     crate::vault::Has::Unreadable => {
                         "cannot be looked up, the vault's index is damaged: see `seat vault set"

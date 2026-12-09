@@ -24,6 +24,8 @@ pub struct Snapshot {
     pub presets: Vec<Preset>,
     /// For each vault entry: its shared value (None) and each seat's own.
     pub has: HashMap<(String, Option<String>), Has>,
+    /// Which secrets a seat or scope holds a value of: (entry, holder), never the values.
+    pub held: std::collections::HashSet<(String, String)>,
     pub desktops: Vec<Instance>,
     /// The desktop app's version and its updater's state, read with the processes.
     pub updater: Option<crate::desktop::Updater>,
@@ -48,7 +50,13 @@ impl Snapshot {
         self.projects = crate::view::projects(cfg);
         self.presets = crate::preset::all(cfg);
         self.has.clear();
+        self.held.clear();
         for (name, e) in &cfg.vault {
+            if e.kind == crate::vault::Kind::Secret {
+                for h in crate::vault::held_by(e, name).unwrap_or_default() {
+                    self.held.insert((name.clone(), h));
+                }
+            }
             self.has
                 .insert((name.clone(), None), crate::vault::has(e, name, None));
             for s in &cfg.seats {
@@ -108,5 +116,10 @@ impl Snapshot {
             .get(&(entry.to_string(), seat.map(str::to_string)))
             .copied()
             .unwrap_or(Has::Missing)
+    }
+
+    /// Whether a secret has a value held by a seat or a scope reference.
+    pub fn scoped(&self, entry: &str, holder: &str) -> bool {
+        self.held.contains(&(entry.to_string(), holder.to_string()))
     }
 }

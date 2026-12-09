@@ -231,6 +231,54 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// Add a `[[scope]]` (a vault value's seat, project and environment).
+    pub fn add_scope(&mut self, s: &crate::vault::Scope) {
+        let mut t = Table::new();
+        t["ref"] = value(&s.reference);
+        for (k, v) in [("seat", &s.seat), ("project", &s.project), ("env", &s.env)] {
+            if let Some(v) = v {
+                t[k] = value(v);
+            }
+        }
+        self.tables("scope").push(t);
+    }
+
+    /// Take out the `[[scope]]`s `gone` names, and every vault value they held in the config (a secret's value in
+    /// the keychain is the caller's). Returns their references.
+    pub fn drop_scopes(&mut self, gone: impl Fn(&Table) -> bool) -> Vec<String> {
+        let mut refs = Vec::new();
+        let scopes = self.tables("scope");
+        scopes.retain(|t| {
+            if gone(t) {
+                refs.extend(t.get("ref").and_then(|v| v.as_str()).map(str::to_string));
+                false
+            } else {
+                true
+            }
+        });
+        if scopes.is_empty() {
+            self.doc.remove("scope");
+        }
+        if let Some(vault) = self
+            .doc
+            .get_mut("vault")
+            .and_then(|i| i.as_table_like_mut())
+        {
+            for (_, entry) in vault.iter_mut() {
+                if let Some(values) = entry
+                    .as_table_like_mut()
+                    .and_then(|e| e.get_mut("values"))
+                    .and_then(|i| i.as_table_like_mut())
+                {
+                    for r in &refs {
+                        values.remove(r);
+                    }
+                }
+            }
+        }
+        refs
+    }
+
     /// Add a `[[rule]]`.
     pub fn add_rule(&mut self, from: &str, to: &str, allow: &[&str]) {
         let mut t = Table::new();
@@ -260,6 +308,23 @@ impl ConfigFile {
     /// Set a value at `path` + `key`; `None` removes it (back to the default), and a top-level table it leaves empty
     /// goes too, so turning something off and on again leaves the file as it was.
     pub fn set(&mut self, path: &[&str], key: &str, v: Option<toml_edit::Value>) -> Result<()> {
+        // A table written inline (`values = { b = "us" }`) is changed where it is.
+        if let [parent @ .., last] = path
+            && let Some(inline) = self
+                .table_at(parent)?
+                .get_mut(last)
+                .and_then(|i| i.as_inline_table_mut())
+        {
+            match v {
+                Some(v) => {
+                    inline.insert(key, v);
+                }
+                None => {
+                    inline.remove(key);
+                }
+            }
+            return Ok(());
+        }
         let t = if path.is_empty() {
             self.doc.as_table_mut()
         } else {
@@ -445,8 +510,20 @@ impl ConfigFile {
         self.seat_table_checked(&main)?;
         self.tables("seat")
             .retain(|t| t.get("name").and_then(|v| v.as_str()) != Some(main.as_str()));
-        self.tables("folder")
-            .retain(|t| !named(t.get("owner").and_then(|i| i.as_value())));
+        let mut their_folders = Vec::new();
+        self.tables("folder").retain(|t| {
+            let theirs = named(t.get("owner").and_then(|i| i.as_value()));
+            if theirs {
+                their_folders.extend(t.get("path").and_then(|v| v.as_str()).map(str::to_string));
+            }
+            !theirs
+        });
+        self.drop_scopes(|t| {
+            named(t.get("seat").and_then(|i| i.as_value()))
+                || t.get("project")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|p| their_folders.iter().any(|f| f == p))
+        });
         self.tables("rule").retain(|t| {
             !named(t.get("from").and_then(|i| i.as_value()))
                 && !named(t.get("to").and_then(|i| i.as_value()))
@@ -562,6 +639,32 @@ impl ConfigFile {
         folders.push(t);
     }
 
+    /// Set (or with None remove) a value of the `[[folder]]` for `path`.
+    pub fn set_folder(
+        &mut self,
+        path: &Path,
+        key: &str,
+        v: Option<toml_edit::Value>,
+    ) -> Result<()> {
+        let want = key_string(path);
+        let t = self
+            .tables("folder")
+            .iter_mut()
+            .find(|t| {
+                t.get("path")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|p| key_string(&paths::expand(p)) == want)
+            })
+            .with_context(|| format!("{} isn't a configured folder", paths::contract(path)))?;
+        match v {
+            Some(v) => t[key] = Item::Value(v),
+            None => {
+                t.remove(key);
+            }
+        }
+        Ok(())
+    }
+
     /// Remove a `[role.<name>]` section. Returns whether there was one.
     pub fn remove_role(&mut self, name: &str) -> bool {
         let Some(roles) = self.doc.get_mut("role").and_then(Item::as_table_like_mut) else {
@@ -600,12 +703,29 @@ impl ConfigFile {
         let key = key_string(path);
         let folders = self.tables("folder");
         let before = folders.len();
+        let mut gone = Vec::new();
         folders.retain(|t| {
-            !t.get("path")
-                .and_then(|v| v.as_str())
-                .is_some_and(|p| key_string(&paths::expand(p)) == key)
+            let p = t.get("path").and_then(|v| v.as_str());
+            let it = p.is_some_and(|p| key_string(&paths::expand(p)) == key);
+            if it {
+                gone.extend(p.map(str::to_string));
+            }
+            !it
         });
-        folders.len() != before
+        let removed = folders.len() != before;
+        self.drop_project_scopes(&gone);
+        removed
+    }
+
+    /// The scopes of projects that are no longer configured folders go, with their values.
+    fn drop_project_scopes(&mut self, gone: &[String]) {
+        if !gone.is_empty() {
+            self.drop_scopes(|t| {
+                t.get("project")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|p| gone.iter().any(|g| g == p))
+            });
+        }
     }
 
     /// Remove every folder entry whose folder doesn't exist. Returns the removed paths, as written in the config.
@@ -623,6 +743,7 @@ impl ConfigFile {
                 false
             }
         });
+        self.drop_project_scopes(&removed);
         removed
     }
 }
@@ -630,6 +751,20 @@ impl ConfigFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_goes_into_an_inline_table_as_it_is_written() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("config.toml");
+        std::fs::write(&path, "[[seat]]\nname = \"a\"\nconfig_dir = \"~/.ca\"\n[[seat]]\nname = \"b\"\nconfig_dir = \"~/.cb\"\n[vault.R]\nkind = \"placeholder\"\nvalues = { b = \"us\" }\n").unwrap();
+        let mut f = ConfigFile::open_at(&path).unwrap();
+        f.set(&["vault", "R", "values"], "a", Some("eu".into()))
+            .unwrap();
+        f.set(&["vault", "R", "values"], "b", None).unwrap();
+        f.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("values = { a = \"eu\" }"), "{text}");
+    }
 
     #[test]
     fn a_file_changed_since_it_was_read_is_not_overwritten() {

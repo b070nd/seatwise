@@ -263,9 +263,51 @@ grant = ["dev"]
   - `seat vault set` reads a secret without echo and refuses one given on the command line.
 - **`export = true`** also puts a placeholder or secret into the environment of the seat's `seat run` sessions, for
   tools such as `gh`. The agent can read it there.
-- **Manage it** in `seat tui` (Vault tab: `n` new, `s` the shared value, `o` a seat's own, `x` remove, `g` grant,
-  `e` export, or drag an entry onto a seat or role to grant or revoke it) or with `seat vault list|add|set|unset|grant|revoke`. `seat doctor` names granted entries a seat has no
-  value for.
+- **Manage it** in `seat tui` (Vault tab: `n` new, `s` the shared value, `o` a seat's own, `p` a scope's, `v` reveal,
+  `x` remove, `g` grant, `e` export, or drag an entry onto a seat or role to grant or revoke it) or with
+  `seat vault list|add|set|unset|reveal|import|pull|grant|revoke`. The Vault tab lists entries as a table of names and
+  values, a secret masked. `seat doctor` names granted entries a seat has no value for (values for some scopes only
+  are not a gap).
+
+### Scopes: a seat, a project and an environment
+
+Like a variable's environments on Vercel, a value can apply to a **scope**: any of a seat, a project (a configured
+folder) and an environment. You read and type a scope as `seat:project:environment`, with `*` for any part:
+`work:billing:production`, `*:*:preview`, `frontier:*:*`. The config keeps it under a short reference that never
+changes (`#k7m2`); the reference is made the first time you set a value for that scope, and checked to be unique.
+
+```toml
+environments = ["development", "preview", "production"]   # the default when unset
+
+[[folder]]
+path = "~/code/acme/billing"
+owner = "work"
+env = "production"              # what its sessions get values for (unset: development)
+
+[[scope]]
+ref = "#k7m2"
+seat = "work"
+project = "~/code/acme/billing"
+env = "production"
+
+[vault.REGION]
+kind = "placeholder"
+value = "eu-west-1"
+values = { "#k7m2" = "eu-central-1" }
+```
+
+- **The most specific value wins.** In a project, a scope naming the project beats one naming the environment, which
+  beats one naming the seat; then the seat's own value, then the shared one. Outside every project the environment is
+  `development`. A connector gets the values of the folder its session runs in.
+- **Set one** with `seat vault set NAME --scope work:billing:production` (a secret is read without echo), in
+  `seat tui` (Vault tab, `p`), or bring in a whole `.env` with `seat vault import FILE [--scope ...] [--kind
+  placeholder] [--grant ...]`: secrets unless you say placeholders; empty values are skipped and named.
+- **A project's environment** is its folder's `env`, changed in `seat tui` (Projects tab) or the config.
+- **`seat vault reveal NAME [--seat S | --scope ...]`** prints one value, a secret's too, and `v` in the TUI shows an
+  entry's values for 15 seconds. Both are for the person at the keyboard and refused from an agent session; the
+  keychain may ask first.
+- **`seat vault pull [DIR]`** writes the project's `.env.local` with the values its sessions get: placeholders only.
+  `--all` adds the secrets in plain text, so it is refused unless git ignores the file, and from an agent session.
 
 ## Limits of teams
 

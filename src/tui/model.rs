@@ -143,6 +143,8 @@ pub enum Cmd {
     Sentinel,
     EditPreset(String),
     Select(ItemId),
+    /// Show an entry's values, secrets too, for [`REVEAL_FOR`].
+    Reveal(String),
     /// Change field `i` of the selected item in place: flip a toggle, list a choice's values, type its text.
     Field(usize),
     Say(String),
@@ -276,7 +278,15 @@ pub struct Ctx<'a> {
     pub run_log: &'a [String],
     /// A desktop update runs now.
     pub running_job: bool,
+    /// An entry's values shown on request, for a short while: (entry, [(holder, value)]).
+    pub revealed: Option<&'a Revealed>,
 }
+
+/// What `reveal` read: the entry, and each holder's label with its value.
+pub type Revealed = (String, Vec<(String, String)>);
+
+/// How long a revealed value stays on screen.
+pub const REVEAL_FOR: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// One tab: its items, the card of the selected one, what can be done, and what it can drag.
 pub trait Pane {

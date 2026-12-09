@@ -95,6 +95,440 @@ pub fn of_seat<'a>(cfg: &'a Config, seat: &str) -> Vec<(&'a str, &'a Entry)> {
         .collect()
 }
 
+// ---- scopes: a seat, a project and an environment ----
+
+/// The environments when the config names none.
+pub const ENVIRONMENTS: [&str; 3] = ["development", "preview", "production"];
+/// A project's environment when its folder names none, and the environment outside every project.
+pub const DEFAULT_ENV: &str = "development";
+
+/// Where a value applies, like a Vercel variable's environments: any of a seat, a project (a configured folder) and
+/// an environment. People read and type its label (`work:billing:production`, `*` for any); the config and the
+/// keychain hold its reference (`#k7m2`), which stays when a folder or seat is renamed in the label.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
+    /// A folder's path as the `[[folder]]` names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+}
+
+pub fn environments(cfg: &Config) -> Vec<String> {
+    if cfg.environments.is_empty() {
+        ENVIRONMENTS.iter().map(|s| s.to_string()).collect()
+    } else {
+        cfg.environments.clone()
+    }
+}
+
+pub fn env_of(f: &crate::config::Folder) -> &str {
+    f.env.as_deref().unwrap_or(DEFAULT_ENV)
+}
+
+/// A project's short name: its folder's last part, with as many parent parts as make it unique among the folders.
+pub fn project_name(cfg: &Config, path: &str) -> String {
+    let parts = |p: &str| -> Vec<String> {
+        p.trim_end_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != "~")
+            .map(str::to_string)
+            .collect()
+    };
+    let mine = parts(path);
+    let others: Vec<Vec<String>> = cfg
+        .folders
+        .iter()
+        .filter(|f| f.path != path)
+        .map(|f| parts(&f.path))
+        .collect();
+    for n in 1..=mine.len() {
+        let tail = &mine[mine.len() - n..];
+        if !others
+            .iter()
+            .any(|o| o.len() >= n && o[o.len() - n..] == *tail)
+        {
+            return tail.join("/");
+        }
+    }
+    mine.join("/")
+}
+
+pub fn label(cfg: &Config, s: &Scope) -> String {
+    format!(
+        "{}:{}:{}",
+        s.seat.as_deref().unwrap_or("*"),
+        s.project
+            .as_deref()
+            .map(|p| project_name(cfg, p))
+            .unwrap_or_else(|| "*".into()),
+        s.env.as_deref().unwrap_or("*")
+    )
+}
+
+/// What a label names, checked against the config: (seat, project path, environment).
+pub type Parts = (Option<String>, Option<String>, Option<String>);
+
+pub fn parse_label(cfg: &Config, text: &str) -> Result<Parts> {
+    let bits: Vec<&str> = text.split(':').collect();
+    let [seat, project, env] = bits[..] else {
+        bail!(
+            UserError::new(format!("'{text}' isn't a scope")).resolution(
+                "Write it as seat:project:environment, with * for any, e.g. work:billing:production"
+            )
+        );
+    };
+    let any = |s: &str| s.is_empty() || s == "*";
+    let seat = if any(seat) {
+        None
+    } else {
+        Some(cfg.seat_named(seat)?.name.clone())
+    };
+    let project = if any(project) {
+        None
+    } else {
+        let want = paths::expand(project);
+        let f = cfg
+            .folders
+            .iter()
+            .find(|f| {
+                project_name(cfg, &f.path) == project
+                    || f.path == project
+                    || paths::expand(&f.path) == want
+            })
+            .ok_or_else(|| {
+                UserError::not_found(format!("no project '{project}': it is a configured folder"))
+                    .resolution("Link the folder first: seat link <seat> <path>")
+            })?;
+        Some(f.path.clone())
+    };
+    let env = if any(env) {
+        None
+    } else {
+        let known = environments(cfg);
+        if !known.iter().any(|e| e == env) {
+            bail!(UserError::new(format!(
+                "no environment '{env}'; the environments are {}",
+                known.join(", ")
+            )));
+        }
+        Some(env.to_string())
+    };
+    if seat.is_none() && project.is_none() && env.is_none() {
+        bail!(UserError::new(
+            "'*:*:*' is every seat, project and environment: that is the shared value, set without --scope"
+        ));
+    }
+    Ok((seat, project, env))
+}
+
+pub fn find_scope<'a>(cfg: &'a Config, (seat, project, env): &Parts) -> Option<&'a Scope> {
+    cfg.scopes
+        .iter()
+        .find(|s| s.seat == *seat && s.project == *project && s.env == *env)
+}
+
+/// A new reference: `#` and four characters people don't confuse, longer only if those are all taken.
+pub fn new_ref(cfg: &Config) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let taken = |r: &str| cfg.scopes.iter().any(|s| s.reference == r);
+    for len in 4..=8 {
+        for _ in 0..64 {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+            );
+            let mut n = h.finish();
+            let mut r = String::from("#");
+            for _ in 0..len {
+                r.push(ALPHABET[(n % ALPHABET.len() as u64) as usize] as char);
+                n /= ALPHABET.len() as u64;
+            }
+            if !taken(&r) {
+                return r;
+            }
+        }
+    }
+    unreachable!("billions of references taken")
+}
+
+fn ref_ok(r: &str) -> bool {
+    r.len() >= 4
+        && r.len() <= 9
+        && r.starts_with('#')
+        && r[1..]
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// Who holds a seat's value of an entry in a folder, most specific first: the scopes that match (a project beats an
+/// environment, which beats a seat), then the seat itself. Without a folder (`cwd` None: what is written into the
+/// seat's own files) only the seat; outside every project the environment is the default one.
+pub fn holders(cfg: &Config, seat: &str, cwd: Option<&std::path::Path>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(cwd) = cwd {
+        let folder =
+            crate::folders::folder_of(cfg, &crate::folders::normalize(cwd, &paths::home()));
+        let env = folder.map_or(DEFAULT_ENV, env_of);
+        let mut matching: Vec<(u8, &Scope)> = cfg
+            .scopes
+            .iter()
+            .filter(|s| s.seat.as_deref().is_none_or(|x| x == seat))
+            .filter(|s| {
+                s.project
+                    .as_deref()
+                    .is_none_or(|p| folder.is_some_and(|f| f.path == p))
+            })
+            .filter(|s| s.env.as_deref().is_none_or(|e| e == env))
+            .map(|s| {
+                let w = 4 * s.project.is_some() as u8
+                    + 2 * s.env.is_some() as u8
+                    + s.seat.is_some() as u8;
+                (w, s)
+            })
+            .collect();
+        matching.sort_by_key(|m| std::cmp::Reverse(m.0));
+        out.extend(matching.into_iter().map(|(_, s)| s.reference.clone()));
+    }
+    out.push(seat.to_string());
+    out
+}
+
+/// Who holds a value: a seat's name, a scope's reference, or nobody (the shared value), from a seat and a label as
+/// typed. A label's scope must exist already.
+pub fn holder_named(
+    cfg: &Config,
+    seat: Option<&str>,
+    scope: Option<&str>,
+) -> Result<Option<String>> {
+    match (seat, scope) {
+        (Some(_), Some(_)) => bail!(UserError::new(
+            "--seat and --scope both name who holds the value: give one (a scope can name the seat)"
+        )),
+        (Some(s), None) => Ok(Some(cfg.seat_named(s)?.name.clone())),
+        (None, Some(l)) => {
+            let parts = parse_label(cfg, l)?;
+            let s = find_scope(cfg, &parts)
+                .ok_or_else(|| UserError::not_found(format!("no value is scoped to {l} yet")))?;
+            Ok(Some(s.reference.clone()))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
+/// Who holds a value of the entry besides the shared one: seats and scope references (never the values).
+pub fn held_by(e: &Entry, name: &str) -> Result<Vec<String>> {
+    Ok(match e.kind {
+        Kind::Placeholder => e.values.keys().cloned().collect(),
+        Kind::Secret => {
+            let prefix = format!("{name}@");
+            index()?
+                .iter()
+                .filter_map(|a| a.strip_prefix(&prefix).map(str::to_string))
+                .collect()
+        }
+        Kind::Connector => Vec::new(),
+    })
+}
+
+/// The scope a label names, made (in the config, through `add`) when it is new: its reference.
+pub fn scope_ref(
+    cfg: &Config,
+    label: &str,
+    add: impl FnOnce(&Scope) -> Result<()>,
+) -> Result<String> {
+    let parts = parse_label(cfg, label)?;
+    if let Some(s) = find_scope(cfg, &parts) {
+        return Ok(s.reference.clone());
+    }
+    let (seat, project, env) = parts;
+    let s = Scope {
+        reference: new_ref(cfg),
+        seat,
+        project,
+        env,
+    };
+    add(&s)?;
+    Ok(s.reference)
+}
+
+/// A holder named in a change: a scope's reference as it is, or a seat's name (an alias becomes the name).
+pub fn holder_checked(cfg: &Config, h: &str) -> Result<String> {
+    if h.starts_with('#') {
+        return cfg
+            .scopes
+            .iter()
+            .find(|s| s.reference == h)
+            .map(|s| s.reference.clone())
+            .ok_or_else(|| UserError::not_found(format!("no scope '{h}'")).into());
+    }
+    Ok(cfg.seat_named(h)?.name.clone())
+}
+
+/// Whether a seat has a value of the entry in some scope that can apply to it (its own seat or any seat), though
+/// none outside one: its sessions get it in those projects or environments only.
+pub fn scoped_for(cfg: &Config, e: &Entry, name: &str, seat: &str) -> bool {
+    let held = held_by(e, name).unwrap_or_default();
+    cfg.scopes
+        .iter()
+        .filter(|s| s.seat.as_deref().is_none_or(|x| x == seat))
+        .any(|s| held.contains(&s.reference))
+}
+
+/// A holder as people read it: a scope's label, a seat, or "shared".
+pub fn holder_label(cfg: &Config, holder: Option<&str>) -> String {
+    match holder {
+        None => "shared".into(),
+        Some(h) => cfg
+            .scopes
+            .iter()
+            .find(|s| s.reference == h)
+            .map(|s| label(cfg, s))
+            .unwrap_or_else(|| format!("seat '{h}'")),
+    }
+}
+
+/// The value one holder has, secrets included: what `reveal` shows the person at the keyboard.
+pub fn reveal(cfg: &Config, name: &str, holder: Option<&str>) -> Result<Option<String>> {
+    let e = cfg
+        .vault
+        .get(name)
+        .ok_or_else(|| UserError::not_found(format!("no entry '{name}' in the vault")))?;
+    Ok(match e.kind {
+        Kind::Placeholder => match holder {
+            Some(h) => e.values.get(h).cloned(),
+            None => e.value.clone(),
+        },
+        Kind::Secret => fetch(name, holder)?,
+        Kind::Connector => None,
+    })
+}
+
+// ---- .env files ----
+
+/// The `KEY=value` lines of a .env file, and the keys left out (an empty value, a name the vault won't take).
+pub fn parse_dotenv(text: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut skipped = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let k = k.trim().to_string();
+        let v = v.trim();
+        let v = if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+            v[1..v.len() - 1]
+                .replace("\\n", "\n")
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\")
+        } else if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
+            v[1..v.len() - 1].to_string()
+        } else {
+            // An unquoted value ends at a comment.
+            v.split(" #").next().unwrap_or("").trim().to_string()
+        };
+        if v.is_empty() || !name_ok(&k) {
+            skipped.push(k);
+        } else {
+            out.push((k, v));
+        }
+    }
+    (out, skipped)
+}
+
+pub fn render_dotenv(pairs: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (k, v) in pairs {
+        let plain = v
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:@,+=".contains(c));
+        if plain {
+            out.push_str(&format!("{k}={v}\n"));
+        } else {
+            let q = v
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n");
+            out.push_str(&format!("{k}=\"{q}\"\n"));
+        }
+    }
+    out
+}
+
+/// `seat vault pull`: the values a project's sessions get, as its `.env.local`. Placeholders only, unless `all`,
+/// which writes secrets in plain text and so needs git to ignore the file. Returns the file and how many it holds.
+pub fn pull(cfg: &Config, dir: &std::path::Path, all: bool) -> Result<(PathBuf, usize)> {
+    let folder = crate::folders::folder_of(cfg, &crate::folders::normalize(dir, &paths::home()))
+        .ok_or_else(|| {
+            UserError::new(format!(
+                "{} isn't in a configured project",
+                paths::contract(dir)
+            ))
+            .resolution("Link it first: seat link <seat> <path>")
+        })?;
+    let crate::config::Owner::Seat(seat) = folder.owner() else {
+        bail!(UserError::new(format!(
+            "project {} isn't one seat's, so it has no values of its own",
+            folder.path
+        )));
+    };
+    let root = paths::expand(&folder.path);
+    let file = root.join(".env.local");
+    if all {
+        let ignored = std::process::Command::new("git")
+            .args(["check-ignore", "-q", ".env.local"])
+            .current_dir(&root)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ignored {
+            bail!(
+                UserError::new(format!(
+                    "{} isn't ignored by git, and --all writes secrets into it",
+                    paths::contract(&file)
+                ))
+                .resolution("Add .env.local to the project's .gitignore, or pull without --all")
+            );
+        }
+    }
+    let mut pairs = Vec::new();
+    for (n, e) in of_seat(cfg, seat) {
+        let wanted = match e.kind {
+            Kind::Placeholder => true,
+            Kind::Secret => all,
+            Kind::Connector => false,
+        };
+        if wanted && let Some(v) = value_for(cfg, n, seat, Some(&root))? {
+            pairs.push((n.to_string(), v));
+        }
+    }
+    let head = format!(
+        "# Written by `seat vault pull{}` for {seat}:{}:{}. Pull again to refresh it.\n",
+        if all { " --all" } else { "" },
+        project_name(cfg, &folder.path),
+        env_of(folder)
+    );
+    let body = head + &render_dotenv(&pairs);
+    if all {
+        store::write_private(&file, body)?;
+    } else {
+        store::write(&file, body)?;
+    }
+    Ok((file, pairs.len()))
+}
+
 // ---- where secret values live ----
 
 const SERVICE: &str = "seatwise-vault";
@@ -292,17 +726,30 @@ pub fn has(e: &Entry, name: &str, seat: Option<&str>) -> Has {
     }
 }
 
-/// A seat's value of a placeholder or secret granted to it.
-fn value_for(cfg: &Config, name: &str, seat: &str) -> Result<Option<String>> {
+/// A seat's value of a placeholder or secret granted to it, in a folder: the most specific holder's (see
+/// [`holders`]), else the shared one.
+fn value_for(
+    cfg: &Config,
+    name: &str,
+    seat: &str,
+    cwd: Option<&std::path::Path>,
+) -> Result<Option<String>> {
     let Some(e) = cfg.vault.get(name).filter(|e| granted(cfg, e, seat)) else {
         return Ok(None);
     };
+    for h in holders(cfg, seat, cwd) {
+        let v = match e.kind {
+            Kind::Placeholder => e.values.get(&h).cloned(),
+            Kind::Secret => fetch(name, Some(&h))?,
+            Kind::Connector => return Ok(None),
+        };
+        if v.is_some() {
+            return Ok(v);
+        }
+    }
     Ok(match e.kind {
-        Kind::Placeholder => e.values.get(seat).or(e.value.as_ref()).cloned(),
-        Kind::Secret => match fetch(name, Some(seat))? {
-            Some(own) => Some(own),
-            None => fetch(name, None)?,
-        },
+        Kind::Placeholder => e.value.clone(),
+        Kind::Secret => fetch(name, None)?,
         Kind::Connector => None,
     })
 }
@@ -332,7 +779,7 @@ pub fn placeholders_in(cfg: &Config, seat: &str, text: &str) -> String {
             .vault
             .get(&r)
             .is_some_and(|e| e.kind == Kind::Placeholder)
-            && let Ok(Some(v)) = value_for(cfg, &r, seat)
+            && let Ok(Some(v)) = value_for(cfg, &r, seat, None)
         {
             out = out.replace(&format!("${{{r}}}"), &v);
         }
@@ -342,9 +789,11 @@ pub fn placeholders_in(cfg: &Config, seat: &str, text: &str) -> String {
 
 /// `text` with every reference filled in for the seat, secrets included; refused when one is missing.
 fn expand(cfg: &Config, seat: &str, text: &str) -> Result<String> {
+    // A connector starts where its session runs: the values of that project and environment.
+    let cwd = std::env::current_dir().ok();
     let mut out = text.to_string();
     for r in refs(text) {
-        let v = value_for(cfg, &r, seat)?.ok_or_else(|| {
+        let v = value_for(cfg, &r, seat, cwd.as_deref())?.ok_or_else(|| {
             UserError::new(format!("seat '{seat}' has no value for ${{{r}}}")).resolution(format!(
                 "Grant it and set one: seat tui (Vault tab), or seat vault set {r} --seat {seat}"
             ))
@@ -354,13 +803,17 @@ fn expand(cfg: &Config, seat: &str, text: &str) -> Result<String> {
     Ok(out)
 }
 
-/// What the seat's sessions get in their environment: the granted entries marked `export`.
-pub fn session_env(cfg: &Config, seat: &str) -> Result<Vec<(String, String)>> {
+/// What the seat's sessions in `cwd` get in their environment: the granted entries marked `export`.
+pub fn session_env(
+    cfg: &Config,
+    seat: &str,
+    cwd: &std::path::Path,
+) -> Result<Vec<(String, String)>> {
     let mut env = Vec::new();
     for (n, e) in of_seat(cfg, seat) {
         if e.export
             && e.kind != Kind::Connector
-            && let Some(v) = value_for(cfg, n, seat)?
+            && let Some(v) = value_for(cfg, n, seat, Some(cwd))?
         {
             env.push((n.to_string(), v));
         }
@@ -449,6 +902,50 @@ fn name_ok(name: &str) -> bool {
 }
 
 pub fn validate(cfg: &Config) -> Result<()> {
+    let envs = environments(cfg);
+    for f in &cfg.folders {
+        if let Some(e) = &f.env
+            && !envs.contains(e)
+        {
+            bail!(
+                "folder {}: no environment '{e}'; the environments are {}",
+                f.path,
+                envs.join(", ")
+            );
+        }
+    }
+    let mut seen: Vec<(&str, Parts)> = Vec::new();
+    for s in &cfg.scopes {
+        let r = &s.reference;
+        if !ref_ok(r) {
+            bail!("scope '{r}': a reference is # and 3 to 8 lowercase letters or digits");
+        }
+        if s.seat.is_none() && s.project.is_none() && s.env.is_none() {
+            bail!("scope '{r}' names no seat, project or environment");
+        }
+        if let Some(x) = &s.seat
+            && cfg.seat(x).is_none()
+        {
+            bail!("scope '{r}': no seat '{x}'");
+        }
+        if let Some(p) = &s.project
+            && !cfg.folders.iter().any(|f| f.path == *p)
+        {
+            bail!("scope '{r}': project '{p}' isn't a configured folder");
+        }
+        if let Some(e) = &s.env
+            && !envs.contains(e)
+        {
+            bail!("scope '{r}': no environment '{e}'");
+        }
+        let parts = (s.seat.clone(), s.project.clone(), s.env.clone());
+        if let Some((other, _)) = seen.iter().find(|(o, p)| *o == r || *p == parts) {
+            bail!(
+                "scopes '{other}' and '{r}' are the same (a reference or a seat, project and environment twice)"
+            );
+        }
+        seen.push((r, parts));
+    }
     for (name, e) in &cfg.vault {
         if !name_ok(name) {
             bail!("vault entry '{name}' may only use letters, digits, '-' and '_'");
@@ -474,8 +971,8 @@ pub fn validate(cfg: &Config) -> Result<()> {
                     );
                 }
                 for s in e.values.keys() {
-                    if cfg.seat(s).is_none() {
-                        bail!("vault entry '{name}': values for unknown seat '{s}'");
+                    if cfg.seat(s).is_none() && !cfg.scopes.iter().any(|x| x.reference == *s) {
+                        bail!("vault entry '{name}': values for unknown seat or scope '{s}'");
                     }
                 }
             }

@@ -1116,6 +1116,7 @@ mod tests {
         let folder = |p: &str, o: &str| Folder {
             path: root.join(p).to_string_lossy().into(),
             owner: o.into(),
+            env: None,
         };
         let seat = |n: &str| Seat {
             name: n.into(),
