@@ -1046,3 +1046,147 @@ fn every_choice_is_picked_not_cycled() {
         "a list of intervals"
     );
 }
+
+fn seat_window(seat: &str, pid: u32) -> desktop::Instance {
+    desktop::Instance {
+        pid,
+        started: "now".into(),
+        app: desktop::DEFAULT_APP.into(),
+        data_dir: Some(paths::home().join(format!("Library/Application Support/Claude-{seat}"))),
+        seat: Some(seat.into()),
+        config_dir: None,
+        browser: None,
+    }
+}
+
+/// Let the job run to its end, as the screen's loop does between frames.
+fn finish_job(a: &mut App) {
+    for _ in 0..500 {
+        a.tick();
+        if a.job.is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the job didn't finish");
+}
+
+#[test]
+fn the_app_row_says_what_the_updater_has_downloaded_not_that_it_is_the_latest() {
+    let (_t, mut a) = app(CFG);
+    goto(&mut a, Tab::Seats);
+    a.snap.updater = Some(desktop::Updater {
+        installed: Some("1.0".into()),
+        staged: None,
+        last_install: None,
+    });
+    a.snap.generation += 1;
+    let row = &a.rows()[1];
+    assert!(row.contains("no update downloaded"), "{row}");
+    assert!(!row.contains("up to date"), "{row}");
+    a.go(Cmd::Select(ItemId::App));
+    let d = a.detail();
+    assert!(d.contains("doesn't ask for the latest version"), "{d}");
+}
+
+#[test]
+fn an_update_asks_first_then_runs_in_the_background_with_a_throbber() {
+    let (_t, mut a) = app(CFG);
+    let mut t = term();
+    goto(&mut a, Tab::Seats);
+    a.snap.desktops = vec![seat_window("w", 42)];
+    a.snap.updater = Some(desktop::Updater {
+        installed: Some("1.0".into()),
+        staged: Some("2.0".into()),
+        last_install: None,
+    });
+    a.snap.generation += 1;
+    a.go(Cmd::Select(ItemId::App));
+    let bar: Vec<String> = a.actions().iter().map(|x| x.label.clone()).collect();
+    assert!(bar.iter().any(|l| l == "install update 2.0"), "{bar:?}");
+    a.key(KeyCode::Char('U'));
+    assert!(a.msg.contains("y does it"), "{}", a.msg);
+    a.key(KeyCode::Char('n'));
+    assert!(a.job.is_none());
+    assert!(a.recorded.as_deref().unwrap().is_empty());
+    a.key(KeyCode::Char('U'));
+    a.key(KeyCode::Char('y'));
+    assert_eq!(
+        a.recorded.as_deref().unwrap(),
+        ["update the desktop app (install 2.0)"]
+    );
+    // Running: the throbber shows, and quitting or another start waits for it.
+    assert!(a.job.is_some());
+    draw(&mut a, &mut t);
+    let screen = format!("{}", t.backend());
+    assert!(screen.contains("updating the desktop app"), "{screen}");
+    assert!("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".chars().any(|c| screen.contains(c)), "{screen}");
+    a.key(KeyCode::Char('q'));
+    assert!(!a.quit, "quit while the update runs");
+    assert!(a.msg.contains("still running"), "{}", a.msg);
+    for _ in 0..2 {
+        a.handle(Input::Key(ratatui::crossterm::event::KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+        )));
+    }
+    assert!(!a.quit, "ctrl-c while the update runs");
+    a.go(Cmd::Select(ItemId::Seat("w".into())));
+    a.key(KeyCode::Char('x'));
+    a.key(KeyCode::Char('y'));
+    assert!(a.msg.contains("wait for the desktop update"), "{}", a.msg);
+    finish_job(&mut a);
+    assert!(a.msg.contains("updated from 1.0 to 2.0"), "{}", a.msg);
+    draw(&mut a, &mut t);
+    assert!(!format!("{}", t.backend()).contains("updating the desktop app"));
+    a.key(KeyCode::Char('q'));
+    assert!(a.quit);
+}
+
+#[test]
+fn an_update_is_refused_from_inside_the_app_it_would_quit_or_when_that_is_unknown() {
+    let (_t, mut a) = app(CFG);
+    goto(&mut a, Tab::Seats);
+    a.snap.desktops = vec![seat_window("w", 42)];
+    a.snap.updater = Some(desktop::Updater {
+        installed: Some("1.0".into()),
+        staged: Some("2.0".into()),
+        last_install: None,
+    });
+    a.ancestors = Some(vec![900, 42, 1]);
+    a.snap.generation += 1;
+    a.go(Cmd::Select(ItemId::App));
+    a.key(KeyCode::Char('U'));
+    assert!(a.msg.contains("inside the desktop app"), "{}", a.msg);
+    assert!(a.job.is_none());
+    a.ancestors = None;
+    a.generation += 1;
+    a.key(KeyCode::Char('U'));
+    assert!(a.msg.contains("can't tell"), "{}", a.msg);
+    assert!(a.job.is_none());
+}
+
+#[test]
+fn the_update_command_is_copied_with_a_button() {
+    let (_t, mut a) = app(CFG);
+    goto(&mut a, Tab::Seats);
+    a.snap.updater = Some(desktop::Updater {
+        installed: Some("1.0".into()),
+        staged: Some("2.0".into()),
+        last_install: None,
+    });
+    a.snap.generation += 1;
+    a.go(Cmd::Select(ItemId::App));
+    let f = field(&a, "update");
+    assert!(
+        matches!(&a.fields()[f].control, Control::Buttons(b) if b.iter().any(|b| b.label == "copy command")),
+        "{:?}",
+        a.fields()[f].control
+    );
+    a.key(KeyCode::Char('c'));
+    assert_eq!(
+        a.recorded.as_deref().unwrap(),
+        ["copy `seat desktop --update --yes`"]
+    );
+    assert!(a.msg.contains("copied"), "{}", a.msg);
+}

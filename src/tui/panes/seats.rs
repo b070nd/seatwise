@@ -179,6 +179,9 @@ impl Pane for Seats {
     }
 
     fn fields(&self, c: &Ctx, id: &ItemId) -> Vec<Field> {
+        if *id == ItemId::App {
+            return running::app_fields(c);
+        }
         let ItemId::Seat(name) = id else {
             return Vec::new();
         };

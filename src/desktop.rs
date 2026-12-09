@@ -382,6 +382,40 @@ pub fn updater_running() -> bool {
             .is_ok_and(|s| s.code() == Some(1))
 }
 
+/// This process's parents, nearest first: a screen run from a panel inside the desktop app descends from it.
+/// `None` when they can't be read. Off macOS, and with `SEATWISE_DESKTOP_PS` set (the tests), none.
+pub fn ancestors() -> Option<Vec<u32>> {
+    if !cfg!(target_os = "macos") || std::env::var_os("SEATWISE_DESKTOP_PS").is_some() {
+        return Some(Vec::new());
+    }
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid="])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let parent: std::collections::HashMap<u32, u32> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+        })
+        .collect();
+    let mut chain = Vec::new();
+    let mut pid = std::process::id();
+    // Our own process must be listed, or the list says nothing about us.
+    parent.get(&pid)?;
+    while let Some(&p) = parent.get(&pid) {
+        if p == 0 || chain.contains(&p) || chain.len() > 64 {
+            break;
+        }
+        chain.push(p);
+        pid = p;
+    }
+    Some(chain)
+}
+
 /// The desktop instances running now.
 pub fn running(cfg: &Config) -> Result<Vec<Instance>> {
     let apps = apps(cfg);

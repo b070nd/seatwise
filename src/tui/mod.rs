@@ -62,6 +62,21 @@ struct Cursor {
 type CardKey = (Key, Option<ItemId>);
 type Key = (usize, u64, u64);
 
+/// Work that runs in the background while the screen goes on: the desktop update, which takes minutes.
+pub struct Job {
+    what: String,
+    started: Instant,
+    rx: std::sync::mpsc::Receiver<JobMsg>,
+}
+
+enum JobMsg {
+    Line(String),
+    Done(std::result::Result<(), String>),
+}
+
+/// A throbber's frames, one per tenth of a second.
+const SPIN: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
 pub struct App {
     pub file: ConfigFile,
     pub cfg: Config,
@@ -79,6 +94,12 @@ pub struct App {
     pub from_session: bool,
     /// Reads the board and the process list, and settles seats after a write. Off in tests.
     pub live: bool,
+    /// The background job running now; quitting waits for it.
+    pub job: Option<Job>,
+    /// What the running or last job said, line by line.
+    run_log: Vec<String>,
+    /// This process's parents (see [`desktop::ancestors`]); `None`: unknown.
+    pub ancestors: Option<Vec<u32>>,
     exe: PathBuf,
     cursors: Vec<Cursor>,
     card_scroll: u16,
@@ -127,6 +148,13 @@ impl App {
             recorded: None,
             from_session: crate::privacy::agent(),
             live,
+            job: None,
+            run_log: Vec::new(),
+            ancestors: if live {
+                desktop::ancestors()
+            } else {
+                Some(Vec::new())
+            },
             exe: exe.to_path_buf(),
             cursors: vec![Cursor::default(); TABS.len()],
             card_scroll: 0,
@@ -180,6 +208,12 @@ impl App {
             dirty: self.dirty,
             from_session: self.from_session,
             live: self.live,
+            inside_app: match (&self.ancestors, &self.snap.unlisted) {
+                (Some(up), None) => Some(self.snap.desktops.iter().any(|i| up.contains(&i.pid))),
+                _ => None,
+            },
+            run_log: &self.run_log,
+            running_job: self.job.is_some(),
         }
     }
 
@@ -528,6 +562,20 @@ impl App {
                 self.msg = text;
                 false
             }
+            Cmd::Copy(text) => {
+                if let Some(log) = self.recorded.as_mut() {
+                    log.push(format!("copy `{text}`"));
+                    self.msg = format!("copied `{text}`");
+                    return true;
+                }
+                self.msg = match crate::link::set_clipboard(&text) {
+                    Ok(()) => format!("copied `{text}` to the clipboard"),
+                    Err(e) => format!(
+                        "couldn't copy ({e:#}): hold Option (macOS) or Shift while dragging to select `{text}`"
+                    ),
+                };
+                true
+            }
             Cmd::Choose(actions) => {
                 let at = self.row_anchor();
                 self.modes.push(input::Mode::Menu {
@@ -566,6 +614,10 @@ impl App {
 
     /// Start or stop something.
     fn run_act(&mut self, seat: String, act: Act) {
+        if self.job.is_some() {
+            self.msg = "wait for the desktop update to finish first".into();
+            return;
+        }
         let what = match &act {
             Act::Desktop => format!("start seat '{seat}' desktop"),
             Act::Quit => format!("quit seat '{seat}' desktop"),
@@ -575,14 +627,52 @@ impl App {
                 paths::contract(dir)
             ),
             Act::QuitWithoutSeat => "quit the desktop windows without a seat".into(),
+            Act::Update { staged } => format!(
+                "update the desktop app ({})",
+                staged
+                    .as_ref()
+                    .map_or("fetch one".to_string(), |v| format!("install {v}"))
+            ),
         };
         if let Some(log) = self.recorded.as_mut() {
             log.push(what.clone());
             self.msg = what;
+            if let Act::Update { staged } = act {
+                // A stand-in that ends as the real update does.
+                let before = self.snap.updater.as_ref().and_then(|u| u.installed.clone());
+                self.start_job("updating the desktop app", move |say| {
+                    say("only 'w' runs now".into());
+                    say(format!(
+                        "updated from {} to {}",
+                        before.unwrap_or_default(),
+                        staged.unwrap_or_default()
+                    ));
+                    Ok(())
+                });
+            }
+            return;
+        }
+        if let Act::Update { staged } = act {
+            let cfg = self.cfg.clone();
+            let exe = self.exe.clone();
+            self.start_job("updating the desktop app", move |say| {
+                desktop::update(
+                    &cfg,
+                    &mut desktop::Local {
+                        cfg: &cfg,
+                        exe: &exe,
+                    },
+                    true,
+                    staged.is_none(),
+                    std::time::Duration::from_secs(10 * 60),
+                    say,
+                )
+            });
             return;
         }
         let result = match (act, self.cfg.seat(&seat).cloned()) {
             (Act::QuitWithoutSeat, _) => return self.quit_windows_without_seat(),
+            (Act::Update { .. }, _) => return,
             (_, None) => return,
             (Act::Desktop, Some(s)) => desktop::open(&self.cfg, &s, &self.exe),
             (Act::Quit, Some(s)) => desktop::quit(&self.cfg, &s),
@@ -599,6 +689,99 @@ impl App {
             Err(e) => said(&e),
         };
         self.world();
+    }
+
+    /// Run `work` on a thread; what it says arrives through [`App::tick`].
+    fn start_job(
+        &mut self,
+        what: &str,
+        work: impl FnOnce(&mut dyn FnMut(String)) -> Result<()> + Send + 'static,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let lines = tx.clone();
+            let done = work(&mut |l| {
+                let _ = lines.send(JobMsg::Line(l));
+            });
+            let _ = tx.send(JobMsg::Done(done.map_err(|e| said(&e))));
+        });
+        self.run_log.clear();
+        self.job = Some(Job {
+            what: what.into(),
+            started: Instant::now(),
+            rx,
+        });
+        self.msg = format!("{what}…");
+        self.generation += 1;
+    }
+
+    /// Take in what the background job said since the last look, and its end.
+    pub fn tick(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(job) = &self.job else {
+            return;
+        };
+        let mut end = None;
+        loop {
+            match job.rx.try_recv() {
+                Ok(JobMsg::Line(l)) => {
+                    self.run_log.push(l);
+                    self.generation += 1;
+                }
+                Ok(JobMsg::Done(r)) => {
+                    end = Some(r);
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    end = Some(Err("it stopped without saying why".into()));
+                    break;
+                }
+            }
+        }
+        let Some(end) = end else {
+            return;
+        };
+        // The line that says how it ended, if there is one, else the last.
+        let key = self
+            .run_log
+            .iter()
+            .rev()
+            .find(|l| {
+                [
+                    "updated from",
+                    "no new version",
+                    "nothing to update",
+                    "no seat's desktop",
+                ]
+                .iter()
+                .any(|k| l.starts_with(k))
+            })
+            .or(self.run_log.last())
+            .cloned()
+            .unwrap_or_else(|| "done".into());
+        self.msg = match end {
+            Ok(()) => format!("desktop update: {key} (the app's card has every line)"),
+            Err(e) => format!("desktop update failed: {e}"),
+        };
+        self.job = None;
+        self.generation += 1;
+        self.world();
+    }
+
+    /// The throbber line while a job runs.
+    fn job_line(&self) -> Option<String> {
+        let job = self.job.as_ref()?;
+        let t = job.started.elapsed();
+        let frame = SPIN[(t.as_millis() / 100) as usize % SPIN.len()];
+        let secs = t.as_secs();
+        let last = self.run_log.last().map_or("", String::as_str);
+        Some(format!(
+            " {frame} {} · {}:{:02} · {last}",
+            job.what,
+            secs / 60,
+            secs % 60
+        ))
     }
 
     fn quit_windows_without_seat(&mut self) {
@@ -1082,10 +1265,16 @@ impl App {
                 );
                 Line::from(spans)
             }
-            None => Line::from(Span::styled(
-                format!(" {}", self.msg),
-                Style::new().fg(ACCENT),
-            )),
+            None => match self.job_line() {
+                Some(l) => Line::from(Span::styled(
+                    l,
+                    Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                )),
+                None => Line::from(Span::styled(
+                    format!(" {}", self.msg),
+                    Style::new().fg(ACCENT),
+                )),
+            },
         };
         frame.render_widget(Paragraph::new(line), status);
         let hint = if self.dragging().is_some() {
@@ -1230,6 +1419,10 @@ impl App {
                         "  drag        a row onto a target in the drop bar; the line between",
                     ),
                     Line::from("              the list and the card to resize them"),
+                    Line::from(
+                        "  select      hold Option (macOS) or Shift while dragging; c copies a",
+                    ),
+                    Line::from("              command where the card offers it"),
                     Line::default(),
                     widgets::hint("  any key or click closes this"),
                 ]);
@@ -1290,9 +1483,13 @@ pub fn run(exe: &Path) -> Result<()> {
     let result = (|| -> Result<()> {
         while !app.quit {
             terminal.draw(|f| app.draw(f))?;
-            let wait = app.snap.world_at.map_or(snapshot::EVERY, |t| {
+            let mut wait = app.snap.world_at.map_or(snapshot::EVERY, |t| {
                 snapshot::EVERY.saturating_sub(t.elapsed())
             });
+            // A job running: the throbber turns, and what it says shows as it comes.
+            if app.job.is_some() {
+                wait = wait.min(std::time::Duration::from_millis(100));
+            }
             if event::poll(wait)? {
                 // Take what is queued (a mouse sweep is many events) before drawing again.
                 for _ in 0..64 {
@@ -1304,6 +1501,7 @@ pub fn run(exe: &Path) -> Result<()> {
                     }
                 }
             }
+            app.tick();
             // The board and what runs, on their own clock, whatever the input does.
             if app.snap.stale() {
                 app.world();

@@ -1,6 +1,6 @@
 //! What runs on a seat (its desktop app, its CLI sessions) and the desktop app itself, for the Seats tab.
 
-use super::super::model::{Act, Action, Cmd, Ctx, Item, ItemId};
+use super::super::model::{Act, Action, Cmd, Control, Ctx, Field, Item, ItemId};
 use super::super::widgets::{bold, color, dim, dot, hint, section};
 use crate::config::{Agent, Seat};
 use crate::view::Health;
@@ -65,14 +65,17 @@ pub fn app_row(c: &Ctx) -> Option<Item> {
     }
     let staged = c.snap.updater.as_ref().and_then(|u| u.staged.clone());
     let plain = without_seat(c).len();
-    let (word, health) = if unlisted {
+    let (word, health) = if c.running_job {
+        ("updating…".to_string(), Health::Notice)
+    } else if unlisted {
         ("windows unknown".to_string(), Health::Notice)
     } else if plain > 0 {
         (format!("{plain} without a seat"), Health::Notice)
     } else if let Some(v) = &staged {
         (format!("update {v} waits"), Health::Notice)
     } else {
-        ("up to date".to_string(), Health::Good)
+        // What the updater has downloaded: nothing here asks for the latest version.
+        ("no update downloaded".to_string(), Health::Good)
     };
     let version = c
         .snap
@@ -85,7 +88,7 @@ pub fn app_row(c: &Ctx) -> Option<Item> {
         line: Line::from(vec![
             dot(health),
             Span::styled(format!("{:<10}", "app"), bold()),
-            Span::styled(format!("{word:<20}"), Style::new().fg(color(health))),
+            Span::styled(format!("{word:<22}"), Style::new().fg(color(health))),
             Span::styled(version, dim()),
         ]),
     })
@@ -104,6 +107,9 @@ pub fn app_card(c: &Ctx) -> Vec<Line<'static>> {
         }
         None => out.push(hint("  the updater's state couldn't be read here")),
     }
+    out.push(hint(
+        "  seatwise reads what the app's updater has downloaded; it doesn't ask for the latest version",
+    ));
     if let Some(why) = &c.snap.unlisted {
         out.push(Line::default());
         out.push(unknown(why));
@@ -114,8 +120,8 @@ pub fn app_card(c: &Ctx) -> Vec<Line<'static>> {
     if updater.as_ref().is_some_and(|u| u.staged.is_some()) {
         out.push(Line::from(Span::styled(
             if up > 1 {
-                "  several seats' windows share one updater, so it can't install: from macOS Terminal (not a panel \
-                  inside the app), `seat desktop --update --yes` lets one install it alone"
+                "  several seats' windows share one updater, so it can't install: U lets one install it alone, \
+                  or `seat desktop --update --yes` from macOS Terminal (not a panel inside the app; c copies it)"
                     .to_string()
             } else {
                 "  it installs when the app quits".to_string()
@@ -148,7 +154,107 @@ pub fn app_card(c: &Ctx) -> Vec<Line<'static>> {
             Style::new().fg(Color::Yellow),
         )));
     }
+    if c.running_job || !c.run_log.is_empty() {
+        out.push(Line::default());
+        out.push(section(if c.running_job {
+            "update running"
+        } else {
+            "last update"
+        }));
+        out.extend(c.run_log.iter().map(|l| Line::from(format!("  {l}"))));
+        if c.run_log.is_empty() {
+            out.push(hint("  started; nothing said yet"));
+        }
+    }
     out
+}
+
+/// What `U` would do, or why it can't.
+fn update_action(c: &Ctx) -> Action {
+    let staged = c.snap.updater.as_ref().and_then(|u| u.staged.clone());
+    let refuse = |why: &str| Action::refuse('U', why);
+    if c.running_job {
+        return refuse("the desktop update is running");
+    }
+    if c.from_session {
+        return refuse("updating the desktop apps is done by a person, not from a session");
+    }
+    match c.inside_app {
+        None => {
+            return refuse(
+                "can't tell whether this screen runs inside the desktop app, which the update quits: from macOS \
+                 Terminal, `seat desktop --update --yes` (c copies it)",
+            );
+        }
+        Some(true) => {
+            return refuse(
+                "this screen runs inside the desktop app, which the update quits: run `seat tui` from macOS \
+                 Terminal, or `seat desktop --update --yes` there (c copies it)",
+            );
+        }
+        Some(false) => {}
+    }
+    if !without_seat(c).is_empty() {
+        return refuse("quit the windows without a seat first (x): they share the updater too");
+    }
+    let (label, ask) = match &staged {
+        Some(v) => (
+            format!("install update {v}"),
+            format!(
+                "install {v}? Every seat's desktop window quits, one seat runs alone until the app is on {v} (up \
+                 to 10 min), then the others start again. y does it, n doesn't"
+            ),
+        ),
+        None => (
+            "fetch an update".to_string(),
+            "nothing is downloaded: let the app fetch an update? Every seat's desktop window quits and one seat \
+             runs alone so the app can download and install one (up to 10 min), then the others start again. y \
+             does it, n doesn't"
+                .to_string(),
+        ),
+    };
+    Action::new(
+        'U',
+        &label,
+        Cmd::Confirm {
+            ask,
+            key: 'U',
+            yes: Box::new(Cmd::Run {
+                seat: String::new(),
+                act: Act::Update { staged },
+            }),
+        },
+    )
+}
+
+const UPDATE_COMMAND: &str = "seat desktop --update --yes";
+
+/// The app's card at the top: the update, done here or copied for a terminal.
+pub fn app_fields(c: &Ctx) -> Vec<Field> {
+    let staged = c.snap.updater.as_ref().and_then(|u| u.staged.clone());
+    let value = if c.running_job {
+        "running…".to_string()
+    } else {
+        staged
+            .as_ref()
+            .map_or("none downloaded".to_string(), |v| format!("{v} downloaded"))
+    };
+    let update = Action {
+        label: if staged.is_some() { "install" } else { "fetch" }.into(),
+        // A refused one is shown all the same: pressing it says why not.
+        hidden: false,
+        ..update_action(c)
+    };
+    let buttons = if c.running_job {
+        vec![copy_action()]
+    } else {
+        vec![update, copy_action()]
+    };
+    vec![Field::new("update", value, Control::Buttons(buttons))]
+}
+
+fn copy_action() -> Action {
+    Action::new('c', "copy command", Cmd::Copy(UPDATE_COMMAND.into()))
 }
 
 pub fn app_actions(c: &Ctx) -> Vec<Action> {
@@ -171,18 +277,7 @@ pub fn app_actions(c: &Ctx) -> Vec<Action> {
             },
         )
     };
-    vec![
-        quit,
-        Action::new(
-            'U',
-            "how to update",
-            Cmd::Say(
-                "from macOS Terminal (not a panel inside the app): `seat desktop --update` says what it would do, \
-                 --yes does it"
-                    .into(),
-            ),
-        ),
-    ]
+    vec![quit, update_action(c), copy_action()]
 }
 
 /// Where a terminal opens for a seat: its most recently used project, else the home folder.

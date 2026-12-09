@@ -117,6 +117,8 @@ Open as of 2026-12-05. Remove a line only with the fix and its test.
   server of its seat runs, even a different session's.
 - A session's claim takes the parent of its team tool server for the agent. Not yet seen in a live Claude Code or
   Codex session, the desktop app included.
+- `seat tui` refuses the desktop update when its process descends from a desktop app instance (a panel inside the
+  app, which the update quits). Not yet seen from a live panel of the app.
 
 ## 7. How to work here
 
