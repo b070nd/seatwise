@@ -394,6 +394,15 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "group".into())
             });
+            // Said before any question is asked.
+            if cfg.groups.iter().any(|g| g.name == name) {
+                bail!(
+                    seatwise::error::UserError::new(format!("group '{name}' already exists"))
+                        .resolution(format!(
+                            "change it with `seat group set {name} --preset <p> --apply session|project`, or add this one with --name"
+                        ))
+                );
+            }
             let preset = match preset {
                 Some(p) => p,
                 None if terminal => {
@@ -419,17 +428,11 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
                 Some("session") => Some(seatwise::config::Apply::Session),
                 Some("project") => Some(seatwise::config::Apply::Project),
                 Some(other) => bail!("--apply must be session or project, not {other}"),
-                None if terminal && preset != "none" => {
-                    let a = ask(&format!(
-                        "Apply it per session (passed at start, nothing written) or into the project's .claude/settings.local.json? [session/project, default {}]",
-                        cfg.preset_apply.as_str()
-                    ))?;
-                    match a.as_str() {
-                        "project" => Some(seatwise::config::Apply::Project),
-                        "session" => Some(seatwise::config::Apply::Session),
-                        _ => None,
-                    }
-                }
+                None if terminal && preset != "none" => seatwise::wizard::ask_apply(
+                    &mut std::io::stdin().lock(),
+                    &mut std::io::stderr(),
+                    cfg.preset_apply,
+                )?,
                 None => None,
             };
             let group = seatwise::config::Group {
@@ -455,6 +458,51 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
             group,
             output,
         }) => group_check(state, group, output),
+        Cmd::Group(GroupCmd::Set {
+            name,
+            preset,
+            apply,
+            sources,
+        }) => {
+            if preset.is_none() && apply.is_none() && sources.is_none() {
+                bail!(
+                    seatwise::error::UserError::new("nothing to change")
+                        .resolution(format!("e.g. `seat group set {name} --apply project`"))
+                );
+            }
+            write_config(|file| {
+                if let Some(p) = &preset {
+                    file.set_group(&name, "preset", Some(p.as_str().into()))?;
+                }
+                if let Some(a) = &apply {
+                    file.set_group(&name, "apply", Some(a.as_str().into()))?;
+                }
+                match sources.as_deref() {
+                    Some("all") => file.set_group(&name, "sources", None)?,
+                    Some(s) => file.set_group(
+                        &name,
+                        "sources",
+                        Some(toml_edit::Value::Array(
+                            s.split(',').map(|x| x.trim()).collect(),
+                        )),
+                    )?,
+                    None => {}
+                }
+                Ok(())
+            })?;
+            let cfg = Config::load()?;
+            let g = cfg
+                .groups
+                .iter()
+                .find(|g| g.name == name)
+                .context("the group is gone")?;
+            outln!(
+                "group '{name}': preset {} (apply: {})",
+                g.preset,
+                g.apply.unwrap_or(cfg.preset_apply).as_str()
+            );
+            Ok(0)
+        }
         Cmd::Group(GroupCmd::Remove { name }) => {
             write_config(|file| {
                 if !file.remove_group(&name) {

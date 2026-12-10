@@ -267,6 +267,73 @@ pub enum Change {
     TakenBack(PathBuf),
 }
 
+/// After a config change: write every `apply = "project"` preset into the groups' folders that are git projects now,
+/// and take back the ones that no longer apply where they were written. Without this, a preset chosen for the desktop app reached it only after the
+/// next `seat run` there. Returns what changed, then what couldn't be done; one folder's failure doesn't stop the rest.
+pub fn settle_projects(cfg: &Config) -> (Vec<String>, Vec<String>) {
+    let (mut notes, mut failed) = (Vec::new(), Vec::new());
+    let mut todo: Vec<(PathBuf, &Seat)> = Vec::new();
+    let any_claude = cfg.seats.iter().find(|s| s.agent == Agent::Claude);
+    // Taken back first, from seatwise's records of what it wrote: the group that wrote one may be gone.
+    let records = paths::data_dir().join("preset");
+    match std::fs::read_dir(&records) {
+        Ok(entries) => {
+            // Each record has a lock file next to it while it is in use: only the records themselves.
+            for path in entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            {
+                match crate::store::read_json::<Written>(&path) {
+                    Ok(Some(w)) => todo.extend(any_claude.map(|seat| (w.from, seat))),
+                    Ok(None) => {}
+                    Err(e) => failed.push(format!("{e:#}")),
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => failed.push(format!("can't read {}: {e}", records.display())),
+    }
+    let home = paths::home();
+    for g in cfg.groups.iter().filter(|g| g.enabled) {
+        for p in &g.paths {
+            let dir = normalize(&paths::expand(p), &home);
+            // Only where a Claude Code session of this folder's seat could start.
+            let seat = match crate::folders::owner_of(cfg, &dir) {
+                Some(crate::config::Owner::Seat(s)) => {
+                    cfg.seat(s).filter(|s| s.agent == Agent::Claude)
+                }
+                Some(crate::config::Owner::Nobody) => None,
+                _ => any_claude,
+            };
+            // A project of its own (a git checkout) only: a group for a folder of projects would otherwise leave a
+            // settings file in the parent folder that no session reads. Those get it at the next `seat run` there.
+            if let Some(seat) = seat
+                && dir.join(".git").exists()
+            {
+                todo.push((dir, seat));
+            }
+        }
+    }
+    for (dir, seat) in todo {
+        let resolved = resolve(cfg, seat, &dir);
+        match settle_project(cfg, seat, &dir, &resolved) {
+            Ok(Some(Change::Written(f))) => notes.push(format!(
+                "preset '{}' written to {}",
+                resolved.preset.as_deref().unwrap_or_default(),
+                paths::contract(&f)
+            )),
+            Ok(Some(Change::TakenBack(f))) => notes.push(format!(
+                "preset taken back from {}: it no longer applies there",
+                paths::contract(&f)
+            )),
+            Ok(None) => {}
+            Err(e) => failed.push(format!("preset not settled in {}: {e:#}", dir.display())),
+        }
+    }
+    (notes, failed)
+}
+
 /// Bring `<root>/.claude/settings.local.json` in line for a Claude seat starting in `cwd`: write an `apply = "project"`
 /// preset into it, or take back one that no longer applies where it was written from.
 pub fn settle_project(

@@ -75,6 +75,7 @@ fn change(cmd: &Cmd) -> Option<&'static str> {
         ) => "changing a preset",
         Cmd::Group(
             GroupCmd::Add { .. }
+            | GroupCmd::Set { .. }
             | GroupCmd::Remove { .. }
             | GroupCmd::Check { state: Some(_), .. }
             | GroupCmd::Check {
@@ -121,7 +122,16 @@ pub(crate) fn run(cmd: Cmd) -> Result<i32> {
     }
     let exe = std::env::current_exe()?;
     match cmd {
-        Cmd::Tui => seatwise::tui::run(&exe).map(|()| 0),
+        Cmd::Tui => {
+            if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+                bail!(
+                    seatwise::error::UserError::new("seat tui needs a terminal").resolution(
+                        "run it in a terminal window, or change the config with commands such as `seat group set`"
+                    )
+                );
+            }
+            seatwise::tui::run(&exe).map(|()| 0)
+        }
         Cmd::Mcp { seat } => seatwise::mcp::serve(&seat),
         Cmd::Team { cmd, json } => team_cmd(cmd, json, &exe),
         Cmd::Vault(v) => vault_cmd(v, &exe),

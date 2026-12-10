@@ -1401,6 +1401,56 @@ fn settling_puts_the_guard_hooks_in_line_with_enforcement() {
     );
 }
 
+/// The same for a Codex seat: its hooks live in `hooks.json`, next to hooks of the user's own, and no
+/// `settings.json` is made for it.
+#[test]
+fn settling_puts_a_codex_seats_hooks_json_in_line_with_enforcement() {
+    let e = setup_with("");
+    let dir = e.home.join(".seat-c");
+    fs::create_dir_all(&dir).unwrap();
+    let hooks = dir.join("hooks.json");
+    let mine = serde_json::json!({ "hooks": { "PreToolUse": [
+        { "hooks": [{ "type": "command", "command": "my-linter" }] }
+    ] } });
+    fs::write(&hooks, mine.to_string()).unwrap();
+    let off = read(&e.config)
+        + "\n[[seat]]\nname = \"c\"\nagent = \"codex\"\nconfig_dir = \"~/.seat-c\"\n";
+    fs::write(&e.config, format!("enforcement = \"strict\"\n{off}")).unwrap();
+
+    let out = e.seat("", &["team", "sync", "c"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("seat 'c': guard hooks installed"),
+        "{}",
+        text(&out)
+    );
+    let on = read(&hooks);
+    assert!(
+        on.contains("hook prompt c") && on.contains("hook tool c") && on.contains("my-linter"),
+        "{on}"
+    );
+    assert!(
+        !dir.join("settings.json").exists(),
+        "a Codex seat has no settings.json"
+    );
+    let again = e.seat("", &["team", "sync", "c"]).output().unwrap();
+    assert!(
+        text(&again).contains("seat 'c': up to date"),
+        "{}",
+        text(&again)
+    );
+
+    fs::write(&e.config, off).unwrap();
+    let out = e.seat("", &["team", "sync", "c"]).output().unwrap();
+    assert!(
+        text(&out).contains("seat 'c': guard hooks removed"),
+        "{}",
+        text(&out)
+    );
+    let v: serde_json::Value = serde_json::from_str(&read(&hooks)).unwrap();
+    assert_eq!(v, mine, "ours removed, the user's hook kept");
+}
+
 #[test]
 fn browser_is_only_redirected_for_seats_that_want_it() {
     let e = setup_with("");
@@ -3247,6 +3297,11 @@ fn home_repo_points_only_to_the_seats_own_repos() {
     );
     assert_eq!(read(&home.join("CLAUDE.md")), "@AGENTS.md\n");
     assert!(read(&e.config).contains(r#"home = "~/a-home""#));
+    // What to do next, in the words of someone who just made it.
+    let said = text(&out);
+    assert!(said.contains("seat run --home a"), "{said}");
+    assert!(said.contains("desktop app"), "{said}");
+    assert!(said.contains("seat group add"), "{said}");
 
     // --home starts in it, and its skills reach the seat.
     fs::create_dir_all(home.join("skills/mine")).unwrap();
@@ -4258,7 +4313,7 @@ fn folder_groups_apply_presets_per_session_or_into_the_project() {
         "same folder, same fingerprint: {again}"
     );
 
-    // Project mode writes once, then leaves the file alone.
+    // Project mode, in a folder that isn't a git project: written at the first start, then left alone.
     let t = ok(&e.seat("proj-b", &["run", "b"]).output().unwrap());
     assert!(!t.contains("--settings"), "{t}");
     assert!(t.contains("preset 'build' written"), "{t}");
@@ -4298,6 +4353,83 @@ fn folder_groups_apply_presets_per_session_or_into_the_project() {
             .status
             .success()
     );
+}
+
+#[test]
+fn a_folder_group_can_be_changed_and_a_project_preset_lands_when_it_is_set() {
+    let e = setup_with("");
+    let local = e.home.join("proj-b/.claude/settings.local.json");
+    fs::create_dir_all(e.home.join("proj-b/.git")).unwrap();
+    let group = |args: &[&str]| {
+        e.seat("proj-b", &[&["group"], args].concat())
+            .output()
+            .unwrap()
+    };
+
+    // Into a git project: written at once, so the desktop app and a plain `claude` see it before any `seat run`.
+    let t = ok(&group(&["add", "--preset", "build", "--apply", "project"]));
+    assert!(t.contains("preset 'build' written to"), "{t}");
+    assert!(read(&local).contains("acceptEdits"), "{}", read(&local));
+    let t = ok(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    assert!(!t.contains("written"), "already there: {t}");
+
+    // The same name again says how to change it instead.
+    let o = group(&["add", "--preset", "quick"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("seat group set proj-b"), "{}", text(&o));
+
+    // Changed in place: back to per session takes the written preset back out of the project.
+    let t = ok(&group(&["set", "proj-b", "--apply", "session"]));
+    assert!(t.contains("taken back"), "{t}");
+    assert!(!local.exists() || !read(&local).contains("acceptEdits"));
+    ok(&group(&["set", "proj-b", "--preset", "review"]));
+    let t = ok(&e.seat("proj-b", &["explain"]).output().unwrap());
+    assert!(t.contains("preset   review (apply: session)"), "{t}");
+    let o = group(&["set", "proj-b"]);
+    assert!(!o.status.success(), "nothing to change: {}", text(&o));
+    assert!(
+        !group(&["set", "nope", "--preset", "build"])
+            .status
+            .success()
+    );
+
+    // Removing a project group takes its preset back too.
+    ok(&group(&["set", "proj-b", "--apply", "project"]));
+    assert!(read(&local).contains("plan"), "{}", read(&local));
+    let t = ok(&group(&["remove", "proj-b"]));
+    assert!(t.contains("taken back"), "{t}");
+
+    // A project deleted after its preset was written: the next config change forgets the record, without failing.
+    ok(&group(&["add", "--preset", "build", "--apply", "project"]));
+    let records = || {
+        fs::read_dir(e.home.join("data/preset"))
+            .unwrap()
+            .filter(|f| {
+                f.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "json")
+            })
+            .count()
+    };
+    assert!(records() > 0);
+    fs::remove_dir_all(e.home.join("proj-b")).unwrap();
+    ok(&e.seat("", &["group", "remove", "proj-b"]).output().unwrap());
+    assert_eq!(records(), 0);
+}
+
+#[test]
+fn edit_opens_the_same_settings_screen_as_tui() {
+    let e = setup_with("");
+    let tui = e.seat("", &["tui"]).output().unwrap();
+    let edit = e.seat("", &["edit"]).output().unwrap();
+    // No terminal here: both say so and fail, rather than crash.
+    for o in [&tui, &edit] {
+        assert_eq!(o.status.code(), Some(1), "{}", text(o));
+        assert!(text(o).contains("needs a terminal"), "{}", text(o));
+        assert!(!text(o).contains("panicked"), "{}", text(o));
+    }
 }
 
 #[test]

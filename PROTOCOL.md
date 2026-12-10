@@ -96,7 +96,7 @@ states, who moves it, and how it gets out of each one.
 | Vault grant | placeholder → stored → granted → wired | `vault`, `wiring` |
 | Vault scope | none → made by the first value set for it → dropped, with its values in the config, when its seat is removed or its project unlinked | `vault`, `edit` |
 | Config settling | written → each seat brought in line | `intent::settle_seat` |
-| Preset | resolved → applied to a session, or merged into the project, on record → taken back at a start there | `preset`, `launch` |
+| Preset | resolved → applied to a session, or merged into the project, on record (at a config change in a git project, else at a start there) → taken back at the next config change or start there | `preset`, `launch`, `intent::settle` |
 | Compact window | unset → enforced in the seat's settings, on record → taken back | `compact` |
 | Settings snapshot | taken → drifted → restored or accepted | `sync` |
 | Session move | listed → staged → in the other seat | `session` |

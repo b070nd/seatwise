@@ -29,6 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   holding a token). Kuayle holds the truth: a task is an issue, its address and seat are labels, a result is a
   comment, and an issue people make there is a task under its identifier. Kuayle out of reach is an error, never an
   empty board.
+- `seat group set <name>` changes a folder group's preset, apply mode or setting sources in place. Before, the only way
+  was to remove the group and add it again; `seat group add` with a name that is taken now says to use `set`.
+- `seat edit` opens the full-screen settings, as `seat tui` does.
 
 ### Fixed
 
@@ -37,6 +40,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- A preset applied into a project (`apply = "project"`) is written as soon as the config changes, when the group's
+  folder is a git project, so the desktop app gets it without a `seat run` first. Taken back the same way. Other
+  folders still get it at the first `seat run` there.
+- `seat group add` asks how the preset arrives as a plain choice: 1) only sessions `seat run` starts, or 2) every
+  session, the desktop app too.
+- `seat home init` ends with what to do next: how to start there, and how to give the folder a preset.
 - `seat tui`: the General and Presets tabs are one Settings tab, the last one (`0`). Each is a section under a
   heading row whose card says what it holds; the rows change what they did before.
 
@@ -83,6 +92,9 @@ hooks at once.
   were: a seat turned `strict` had no hooks until its next `seat run`, `seat install-hooks` or `seat doctor --fix`.
   Settling after a config change now installs, refreshes or removes them too. A seat whose settings file can't be
   read is named in a note and left as it is; `seat run` still refuses to start it when it is `strict`.
+- `seat tui` crashed when it had no terminal. It now says it needs one.
+- `seat group add` took any answer to its apply question other than `session` or `project` (say,
+  `session/project`) as the default, without saying so. It now asks again, and refuses when the input ends there.
 
 ## [0.18.1] - 2026-12-08
 A process list or an account file that can't be read now counts as unknown instead of empty or signed out, a task's

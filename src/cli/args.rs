@@ -415,6 +415,7 @@ pub(crate) enum Cmd {
     /// Look for settings that cost more than they need to (never changes anything)
     Sentinel(SentinelArgs),
     /// Full-screen settings: seats, agents, presets, folder groups and the sentinel
+    #[command(visible_alias = "edit")]
     Tui,
     /// Teams of seats: roles, messages, the task board, pauses and requests (see [role.*] and [[rule]])
     Team {
@@ -754,10 +755,25 @@ pub(crate) enum GroupCmd {
         /// A preset name, or "none" (this folder opts out of a parent group's preset)
         #[arg(long)]
         preset: Option<String>,
-        /// "session" (passed at start) or "project" (written to .claude/settings.local.json)
+        /// "session" (passed at start) or "project" (written to .claude/settings.local.json, so the desktop app
+        /// and a plain `claude` get it too)
         #[arg(long)]
         apply: Option<String>,
         /// Claude Code setting sources to load here, e.g. "user,local" (ignores the project's settings.json)
+        #[arg(long)]
+        sources: Option<String>,
+    },
+    /// Change a group: its preset, how the preset arrives, or the setting sources
+    Set {
+        name: String,
+        /// A preset name, or "none"
+        #[arg(long)]
+        preset: Option<String>,
+        /// "session" (passed at start) or "project" (written to .claude/settings.local.json, so the desktop app
+        /// and a plain `claude` get it too)
+        #[arg(long, value_parser = ["session", "project"])]
+        apply: Option<String>,
+        /// Claude Code setting sources to load here, e.g. "user,local"; "all" loads every one again
         #[arg(long)]
         sources: Option<String>,
     },
