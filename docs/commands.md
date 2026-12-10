@@ -280,8 +280,9 @@ refused.
 folder of its subagents and tool results, into the other seat's config folder, so `claude --resume` finds it there. It
 is a copy: the original stays, nothing at the destination is written over, and no login or setting is touched. The id
 (a UUID, the name of the `.jsonl` file under `<config folder>/projects/*/`) may be shortened as long as it names one
-session. The command to resume it, and the folder to run it in, are printed. The copy is recorded in `operations.log`
-(`seat log --operations`) whether or not `log_operations` is on, with ids redacted like everything there.
+session. The command to resume it, `seat session resume <session>`, and the folder it starts in are printed. The copy is
+recorded in `operations.log` (`seat log --operations`) whether or not `log_operations` is on, with ids redacted like
+everything there, and in `sessions/moved.json` in the data folder, which `session resume` reads.
 
 It is refused (exit 3) when:
 
@@ -291,6 +292,19 @@ It is refused (exit 3) when:
 
 `--force` goes past those and says what it went past. Symlinks on either side are refused, forced or not, and so are
 hard-linked files (on Windows those can't be told apart). Run it in your own terminal: from inside a session it is refused.
+
+### Resume a moved session
+
+`seat session resume <session> [--seat <seat>] [-- <claude arguments>]` starts the seat a session was moved to, in the
+folder the session started in, with `--resume <session>`, through everything `seat run` does. Claude Code (2.1.339 and
+later) asks before a conversation goes on with another account; you chose that account when you moved it, so this one
+start sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`. Every other start keeps the question: `seat run <seat> -- --resume
+<session>` is unchanged.
+
+Only a session `session move` copied is resumed this way: any other is refused with the `seat run` line that resumes it
+where it is. One whose copy Claude Code has since deleted (`cleanupPeriodDays`) is refused too, and such entries are
+dropped from the record at the next move. A record that can't be read is named and left as it is, and `session move`
+then copies nothing until it is fixed or removed. Run it in your own terminal: from inside a session it is refused.
 
 ## Turn on isolation
 

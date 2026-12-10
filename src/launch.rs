@@ -1,9 +1,9 @@
 //! `seat run <seat|auto> [agent args...]`: start Claude Code (or Codex) on the right seat, or refuse.
 
-use crate::config::{Agent, Config, Enforcement, Link, Owner, Seat};
+use crate::config::{Agent, Config, Enforcement, Owner, Seat};
 use crate::folders::{normalize, owner_of};
-use crate::{claude, guard, paths, share, sync};
 use crate::{err, errln};
+use crate::{guard, paths};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::io::IsTerminal;
@@ -19,6 +19,8 @@ pub struct RunOptions {
     pub home: bool,
     /// The terminal side of this handoff: its hooks go into this session only.
     pub handoff: Option<String>,
+    /// What the start is for; its arguments come before the ones given.
+    pub mode: crate::start::Mode,
 }
 
 pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> Result<i32> {
@@ -63,6 +65,7 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         };
         bail!("seat '{}' can't start: {why}", seat.name);
     }
+    let args = &[crate::start::args(seat.agent, &opts.mode), args.to_vec()].concat();
 
     crate::runlog::line(&format!(
         "run seat={} dir={} enforcement={:?} forced={} probe={}",
@@ -91,38 +94,16 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         };
         apply(org_level, guard::check_account(seat, None))?;
     }
-    // After the drift report, so a settings.json changed from outside is still reported.
-    for note in sync::reconcile(seat, &cfg.track)? {
-        note_line(&note);
-    }
-    if !probe_only && cfg.enforcement_of(seat) != Enforcement::Off {
-        ensure_hooks(cfg, seat)?;
-    }
-    if !probe_only {
-        // The team tools and the vault connectors granted to the seat; a failure is said, the start goes on.
-        match std::env::current_exe()
-            .map_err(anyhow::Error::from)
-            .and_then(|exe| crate::wiring::ensure(cfg, seat, &exe))
-        {
-            Ok(notes) => notes.iter().for_each(|n| note_line(n)),
-            Err(e) => note_line(&format!("team wiring not updated: {e:#}")),
-        }
-    }
-    for note in share::apply(cfg, seat)? {
-        note_line(&note);
-    }
-    for note in crate::home::apply_skills(seat)? {
-        note_line(&note);
-    }
-    if let Some(change) = crate::compact::enforce(cfg, seat)? {
-        note_line(&change.note(&seat.hooks_file().display().to_string()));
-    }
-    // A seat that should run sandboxed doesn't start without its sandbox in place (fails closed).
-    if let Some(note) = crate::sandbox::enforce(cfg, seat)
-        .with_context(|| format!("seat '{}': sandbox not set, so not started", seat.name))?
-    {
-        note_line(&note);
-    }
+    // After the drift report, so a settings.json changed from outside is still reported. The same steps as a config
+    // change and the desktop app; here a guarded seat without its hooks or a seat without its sandbox stops.
+    let occasion = if probe_only {
+        crate::intent::Occasion::Probe
+    } else {
+        crate::intent::Occasion::Start
+    };
+    crate::intent::prepare_start(cfg, seat, &std::env::current_exe()?, occasion, &mut |n| {
+        note_line(&n)
+    })?;
 
     crate::sentinel::on_start(cfg, seat, &cwd);
     let mut checked = Vec::new();
@@ -143,7 +124,7 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         .as_deref()
         .map(|id| crate::handoff::for_run(seat, id))
         .transpose()?;
-    let mut cmd = seat_command(seat)?;
+    let mut cmd = command(seat, &opts.mode)?;
     match &handoff {
         Some(h) => cmd.env("SEATWISE_HANDOFF", &h.meta.id),
         None => cmd.env_remove("SEATWISE_HANDOFF"),
@@ -181,7 +162,7 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
             .map(|p| p.display().to_string())
             .collect();
         if !dirs.is_empty() {
-            crate::preset::merge_deep(
+            crate::settings::merge(
                 &mut session,
                 &json!({ "permissions": { "additionalDirectories": dirs } }),
             );
@@ -189,7 +170,7 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     }
     // The enforced compaction window beats project and local settings; a `--with` tier below wins for this session.
     if let Some(t) = crate::compact::of(cfg, seat) {
-        crate::preset::merge_deep(&mut session, &json!({ crate::compact::SETTING: t }));
+        crate::settings::merge(&mut session, &json!({ crate::compact::SETTING: t }));
     }
     for name in &opts.with {
         if seat.agent != Agent::Claude {
@@ -197,13 +178,13 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         }
         let profile = crate::plan::settings_of(cfg, name)
             .with_context(|| format!("unknown profile '{name}'"))?;
-        crate::plan::merge(&mut session, &profile);
+        crate::settings::merge(&mut session, &profile);
     }
     // The sandbox comes last, so neither a preset nor a profile loosens it, and beats project and local settings.
     if seat.agent == Agent::Claude
         && let Some(e) = crate::sandbox::of(cfg, seat)
     {
-        crate::sandbox::add(
+        crate::settings::add(
             &mut session,
             &crate::sandbox::claude_settings(cfg, seat, e.level),
         );
@@ -320,55 +301,6 @@ fn wait(mut cmd: Command) -> Result<i32> {
     Ok(status.code().or(signal).unwrap_or(1))
 }
 
-/// A guarded seat starts only with its hooks in place: missing or outdated ones (another binary, seat name or hook
-/// contract) are put back first. A strict seat whose hooks can't be put back doesn't start (fails closed).
-fn ensure_hooks(cfg: &Config, seat: &Seat) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let before = claude::hook_state(cfg, seat, &exe);
-    if before == claude::HookState::Current {
-        return Ok(());
-    }
-    let repaired = claude::install_hooks(cfg, seat, &exe)
-        .map(|_| claude::hook_state(cfg, seat, &exe) == claude::HookState::Current);
-    match repaired {
-        Ok(true) => {
-            note_line(&format!(
-                "guard hooks were {}; put back in {}",
-                if before == claude::HookState::Missing {
-                    "missing"
-                } else {
-                    "outdated"
-                },
-                seat.hooks_file().display()
-            ));
-            Ok(())
-        }
-        failed => {
-            let why = match failed {
-                Err(e) => format!("{e:#}"),
-                Ok(_) => "they still don't match after installing".into(),
-            };
-            let refusal = guard::Refusal {
-                message: format!(
-                    "seat '{}' is guarded, but its hooks are {} and couldn't be put back ({why}).",
-                    seat.name,
-                    if before == claude::HookState::Missing {
-                        "missing"
-                    } else {
-                        "outdated"
-                    },
-                ),
-                resolution: Some(format!(
-                    "Fix {}, then: seat install-hooks {}",
-                    seat.hooks_file().display(),
-                    seat.name
-                )),
-            };
-            apply(cfg.enforcement_of(seat), Err(refusal))
-        }
-    }
-}
-
 /// Whether a variable from the environment seatwise was started in may reach the agent. Logins and identities
 /// never do (they belong to whatever started us, not to the seat), nor the other agent's folder or a
 /// `SEATWISE_FORCE` (one start only). From inside an agent session, none of that session's own wiring
@@ -387,7 +319,7 @@ pub fn env_passes(name: &str, agent: Agent, inside_session: bool) -> bool {
     if upper == other_home_var(agent) {
         return false;
     }
-    if family && names_identity(&upper) {
+    if family && carries_login(&upper) {
         return false;
     }
     if inside_session && family && upper != agent.home_var() {
@@ -400,6 +332,16 @@ pub fn env_passes(name: &str, agent: Agent, inside_session: bool) -> bool {
 fn agent_family(upper: &str) -> bool {
     const FAMILY: [&str; 5] = ["CLAUDE", "ANTHROPIC", "OPENAI", "CODEX", "CLAUDECODE"];
     FAMILY.contains(&upper.split('_').next().unwrap_or(upper))
+}
+
+/// Whether an (upper-case) variable signs a session in or names who it runs as. The catalog says so for every
+/// variable Claude Code documents (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` is a setting, `CLAUDE_CODE_OAUTH_TOKEN` a
+/// login). One it doesn't know (Codex's, or a new one) is judged by its name, so an undocumented login stays out.
+fn carries_login(upper: &str) -> bool {
+    match crate::catalog::lookup(upper) {
+        Some(e) if e.kind() == crate::catalog::Kind::Env => e.login,
+        _ => agent_family(upper) && names_identity(upper),
+    }
 }
 
 fn names_identity(upper: &str) -> bool {
@@ -421,14 +363,10 @@ fn names_identity(upper: &str) -> bool {
 /// custom request headers, or the cloud credentials a model provider is reached with.
 pub fn is_login_var(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    (agent_family(&upper) && names_identity(&upper))
+    carries_login(&upper)
         || matches!(
             upper.as_str(),
-            "ANTHROPIC_CUSTOM_HEADERS"
-                | "AWS_ACCESS_KEY_ID"
-                | "AWS_SECRET_ACCESS_KEY"
-                | "AWS_SESSION_TOKEN"
-                | "AWS_BEARER_TOKEN_BEDROCK"
+            "AWS_ACCESS_KEY_ID" | "AWS_SECRET_ACCESS_KEY" | "AWS_SESSION_TOKEN"
         )
 }
 
@@ -446,11 +384,37 @@ fn note_line(note: &str) {
 }
 
 /// The agent with a seat's environment: its config folder, its link handling, and no stray credentials.
+/// The seat's agent with the seat's environment, for a command of its own (`auth login`, `mcp add`).
 pub fn seat_command(seat: &Seat) -> Result<Command> {
-    let mut cmd = Command::new(agent_binary(seat.agent)?);
+    command(seat, &crate::start::Mode::Interactive)
+}
+
+/// The seat's agent with the environment of a start in `mode` (see [`crate::start`]); the caller adds the arguments.
+pub fn command(seat: &Seat, mode: &crate::start::Mode) -> Result<Command> {
+    if !seat.is_default_location() {
+        // Codex wants the folder to exist.
+        std::fs::create_dir_all(seat.config_dir())?;
+    }
     let inside_session = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX"]
         .iter()
         .any(|v| std::env::var_os(v).is_some());
+    Ok(prepared(
+        Command::new(agent_binary(seat.agent)?),
+        seat,
+        mode,
+        &std::env::current_exe()?,
+        inside_session,
+    ))
+}
+
+/// `cmd` without what of the host's environment must not pass, and with the start's own.
+fn prepared(
+    mut cmd: Command,
+    seat: &Seat,
+    mode: &crate::start::Mode,
+    exe: &Path,
+    inside_session: bool,
+) -> Command {
     for (name, _) in std::env::vars_os() {
         if let Some(name) = name.to_str()
             && !env_passes(name, seat.agent, inside_session)
@@ -458,21 +422,13 @@ pub fn seat_command(seat: &Seat) -> Result<Command> {
             cmd.env_remove(name);
         }
     }
-    let var = seat.agent.home_var();
-    if seat.is_default_location() {
-        cmd.env_remove(var);
-    } else {
-        // Codex wants the folder to exist.
-        std::fs::create_dir_all(seat.config_dir())?;
-        cmd.env(var, seat.config_dir());
+    for (k, v) in crate::start::env(seat, mode, exe) {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
     }
-    // Claude Code opens links with `$BROWSER <url>`; route them through `seat <url>` unless the seat uses the
-    // system browser, in which case the user's own BROWSER (if any) is left alone.
-    if seat.link() != Link::System {
-        cmd.env("BROWSER", std::env::current_exe()?);
-    }
-    cmd.env("SEATWISE_SEAT", &seat.name);
-    Ok(cmd)
+    cmd
 }
 
 /// `seat login <seat>`: the agent's own login in the seat's environment (no folder checks: it may be the first run).
@@ -704,6 +660,81 @@ fn exec(cmd: Command) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::start::Mode;
+
+    /// What a terminal start sets and what a desktop app instance is given are one list, for every kind of seat.
+    #[test]
+    fn the_desktop_app_and_the_terminal_get_one_environment() {
+        let cfg = Config::parse(
+            r#"
+            [[seat]]
+            name = "a"
+            config_dir = "/tmp/seat-a"
+            link = "copy"
+            [[seat]]
+            name = "plain"
+            config_dir = "~/.claude"
+            link = "system"
+            "#,
+        )
+        .unwrap();
+        let exe = Path::new("/bin/seat");
+        for seat in &cfg.seats {
+            let cmd = prepared(Command::new("claude"), seat, &Mode::Interactive, exe, false);
+            let set: Vec<(String, String)> = cmd
+                .get_envs()
+                .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
+                .filter(|(k, _)| {
+                    crate::start::env(seat, &Mode::Interactive, exe)
+                        .iter()
+                        .any(|(n, _)| n == k)
+                })
+                .collect();
+            let mut desktop: Vec<(String, String)> = crate::desktop::env_for(seat, exe)
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            let mut set = set;
+            set.sort();
+            desktop.sort();
+            assert_eq!(set, desktop, "seat {}", seat.name);
+            // What the terminal removes, the app is not given.
+            for (k, v) in cmd.get_envs() {
+                if v.is_none()
+                    && let Some(k) = k.to_str()
+                {
+                    assert!(desktop.iter().all(|(n, _)| n != k), "{k}");
+                }
+            }
+        }
+        let plain = cfg.seat("plain").unwrap();
+        assert!(plain.is_default_location());
+        let cmd = prepared(
+            Command::new("claude"),
+            plain,
+            &Mode::Interactive,
+            exe,
+            false,
+        );
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v.is_none())
+        );
+        // A moved session's start differs only by the one variable.
+        let a = cfg.seat("a").unwrap();
+        let moved = prepared(
+            Command::new("claude"),
+            a,
+            &Mode::ResumeMoved { id: "s".into() },
+            exe,
+            false,
+        );
+        assert!(
+            moved
+                .get_envs()
+                .any(|(k, v)| k == crate::start::ACCOUNT_DIALOG_OFF && v == Some("1".as_ref()))
+        );
+    }
 
     #[test]
     fn environment_reaching_the_agent() {
@@ -727,6 +758,10 @@ mod tests {
             "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
             "ANTHROPIC_MODEL",
             "SEATWISE_CONFIG",
+            // Settings whose names have an identity word: the catalog knows them.
+            "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
+            "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+            "CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK",
         ] {
             assert!(pass(n, false), "{n} from your own shell");
         }
@@ -739,7 +774,56 @@ mod tests {
             assert!(!pass(n, true), "{n} from inside a session");
         }
         assert!(pass("PATH", true) && pass("CLAUDE_CONFIG_DIR", true));
+        assert!(
+            !pass("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", true),
+            "inside a session it is that session's wiring like any other"
+        );
         assert!(!env_passes("CLAUDE_CONFIG_DIR", Agent::Codex, false));
         assert!(env_passes("CODEX_HOME", Agent::Codex, true));
+    }
+
+    #[test]
+    fn logins_in_a_settings_env_block() {
+        for n in [
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+            "ANTHROPIC_CUSTOM_HEADERS",
+            "ANTHROPIC_PROFILE",
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "AWS_SECRET_ACCESS_KEY",
+            "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+            // Not documented: judged by the name.
+            "CLAUDE_CODE_ACCOUNT_UUID",
+            "CODEX_API_KEY",
+        ] {
+            assert!(is_login_var(n), "{n} is a login");
+        }
+        for n in [
+            "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
+            "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+            "OTEL_METRICS_INCLUDE_ACCOUNT_UUID",
+            "ANTHROPIC_MODEL",
+        ] {
+            assert!(!is_login_var(n), "{n} is a setting");
+        }
+    }
+
+    /// Every documented variable whose name looks like a login is marked one way or the other on purpose: a new one
+    /// that looks like a login but isn't marked fails here until someone decides.
+    #[test]
+    fn the_catalog_decides_every_variable_that_looks_like_a_login() {
+        const SETTINGS: [&str; 3] = [
+            "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+            "CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK",
+            "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
+        ];
+        let undecided: Vec<&str> = crate::catalog::search("", Default::default())
+            .into_iter()
+            .filter(|e| e.kind() == crate::catalog::Kind::Env && !e.login)
+            .map(|e| e.name.as_str())
+            .filter(|n| agent_family(n) && names_identity(n) && !SETTINGS.contains(n))
+            .collect();
+        assert!(undecided.is_empty(), "login or setting? {undecided:?}");
     }
 }

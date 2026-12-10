@@ -450,21 +450,13 @@ pub fn draft(
                 .resolution(format!("Give it one: seat link <folder> {}", seat.name))
         })?;
     let ask = prompt(cfg, description);
-    let mut args: Vec<String> = vec!["run".into(), seat.name.clone(), "--".into()];
-    match seat.agent {
-        crate::config::Agent::Claude => args.extend([
-            "-p".into(),
-            ask,
-            "--disallowedTools".into(),
-            "Bash".into(),
-            "Edit".into(),
-            "Write".into(),
-            "NotebookEdit".into(),
-        ]),
-        crate::config::Agent::Codex => {
-            args.extend(["exec".into(), "--sandbox".into(), "read-only".into(), ask])
-        }
-    }
+    let args = crate::start::run_line(
+        seat,
+        &crate::start::Mode::Unattended {
+            prompt: ask,
+            limit: crate::start::Limit::ReadOnly,
+        },
+    );
     let out = std::process::Command::new(exe)
         .args(&args)
         .current_dir(&dir)

@@ -12,7 +12,7 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   `home init`, `hybrid --link` and `--preset`, `share`, `skills install`, `desktop --own-folder` and
   `--update --yes`, setting a `profile`, `compact` or `sandbox`, changing presets, folder groups, shell commands or
   the vault, `shim`, `statusline install` and `uninstall`, `sync restore`, `sentinel install`, `uninstall`, `ignore`
-  and `unignore`, `clean --apply` (pruning an allow list included), `session move`, setting up, switching or taking
+  and `unignore`, `clean --apply` (pruning an allow list included), `session move` and `resume`, setting up, switching or taking
   down a team and deciding its requests, and `tui`. No setting hands them back. Commands that only read run, such as
   `seat list`, `owner` and `doctor`; `seat sessions` is the exception and is refused too. This holds with
   enforcement off too.
@@ -81,8 +81,9 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 
 ## What seatwise leaves out, on purpose
 
-- **Moving sessions between seats** and **switching accounts automatically when one runs out of quota:** both move
-  work across the line seatwise exists to keep. `seat usage` shows the numbers; which seat to use stays your call.
+- **Switching accounts automatically when one runs out of quota:** it moves work across the line seatwise exists to
+  keep. `seat usage` shows the numbers; which seat to use stays your call. Moving one session is something you do
+  yourself, with `seat session move`.
 - **A per-repo file naming the seat** (`.claude-profile` and the like): anyone can commit one into a repository, so under
   enforcement it would let a cloned repo choose its own seat. Folder ownership lives in your config only.
 - **Changing `CLAUDE_CONFIG_DIR` on `cd`:** it leaks into every program started from that shell. Use `claude-<seat>`,

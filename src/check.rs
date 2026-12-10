@@ -442,7 +442,7 @@ fn settings(c: &Context) -> (Status, String) {
             "presets apply to Claude Code seats only".into(),
         );
     }
-    let file = c.seat.config_dir().join("settings.json");
+    let file = crate::settings::file(c.seat);
     let wrong = match std::fs::read_to_string(&file) {
         Ok(text) => serde_json::from_str::<Value>(&text)
             .is_err()

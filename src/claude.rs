@@ -1,7 +1,7 @@
 //! Reading and writing Claude Code's own files: the signed-in account and the hooks in settings.json.
 
 use crate::config::{Agent, Config, Enforcement, Seat};
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
@@ -30,13 +30,7 @@ pub const API_KEY: &str = "api_key";
 /// The account a seat is signed into, from the agent's state file. `Ok(None)` is a sign-out: no file, or one that
 /// records no account. A file that can't be read or isn't JSON says nothing, and is an error that names it.
 pub fn account(seat: &Seat) -> Result<Option<Account>> {
-    let Some(state) = read_state(&seat.state_file())? else {
-        return Ok(None);
-    };
-    Ok(match seat.agent {
-        Agent::Claude => claude_account(&state),
-        Agent::Codex => codex_account(&state),
-    })
+    Ok(crate::state::read(seat)?.and_then(|s| s.account()))
 }
 
 /// Which account a seat is on, for telling whether something remembered is still about it: a digest, so that what
@@ -59,98 +53,6 @@ pub fn account_mark(seat: &Seat) -> Option<String> {
 /// allows or refuses asks [`account`].
 pub fn read_account(seat: &Seat) -> Option<Account> {
     account(seat).ok().flatten()
-}
-
-fn read_state(path: &Path) -> Result<Option<Value>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-    serde_json::from_str(&text)
-        .with_context(|| format!("{} is not valid JSON", path.display()))
-        .map(Some)
-}
-
-/// A Codex login (`$CODEX_HOME/auth.json`): the ChatGPT account from the `id_token`'s claims. The file's layout is
-/// not documented, so anything unexpected reads as "no account". An API-key login (`OPENAI_API_KEY` set, or
-/// `auth_mode` naming an API key) is an account without an email or org, with the plan [`API_KEY`]. The key itself
-/// is only checked for being there, never kept.
-pub fn read_codex_account(auth_file: &Path) -> Option<Account> {
-    codex_account(&read_state(auth_file).ok()??)
-}
-
-fn codex_account(auth: &Value) -> Option<Account> {
-    let Some(token) = auth["tokens"]["id_token"].as_str() else {
-        let has_key = auth["OPENAI_API_KEY"]
-            .as_str()
-            .is_some_and(|k| !k.trim().is_empty());
-        let mode = auth["auth_mode"]
-            .as_str()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let key_mode = mode.replace(['_', '-'], "") == "apikey";
-        return (has_key || key_mode).then(|| Account {
-            org_type: Some(API_KEY.into()),
-            ..Account::default()
-        });
-    };
-    let payload = token.split('.').nth(1)?;
-    let claims: Value = serde_json::from_slice(&base64url(payload)?).ok()?;
-    let openai = &claims["https://api.openai.com/auth"];
-    let s = |v: &Value| v.as_str().map(str::to_owned);
-    Some(Account {
-        account_uuid: s(&claims["sub"]),
-        email: s(&claims["email"]),
-        org_uuid: s(&openai["chatgpt_account_id"]).or_else(|| s(&auth["tokens"]["account_id"])),
-        org_type: s(&openai["chatgpt_plan_type"]).map(|p| format!("chatgpt_{p}")),
-        ..Account::default()
-    })
-}
-
-/// Decode unpadded base64url (JWT segments).
-fn base64url(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in s.bytes().filter(|c| *c != b'=') {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'-' | b'+' => 62,
-            b'_' | b'/' => 63,
-            _ => return None,
-        } as u32;
-        acc = (acc << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
-}
-
-/// The account in a Claude Code state file (`.claude.json`).
-pub fn read_account_from(state_file: &Path) -> Option<Account> {
-    claude_account(&read_state(state_file).ok()??)
-}
-
-fn claude_account(state: &Value) -> Option<Account> {
-    let account = state.get("oauthAccount")?;
-    let field = |k: &str| account[k].as_str().map(str::to_owned);
-    Some(Account {
-        account_uuid: field("accountUuid"),
-        email: field("emailAddress"),
-        org_uuid: field("organizationUuid"),
-        org_name: field("organizationName"),
-        org_type: field("organizationType"),
-        rate_tier: field("organizationRateLimitTier"),
-        seat_tier: field("seatTier"),
-        extra_usage: account["hasExtraUsageEnabled"].as_bool().unwrap_or(false),
-        trial_ends: field("claudeCodeTrialEndsAt"),
-    })
 }
 
 /// Tools whose input is checked against the folder assignments (config `tool_matcher` overrides): Claude Code's file
@@ -365,7 +267,7 @@ pub fn merge_hooks(
 /// Returns whether hooks are now installed.
 pub fn install_hooks(cfg: &Config, seat: &Seat, exe: &Path) -> Result<bool> {
     let wanted = cfg.enforcement_of(seat) != Enforcement::Off;
-    edit_settings(cfg, seat, wanted, |settings| {
+    crate::settings::edit(cfg, seat, wanted, |settings| {
         if wanted {
             let (matcher, block) = hook_shape(cfg, seat);
             merge_hooks(settings, exe, &seat.name, matcher, block);
@@ -377,59 +279,9 @@ pub fn install_hooks(cfg: &Config, seat: &Seat, exe: &Path) -> Result<bool> {
     Ok(wanted)
 }
 
-/// Change the file that holds a seat's hooks (Claude Code: settings.json) and keep everything else in it. A missing
-/// file is only made when `create` is set. The file is written only if `change` changed something.
-pub fn edit_settings(
-    cfg: &Config,
-    seat: &Seat,
-    create: bool,
-    change: impl FnOnce(&mut Value) -> Result<()>,
-) -> Result<()> {
-    let path = seat.hooks_file();
-    if !create && matches!(path.try_exists(), Ok(false)) {
-        return Ok(());
-    }
-    let mut settings = crate::store::read_settings(&path)?;
-    let before = settings.clone();
-    change(&mut settings)?;
-    if settings != before {
-        crate::store::write_json(&path, &settings)?;
-        crate::sync::accept(seat, &cfg.track)?; // our own change is not drift
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn codex_account_from_the_id_token() {
-        let t = tempfile::tempdir().unwrap();
-        // {"sub":"u1","email":"me@example.org","https://api.openai.com/auth":{"chatgpt_plan_type":"plus","chatgpt_account_id":"acc-1"}}
-        let payload = "eyJzdWIiOiJ1MSIsImVtYWlsIjoibWVAZXhhbXBsZS5vcmciLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLTEifX0";
-        let file = t.path().join("auth.json");
-        std::fs::write(
-            &file,
-            json!({ "tokens": { "id_token": format!("h.{payload}.s"), "account_id": "acc-1" } })
-                .to_string(),
-        )
-        .unwrap();
-        let a = read_codex_account(&file).unwrap();
-        assert_eq!(a.email.as_deref(), Some("me@example.org"));
-        assert_eq!(a.org_uuid.as_deref(), Some("acc-1"));
-        assert_eq!(a.org_type.as_deref(), Some("chatgpt_plus"));
-        std::fs::write(&file, r#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-x"}"#).unwrap();
-        let a = read_codex_account(&file).unwrap();
-        assert_eq!(a.org_type.as_deref(), Some(API_KEY), "API-key login");
-        assert_eq!((a.email, a.org_uuid), (None, None));
-        std::fs::write(&file, r#"{"OPENAI_API_KEY":null}"#).unwrap();
-        assert_eq!(
-            read_codex_account(&file),
-            None,
-            "no key, no tokens: signed out"
-        );
-    }
 
     #[test]
     fn merge_is_idempotent_and_keeps_user_settings() {

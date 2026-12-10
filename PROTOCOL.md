@@ -90,16 +90,16 @@ states, who moves it, and how it gets out of each one.
 | Request | pending → approved or denied → settled into config | `team`, `intent` |
 | Handoff | open → working ⇄ idle → done or closed; stopped when the process is gone. Codex: open → done or stopped, recorded by the `seat run` waiting on it | `handoff` |
 | Guard | off, warn or strict | `config`, `guard` |
-| Hooks | missing, current or stale | `claude` |
+| Hooks | missing, current or stale | `claude`, `settings` |
 | Team and connector wiring | current, missing, stale, extra or taken | `wiring` |
-| Sandbox level | current, differs, leftover or unknown | `sandbox` |
+| Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since | `sandbox`, `settings::own` |
 | Vault grant | placeholder → stored → granted → wired | `vault`, `wiring` |
 | Vault scope | none → made by the first value set for it → dropped, with its values in the config, when its seat is removed or its project unlinked | `vault`, `edit` |
-| Config settling | written → each seat brought in line | `intent::settle_seat` |
-| Preset | resolved → applied to a session, or merged into the project, on record (at a config change in a git project, else at a start there) → taken back at the next config change or start there | `preset`, `launch`, `intent::settle` |
-| Compact window | unset → enforced in the seat's settings, on record → taken back | `compact` |
+| Config settling | written → each seat brought in line by one list; a start (`seat run`, the desktop app) runs the same list and refuses a strict seat whose hooks can't be put back, or a seat without its sandbox | `intent::line_up` |
+| Preset | resolved → applied to a session, or merged into the project, on record (at a config change in a git project, else at a start there) → taken back at the next config change or start there | `preset`, `launch`, `intent::settle`, `settings::own_in` |
+| Compact window | unset → enforced in the seat's settings, on record → taken back | `compact`, `settings::own` |
 | Settings snapshot | taken → drifted → restored or accepted | `sync` |
-| Session move | listed → staged → in the other seat | `session` |
+| Session move | listed → staged → recorded → in the other seat → resumed by `seat session resume`; the record is pruned at the next move once the seat or its copy is gone (damaged: nothing moves or resumes) | `session`, `start` |
 | Callback comments | edited → asked for → given | `comments` |
 | Seat | enabled or disabled; linked or not; planned → removed → purged | `edit`, `remove` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
@@ -125,6 +125,15 @@ Open as of 2026-12-05. Remove a line only with the fix and its test.
   Codex session, the desktop app included.
 - `seat tui` refuses the desktop update when its process descends from a desktop app instance (a panel inside the
   app, which the update quits). Not yet seen from a live panel of the app.
+- The desktop app gets the seat's guard hooks and shared files before it opens, as `seat run` does. Not yet seen in a
+  live desktop session.
+
+### Next, not started
+
+- A per-seat Remote Control default: one more key a feature owns in the seat's settings (`settings`).
+- Folder trust for background sessions (Claude Code 2.1.341 asks; `projects["<path>"].hasTrustDialogAccepted` in
+  the seat's `.claude.json` skips it): a narrow write through `state`. Claude Code rewrites that file itself, so the
+  writer must re-read and merge right before its write and survive losing the race.
 
 ## 7. How to work here
 

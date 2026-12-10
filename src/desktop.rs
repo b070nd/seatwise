@@ -10,7 +10,7 @@
 //!   `claude://` link) to the oldest running instance, which ignores it, so the new one never signs in;
 //! - finding instances started without a seat (from the Dock or Finder) or with an outdated environment.
 
-use crate::config::{Config, Link, Seat};
+use crate::config::{Agent, Config, Seat};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -56,16 +56,13 @@ fn data_dir_or_default(seat: &Seat) -> PathBuf {
 
 /// The environment the app gets for a seat. The app inherits the login session's environment from launchd, never
 /// the shell's, so this is all it gets from us.
+/// What it sets is that of a person's start in the terminal ([`crate::start::env`]); what that removes, the app never
+/// had.
 pub fn env_for(seat: &Seat, exe: &Path) -> Vec<(&'static str, String)> {
-    let mut env = Vec::new();
-    if !seat.is_default_location() {
-        env.push(("CLAUDE_CONFIG_DIR", seat.config_dir().display().to_string()));
-    }
-    env.push(("SEATWISE_SEAT", seat.name.clone()));
-    if seat.link() != Link::System {
-        env.push(("BROWSER", exe.display().to_string()));
-    }
-    env
+    crate::start::env(seat, &crate::start::Mode::Interactive, exe)
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, v?)))
+        .collect()
 }
 
 /// A running desktop instance (its main process).
@@ -179,7 +176,7 @@ fn parse(raw: &[Raw], apps: &[PathBuf]) -> Vec<Instance> {
                 app,
                 data_dir: user_data_dir_arg(&r.command),
                 seat: env_value(&r.env, "SEATWISE_SEAT"),
-                config_dir: env_value(&r.env, "CLAUDE_CONFIG_DIR"),
+                config_dir: env_value(&r.env, Agent::Claude.home_var()),
                 browser: env_value(&r.env, "BROWSER"),
             })
         })
@@ -568,18 +565,16 @@ fn openable(cfg: &Config, seat: &Seat) -> Result<()> {
 /// Start a seat's desktop app, unless it already runs. Returns what happened, one line per point.
 pub fn open(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
     openable(cfg, seat)?;
+    // Opening the app is a start: the same steps as `seat run`. A step that stops it leaves what came before in the
+    // run log (this also runs inside the TUI, where nothing may print).
     let mut notes = Vec::new();
-    if let Some(change) = crate::compact::enforce(cfg, seat)? {
-        notes.push(change.note("the seat's settings.json"));
-    }
-    if let Some(n) = crate::sandbox::enforce(cfg, seat)
-        .with_context(|| format!("seat '{}': sandbox not set, so not opened", seat.name))?
-    {
-        notes.push(n);
-    }
-    match crate::wiring::ensure(cfg, seat, exe) {
-        Ok(n) => notes.extend(n),
-        Err(e) => notes.push(format!("team wiring not updated: {e:#}")),
+    let ready =
+        crate::intent::prepare_start(cfg, seat, exe, crate::intent::Occasion::Start, &mut |n| {
+            notes.push(n)
+        });
+    if let Err(e) = ready {
+        notes.iter().for_each(|n| crate::runlog::line(n));
+        return Err(e);
     }
     let opener = std::env::var_os("SEATWISE_OPEN").map(PathBuf::from);
     let app = app(seat);
@@ -882,8 +877,9 @@ fn stale(cfg: &Config, i: &Instance, exe: &Path) -> Option<String> {
         _ => false,
     };
     let mut diffs = Vec::new();
-    if !same(&i.config_dir, get("CLAUDE_CONFIG_DIR")) {
-        diffs.push("CLAUDE_CONFIG_DIR");
+    let home = Agent::Claude.home_var();
+    if !same(&i.config_dir, get(home)) {
+        diffs.push(home);
     }
     if !same(&i.browser, get("BROWSER")) {
         diffs.push("BROWSER");

@@ -261,6 +261,7 @@ sandbox and the seats themselves.
 | `mcp-unused` | project MCP servers that none of the 20 newest sessions still on disk used |
 | `allow-list` | permission allow lists that repeat rules or have piled up past 40 entries |
 | `preset-drift` | project settings that differ from the group's preset |
+| `unreadable` | a settings file, `.mcp.json` or the seat's plugin list that a check needs but can't parse; it is named, and the checks that read it are skipped rather than run on an empty file |
 | `skill-listing-budget` | Skills whose names and descriptions likely don't fit the listing's share of the context (an estimate: a 200K window at about four characters a token, counting the seat's, its enabled plugins' and the project's Skills); a share above 0.05; a value that isn't a number greater than 0 and at most 1 |
 
 Each finding names its rule, its scope (a seat or one project), the evidence and the change to make. The sentinel never

@@ -6,7 +6,8 @@
 //!
 //! `sandbox = "<level>"` sits on a seat, a role (`[role.<name>]`) or both. A role only tightens: the strictest
 //! level among the seat and its roles wins, so a seat is never looser than its own setting. A seat with no level
-//! anywhere is left alone, and a level removed from the config takes back what seatwise wrote.
+//! anywhere is left alone, and a level removed from the config takes back what seatwise wrote: values it
+//! replaced come back, unless they were changed since.
 //!
 //! seatwise writes the level into the seat's settings (Claude Code: the `sandbox` block of its settings.json,
 //! with Bash commands running in the sandbox without a prompt and no way out of it; Codex: `sandbox_mode` in
@@ -16,8 +17,9 @@
 
 use crate::config::{Agent, Config, Seat};
 use crate::error::UserError;
+use crate::settings::Write;
 use crate::store;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -143,112 +145,39 @@ pub fn claude_settings(cfg: &Config, seat: &Seat, level: Level) -> Value {
     }
 }
 
-/// Add `add` to `into`: objects merged, list items added once, other values replaced.
-pub fn add(into: &mut Value, add: &Value) {
-    if !into.is_object() {
-        *into = json!({});
-    }
-    let (Some(dst), Some(src)) = (into.as_object_mut(), add.as_object()) else {
-        return;
-    };
-    for (k, v) in src {
-        match (dst.get_mut(k), v) {
-            (Some(old @ Value::Object(_)), Value::Object(_)) => self::add(old, v),
-            (Some(Value::Array(old)), Value::Array(items)) => {
-                for i in items {
-                    if !old.contains(i) {
-                        old.push(i.clone());
-                    }
-                }
-            }
-            _ => {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
-    }
-}
-
-/// Take back what `add` put in: values still as written are removed, list items too, and objects left empty.
-fn take(from: &mut Value, added: &Value) {
-    let (Some(dst), Some(src)) = (from.as_object_mut(), added.as_object()) else {
-        return;
-    };
-    for (k, v) in src {
-        let gone = match (dst.get_mut(k), v) {
-            (Some(old @ Value::Object(_)), Value::Object(_)) => {
-                take(old, v);
-                old.as_object().is_some_and(|o| o.is_empty())
-            }
-            (Some(Value::Array(old)), Value::Array(items)) => {
-                old.retain(|i| !items.contains(i));
-                old.is_empty()
-            }
-            (Some(old), _) => old == v,
-            (None, _) => false,
-        };
-        if gone {
-            dst.remove(k);
-        }
-    }
-}
-
-/// What `add(have, want)` would put in that isn't there yet: what seatwise records as its own.
-pub(crate) fn missing(have: &Value, want: &Value) -> Value {
-    match (have, want) {
-        (Value::Object(h), Value::Object(w)) => {
-            let mut out = serde_json::Map::new();
-            for (k, v) in w {
-                let m = match h.get(k) {
-                    Some(x) => missing(x, v),
-                    None => v.clone(),
-                };
-                if !m.is_null() {
-                    out.insert(k.clone(), m);
-                }
-            }
-            if out.is_empty() {
-                Value::Null
-            } else {
-                Value::Object(out)
-            }
-        }
-        (Value::Array(h), Value::Array(w)) => {
-            let new: Vec<Value> = w.iter().filter(|i| !h.contains(i)).cloned().collect();
-            if new.is_empty() {
-                Value::Null
-            } else {
-                Value::Array(new)
-            }
-        }
-        _ if have == want => Value::Null,
-        _ => want.clone(),
-    }
-}
-
-/// Whether everything in `want` is in `have`.
-fn holds(have: &Value, want: &Value) -> bool {
-    match (have, want) {
-        (Value::Object(h), Value::Object(w)) => {
-            w.iter().all(|(k, v)| h.get(k).is_some_and(|x| holds(x, v)))
-        }
-        (Value::Array(h), Value::Array(w)) => w.iter().all(|i| h.contains(i)),
-        _ => have == want,
-    }
-}
-
 /// What seatwise last wrote for a seat, so a change or removal takes it back exactly.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Applied {
     level: Option<Level>,
-    /// The Claude Code settings added.
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    claude: Value,
+    /// Claude Code: seatwise's writes into the seat's settings, newest first; while a new one is being written, the
+    /// old ones too (a change cut short can still be taken back).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    writes: Vec<Write>,
     /// Codex: `sandbox_mode` before seatwise set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codex_before: Option<String>,
-    /// What an earlier change added, while a newer one is being written: taken back too if that was cut short.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Records from before `writes`: the settings added, and what earlier changes added.
+    #[serde(default, skip_serializing)]
+    claude: Value,
+    #[serde(default, skip_serializing)]
     earlier: Vec<Value>,
+}
+
+impl Applied {
+    /// The Claude Code writes on record, an older record's included (it kept no values from before).
+    fn claude_writes(&self) -> Vec<Write> {
+        if !self.writes.is_empty() {
+            return self.writes.clone();
+        }
+        std::iter::once(&self.claude)
+            .chain(self.earlier.iter().rev())
+            .filter(|a| !a.is_null())
+            .map(|a| Write {
+                added: a.clone(),
+                before: Value::Null,
+            })
+            .collect()
+    }
 }
 
 fn record_file(seat: &str) -> PathBuf {
@@ -299,8 +228,8 @@ pub fn state(cfg: &Config, seat: &Seat) -> State {
         None => State::Current,
         Some(level) => {
             let ok = match seat.agent {
-                Agent::Claude => store::read_settings(&seat.hooks_file())
-                    .is_ok_and(|s| holds(&s, &claude_settings(cfg, seat, level))),
+                Agent::Claude => crate::settings::read(&crate::settings::file(seat))
+                    .is_ok_and(|s| crate::settings::holds(&s, &claude_settings(cfg, seat, level))),
                 Agent::Codex => codex_mode(seat).as_deref() == Some(level.codex_mode()),
             };
             let recorded = had.is_some_and(|a| a.level == Some(level));
@@ -324,37 +253,27 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
     let had = first.unwrap_or_default();
     match seat.agent {
         Agent::Claude => {
-            let path = seat.hooks_file();
-            let mut settings = store::read_settings(&path)?;
-            if !settings.is_object() {
-                bail!("{} is not a JSON object", path.display());
-            }
-            let mut earlier = had.earlier.clone();
-            earlier.push(had.claude.clone());
-            earlier.retain(|a| !a.is_null());
-            earlier.iter().for_each(|a| take(&mut settings, a));
+            let _lock = store::lock(&record_file(&seat.name))?;
+            let had = record(&seat.name)?.unwrap_or_default();
             let want_settings = want
                 .as_ref()
                 .map(|e| claude_settings(cfg, seat, e.level))
                 .unwrap_or(Value::Null);
-            let added = missing(&settings, &want_settings);
-            add(&mut settings, &want_settings);
-            // What is about to be added is on record first: a change cut short can still be taken back.
-            save(
-                &seat.name,
-                Some(Applied {
-                    claude: added.clone(),
-                    earlier,
-                    ..Applied::default()
-                }),
-            )?;
-            store::write_json(&path, &settings)?;
-            crate::sync::accept(seat, &cfg.track)?; // our own change is not drift
+            let (writes, _) =
+                crate::settings::own(cfg, seat, &had.claude_writes(), &want_settings, |w| {
+                    save(
+                        &seat.name,
+                        Some(Applied {
+                            writes: w.to_vec(),
+                            ..Applied::default()
+                        }),
+                    )
+                })?;
             save(
                 &seat.name,
                 want.as_ref().map(|e| Applied {
                     level: Some(e.level),
-                    claude: added,
+                    writes,
                     ..Applied::default()
                 }),
             )?;
@@ -445,26 +364,5 @@ mod tests {
         assert!(Level::Read < Level::Write && Level::Write < Level::Full);
         assert_eq!(Level::parse(" Write "), Some(Level::Write));
         assert!(parse("none").is_err());
-    }
-
-    #[test]
-    fn add_and_take_leave_the_users_own_settings() {
-        let mut s = json!({
-            "model": "x",
-            "sandbox": { "network": { "allowedDomains": ["github.com"] } },
-            "permissions": { "deny": ["Bash(rm *)"] },
-        });
-        let before = s.clone();
-        let ours = json!({
-            "sandbox": { "enabled": true, "filesystem": { "denyWrite": ["/h"] } },
-            "permissions": { "deny": ["Edit", "Bash(rm *)"] },
-        });
-        let added = missing(&s, &ours);
-        add(&mut s, &ours);
-        assert!(holds(&s, &ours));
-        assert_eq!(s["permissions"]["deny"], json!(["Bash(rm *)", "Edit"]));
-        // The user's own deny rule was there first, so it isn't seatwise's to take back.
-        take(&mut s, &added);
-        assert_eq!(s, before);
     }
 }

@@ -17,6 +17,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 with,
                 home,
                 handoff,
+                ..Default::default()
             },
             &args,
         ),
@@ -35,6 +36,33 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             let moved = seatwise::session::move_to(&cfg, &session, from.as_deref(), &to, force)?;
             session_moved(&moved);
             Ok(0)
+        }
+        Cmd::Session(SessionCmd::Resume {
+            session,
+            seat,
+            args,
+        }) => {
+            by_a_person("resuming a moved session")?;
+            let cfg = Config::load()?;
+            let moved = seatwise::session::arrived(&cfg, &session, seat.as_deref())?;
+            match &moved.cwd {
+                Some(dir) if dir.is_dir() => std::env::set_current_dir(dir)
+                    .with_context(|| format!("going to {}", dir.display()))?,
+                Some(dir) => errln!(
+                    "note: {} is gone; starting here, where Claude Code may not find the session",
+                    paths::contract(dir)
+                ),
+                None => {}
+            }
+            launch::run(
+                &cfg,
+                &moved.to,
+                &launch::RunOptions {
+                    mode: seatwise::start::Mode::ResumeMoved { id: moved.id },
+                    ..Default::default()
+                },
+                &args,
+            )
         }
         Cmd::Sessions { seat, json } => {
             by_a_person("listing the sessions of the seats")?;
@@ -129,9 +157,13 @@ pub(crate) fn session_moved(m: &seatwise::session::Moved) {
     // Whatever `log_operations` says: a conversation that changed seats should be found again later.
     use seatwise::{oplog, runlog};
     runlog::operation(&oplog::note(&runlog::stamp(), &m.to, &line));
-    let resume = format!("seat run {} -- --resume {}", m.to, m.id);
+    // It goes on in the account the person moved it to, so that start skips Claude Code's question about it.
+    let resume = format!("seat session resume {}", m.id);
     match &m.cwd {
-        Some(dir) => outln!("resume it in {}: {resume}", paths::contract(dir)),
+        Some(dir) => outln!(
+            "resume it (it starts in {}): {resume}",
+            paths::contract(dir)
+        ),
         None => outln!("resume it in its folder: {resume}"),
     }
     outln!(

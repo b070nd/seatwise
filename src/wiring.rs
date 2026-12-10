@@ -97,26 +97,34 @@ fn record(seat: &str, names: &[String]) -> Result<()> {
     crate::store::write_json(&f, &names)
 }
 
-/// The servers the seat's agent has now, as Claude Code's definitions (Codex's are read from its config.toml).
-fn present(seat: &Seat) -> BTreeMap<String, Value> {
-    match seat.agent {
-        Agent::Claude => std::fs::read(seat.state_file())
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v["mcpServers"].as_object().cloned())
-            .map(|m| m.into_iter().collect())
+/// The servers the seat's agent has now, as Claude Code's definitions (Codex's are read from its config.toml). Only
+/// a missing file means none: one that can't be read or parsed is an error that names it, since reading it as empty
+/// would show every server as missing and hide the extra ones.
+fn present(seat: &Seat) -> Result<BTreeMap<String, Value>> {
+    let servers = match seat.agent {
+        Agent::Claude => crate::state::read(seat)?
+            .map(|s| s.servers())
+            .transpose()?
             .unwrap_or_default(),
-        Agent::Codex => std::fs::read_to_string(seat.config_dir().join("config.toml"))
-            .ok()
-            .and_then(|t| t.parse::<toml::Table>().ok())
-            .and_then(|t| t.get("mcp_servers").and_then(|v| v.as_table()).cloned())
-            .map(|m| {
-                m.into_iter()
-                    .map(|(k, v)| (k, serde_json::to_value(v).unwrap_or(Value::Null)))
-                    .collect()
-            })
-            .unwrap_or_default(),
-    }
+        Agent::Codex => {
+            let file = seat.config_dir().join("config.toml");
+            let Some(text) = crate::store::read_text(&file)? else {
+                return Ok(BTreeMap::new());
+            };
+            let table: toml::Table = text
+                .parse()
+                .with_context(|| format!("{} is not valid TOML", file.display()))?;
+            match table.get("mcp_servers") {
+                None => serde_json::Map::new(),
+                Some(toml::Value::Table(t)) => t
+                    .iter()
+                    .map(|(k, v)| Ok((k.clone(), serde_json::to_value(v)?)))
+                    .collect::<Result<_>>()?,
+                Some(_) => bail!("{}: mcp_servers is not a table", file.display()),
+            }
+        }
+    };
+    Ok(servers.into_iter().collect())
 }
 
 /// Whether what the agent has is what seatwise wants (only the fields seatwise sets count).
@@ -146,9 +154,11 @@ pub enum Wire {
     Taken,
 }
 
-pub fn state(cfg: &Config, seat: &Seat, exe: &Path) -> Vec<(String, Wire)> {
+/// How each wanted or once-wired server stands; an error when the agent's file can't be read, since then nothing is
+/// known about any of them.
+pub fn state(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<(String, Wire)>> {
     let want = desired(cfg, seat, exe);
-    let have = present(seat);
+    let have = present(seat)?;
     let mine = recorded(&seat.name).unwrap_or_default();
     let mut out: Vec<(String, Wire)> = want
         .iter()
@@ -167,7 +177,7 @@ pub fn state(cfg: &Config, seat: &Seat, exe: &Path) -> Vec<(String, Wire)> {
             out.push((n, Wire::Extra));
         }
     }
-    out
+    Ok(out)
 }
 
 fn agent(seat: &Seat, args: &[String]) -> Result<()> {
@@ -242,7 +252,7 @@ pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
     let mut known = recorded(&seat.name)?;
     let mut notes = Vec::new();
     let mut wired = Vec::new();
-    for (name, state) in state(cfg, seat, exe) {
+    for (name, state) in state(cfg, seat, exe)? {
         match state {
             Wire::Current => wired.push(name),
             Wire::Missing => {

@@ -350,7 +350,7 @@ fn check_closed(cfg: &Config, seat: &Seat, path: &Path) -> Result<(), Refusal> {
             Agent::Claude => Some(s.config_dir().join(".credentials.json")),
             Agent::Codex => None,
         };
-        if is(s.state_file()) || login.is_some_and(is) {
+        if is(crate::state::file(s)) || login.is_some_and(is) {
             return closed("holds a seat's login, which no session reads or changes.".into());
         }
     }

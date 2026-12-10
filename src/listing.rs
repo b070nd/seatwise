@@ -156,15 +156,15 @@ fn read_skill(file: &Path) -> Option<Skill> {
     })
 }
 
-fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+/// A JSON file the listing depends on: missing reads as nothing, one that can't be read or parsed is an error that
+/// names it (a listing counted from an empty file would only guess).
+fn read_json(path: &Path) -> anyhow::Result<Value> {
+    Ok(crate::store::read_json(path)?.unwrap_or_default())
 }
 
 /// The install folders of the plugins `settings` turn on (`enabledPlugins`), from the seat's plugin list.
-fn plugin_dirs(config_dir: &Path, enabled: &[&Value]) -> Vec<PathBuf> {
-    let Some(list) = read_json(&config_dir.join("plugins/installed_plugins.json")) else {
-        return vec![];
-    };
+fn plugin_dirs(config_dir: &Path, enabled: &[&Value]) -> anyhow::Result<Vec<PathBuf>> {
+    let list = read_json(&config_dir.join("plugins/installed_plugins.json"))?;
     let on = |id: &str| {
         let mut state = None;
         for e in enabled {
@@ -189,18 +189,18 @@ fn plugin_dirs(config_dir: &Path, enabled: &[&Value]) -> Vec<PathBuf> {
             out.push(PathBuf::from(path));
         }
     }
-    out
+    Ok(out)
 }
 
 /// The Skills a session of this seat would list in `project` (or anywhere, without one): the seat's own, its
-/// enabled plugins', and the project's.
-pub fn skills(config_dir: &Path, project: Option<&Path>) -> Vec<Skill> {
-    let user = read_json(&config_dir.join("settings.json")).unwrap_or_default();
+/// enabled plugins', and the project's. A settings file or the plugin list that can't be read is an error naming it.
+pub fn skills(config_dir: &Path, project: Option<&Path>) -> anyhow::Result<Vec<Skill>> {
+    let user = read_json(&config_dir.join("settings.json"))?;
     let mut enabled = vec![&user["enabledPlugins"]];
     let (shared, local) = match project {
         Some(root) => (
-            read_json(&root.join(".claude/settings.json")).unwrap_or_default(),
-            read_json(&root.join(".claude/settings.local.json")).unwrap_or_default(),
+            read_json(&root.join(".claude/settings.json"))?,
+            read_json(&root.join(".claude/settings.local.json"))?,
         ),
         None => (Value::Null, Value::Null),
     };
@@ -208,7 +208,7 @@ pub fn skills(config_dir: &Path, project: Option<&Path>) -> Vec<Skill> {
     enabled.push(&local["enabledPlugins"]);
     let mut files = Vec::new();
     skill_files(&config_dir.join("skills"), 1, &mut files);
-    for dir in plugin_dirs(config_dir, &enabled) {
+    for dir in plugin_dirs(config_dir, &enabled)? {
         skill_files(&dir.join("skills"), 3, &mut files);
     }
     if let Some(root) = project {
@@ -216,12 +216,15 @@ pub fn skills(config_dir: &Path, project: Option<&Path>) -> Vec<Skill> {
     }
     let mut out: Vec<Skill> = files.iter().filter_map(|f| read_skill(f)).collect();
     out.truncate(MAX_SKILLS);
-    out
+    Ok(out)
 }
 
 /// The seat's own value as a person reads it: `0.02 of the context (settings.json)`, or Claude Code's default.
 pub fn label(config_dir: &Path) -> String {
-    let user = read_json(&config_dir.join("settings.json")).unwrap_or_default();
+    let user = match read_json(&config_dir.join("settings.json")) {
+        Ok(v) => v,
+        Err(e) => return format!("unknown: {e:#}"),
+    };
     match Budget::of(&user) {
         Budget::Default => format!("not set (Claude Code's default {DEFAULT})"),
         Budget::Set(n) => format!("{n} of the context ({KEY} in settings.json)"),
@@ -318,6 +321,24 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_settings_file_is_named_not_read_as_unset() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("settings.json"), "{ not json").unwrap();
+        let l = label(tmp.path());
+        assert!(
+            l.starts_with("unknown: ") && l.contains("settings.json is damaged"),
+            "{l}"
+        );
+        let e = skills(tmp.path(), None).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("settings.json is damaged"),
+            "{e:#}"
+        );
+        std::fs::remove_file(tmp.path().join("settings.json")).unwrap();
+        assert!(label(tmp.path()).starts_with("not set"));
+    }
+
+    #[test]
     fn skills_come_from_the_seat_its_enabled_plugins_and_the_project() {
         let tmp = tempfile::tempdir().unwrap();
         let seat = tmp.path().join("seat");
@@ -351,10 +372,11 @@ mod tests {
         .unwrap();
         skill(&project.join(".claude/skills"), "proj");
         let names: Vec<String> = skills(&seat, Some(&project))
+            .unwrap()
             .into_iter()
             .map(|s| s.name)
             .collect();
         assert_eq!(names, vec!["mine", "deep", "proj"]);
-        assert_eq!(skills(&seat, None).len(), 2);
+        assert_eq!(skills(&seat, None).unwrap().len(), 2);
     }
 }

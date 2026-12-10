@@ -33,6 +33,10 @@ fn real_main() -> ExitCode {
         println!("PRESET={}", var("SEATWISE_PRESET"));
         println!("BASE={}", var("ANTHROPIC_BASE_URL"));
         println!("DISKWARN={}", var("CLAUDE_CODE_WARN_DISK_FREE_GIB"));
+        println!(
+            "ACCOUNTDIALOG={}",
+            var("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG")
+        );
         let ids = ["CLAUDE_CODE_ACCOUNT_UUID", "CLAUDE_CODE_USER_EMAIL"]
             .iter()
             .any(|k| std::env::var_os(k).is_some());
@@ -53,7 +57,10 @@ fn real_main() -> ExitCode {
             .get(1..3)
             .is_some_and(|a| a == ["mcp", "add-json"] || a == ["mcp", "remove"])
         {
-            let file = PathBuf::from(var("CLAUDE_CONFIG_DIR")).join(".claude.json");
+            let file = seatwise::state::file_in(
+                &PathBuf::from(var("CLAUDE_CONFIG_DIR")),
+                seatwise::config::Agent::Claude,
+            );
             let mut state: serde_json::Value = std::fs::read(&file)
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())

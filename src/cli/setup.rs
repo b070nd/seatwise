@@ -447,7 +447,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
         Cmd::InstallHooks { seats } => {
             let cfg = Config::load()?;
             for seat in pick_seats(&cfg, &seats)? {
-                let file = seat.config_dir().join("settings.json");
+                let file = seatwise::settings::file(seat);
                 if claude::install_hooks(&cfg, seat, &exe)? {
                     outln!(
                         "seat '{}': hooks installed in {} (enforcement: {})",

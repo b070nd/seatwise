@@ -145,11 +145,15 @@ pub struct State {
     pub legacy: Vec<PathBuf>,
     /// Plugins of earlier versions still enabled, installed or on disk (by id).
     pub retired: Vec<String>,
+    /// Why settings.json or Claude Code's plugin record can't be read: then whether the plugin is enabled or
+    /// registered is unknown, not "no".
+    pub unreadable: Option<String>,
 }
 
 impl State {
     pub fn current(&self) -> bool {
-        self.outdated.is_empty()
+        self.unreadable.is_none()
+            && self.outdated.is_empty()
             && self.listed
             && self.registered
             && self.legacy.is_empty()
@@ -162,6 +166,9 @@ impl State {
             return "up to date".into();
         }
         let mut parts = Vec::new();
+        if let Some(why) = &self.unreadable {
+            parts.push(format!("unknown: {why}"));
+        }
         if !self.outdated.is_empty() {
             parts.push(format!("missing or outdated: {}", self.outdated.join(", ")));
         }
@@ -220,43 +227,48 @@ pub fn state(seat: &Seat, exe: &Path) -> State {
             registered: true,
             legacy: Vec::new(),
             retired: Vec::new(),
+            unreadable: None,
         },
         Agent::Claude => {
-            let settings = read_json(&seat.hooks_file());
+            let mut unreadable = None;
+            let mut known = |read: Result<Value>| {
+                read.unwrap_or_else(|e| {
+                    unreadable.get_or_insert(format!("{e:#}"));
+                    Value::Null
+                })
+            };
+            let settings = known(read_json(&seat.hooks_file()));
+            let installed = known(read_json(&installed_file(seat))).to_string();
             State {
                 outdated,
                 listed: listed(&settings, seat),
-                registered: installed_ids(seat).contains(&format!("\"{}\"", plugin_id())),
+                registered: installed.contains(&format!("\"{}\"", plugin_id())),
                 legacy: legacy(seat),
-                retired: retired(seat, &settings)
+                retired: retired(seat, &settings, &installed)
                     .into_iter()
                     .map(|(id, _)| id)
                     .collect(),
+                unreadable,
             }
         }
     }
 }
 
-fn read_json(path: &Path) -> Value {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null)
+/// A JSON file of the agent's: `Null` only when it is missing; one that can't be read is an error that names it.
+fn read_json(path: &Path) -> Result<Value> {
+    Ok(crate::store::read_json(path)?.unwrap_or(Value::Null))
 }
 
-fn installed_ids(seat: &Seat) -> String {
-    read_json(
-        &seat
-            .config_dir()
-            .join("plugins")
-            .join("installed_plugins.json"),
-    )
-    .to_string()
+/// Where Claude Code records the plugins it has installed.
+fn installed_file(seat: &Seat) -> PathBuf {
+    seat.config_dir()
+        .join("plugins")
+        .join("installed_plugins.json")
 }
 
-/// Retired plugins this seat still has: enabled in settings.json, installed, or on disk.
-fn retired(seat: &Seat, settings: &Value) -> Vec<(String, &'static str)> {
-    let installed = installed_ids(seat);
+/// Retired plugins this seat still has: enabled in settings.json, installed (`installed`: the plugin record's text),
+/// or on disk.
+fn retired(seat: &Seat, settings: &Value, installed: &str) -> Vec<(String, &'static str)> {
     RETIRED
         .into_iter()
         .map(|old| (format!("{old}@{MARKETPLACE}"), old))
@@ -342,23 +354,16 @@ fn install_with(
         std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
         done.removed.push(dir);
     }
-    let path = seat.hooks_file();
-    let mut settings = crate::store::read_settings(&path)?;
-    let mut changed = false;
+    // Uninstalling a plugin rewrites the settings, so they are read again, under the lock, for seatwise's own change.
+    let settings = crate::settings::read(&crate::settings::file(seat))?;
     let mut notes: Vec<String> = Vec::new();
     // Plugins of earlier versions: uninstall, disable, delete.
-    let installed = installed_ids(seat);
-    for (id, old) in retired(seat, &settings) {
+    let installed = read_json(&installed_file(seat))?.to_string();
+    for (id, old) in retired(seat, &settings, &installed) {
         if installed.contains(&format!("\"{id}\""))
             && let Err(e) = claude(seat, &["plugin".into(), "uninstall".into(), id.clone()])
         {
             notes.push(format!("{e:#}"));
-        }
-        if let Some(enabled) = settings
-            .get_mut("enabledPlugins")
-            .and_then(Value::as_object_mut)
-        {
-            changed |= enabled.remove(&id).is_some();
         }
         let dir = marketplace_dir(seat).join("plugins").join(old);
         if dir.exists() {
@@ -366,11 +371,21 @@ fn install_with(
         }
         done.retired.push(id);
     }
-    if !listed(&settings, seat) {
-        changed = true;
+    crate::settings::edit(cfg, seat, true, |settings| {
+        if let Some(enabled) = settings
+            .get_mut("enabledPlugins")
+            .and_then(Value::as_object_mut)
+        {
+            for id in &done.retired {
+                enabled.remove(id);
+            }
+        }
+        if listed(settings, seat) {
+            return Ok(());
+        }
         let obj = settings
             .as_object_mut()
-            .with_context(|| format!("{} is not a JSON object", path.display()))?;
+            .context("settings::edit hands over an object")?;
         let dir = marketplace_dir(seat).display().to_string();
         obj.entry("extraKnownMarketplaces")
             .or_insert_with(|| json!({}))
@@ -385,11 +400,8 @@ fn install_with(
             .as_object_mut()
             .context("enabledPlugins is not an object")?
             .insert(plugin_id(), json!(true));
-    }
-    if changed {
-        crate::store::write(&path, pretty(&settings))?;
-        crate::sync::accept(seat, &cfg.track)?; // our own change is not drift
-    }
+        Ok(())
+    })?;
     if !state(seat, exe).registered {
         match register(seat, &claude) {
             Ok(()) => done.registered = state(seat, exe).registered,

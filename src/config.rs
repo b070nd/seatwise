@@ -920,17 +920,6 @@ impl Seat {
             Some(LinkSetting::Command(argv)) => Link::Command(argv),
         }
     }
-
-    /// Claude Code's state file (holds the signed-in account).
-    pub fn state_file(&self) -> PathBuf {
-        if self.agent == Agent::Codex {
-            self.config_dir().join("auth.json")
-        } else if self.is_default_location() {
-            paths::home().join(".claude.json")
-        } else {
-            self.config_dir().join(".claude.json")
-        }
-    }
 }
 
 impl Config {
