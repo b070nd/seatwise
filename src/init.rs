@@ -2,6 +2,7 @@
 //! which project folders each has been used in, and propose a config from that.
 
 use crate::claude::{self, Account};
+use crate::config::Agent;
 use crate::folders::{key_string, normalize};
 use crate::paths;
 use std::collections::{BTreeMap, HashSet};
@@ -54,16 +55,27 @@ fn candidate_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// The agent that keeps a config folder.
+fn agent_of(dir: &Path) -> Agent {
+    if is_codex(dir) {
+        Agent::Codex
+    } else {
+        Agent::Claude
+    }
+}
+
 /// The state file holding the account signed into a config folder.
 fn state_file(dir: &Path) -> PathBuf {
-    let home = paths::home();
-    if is_codex(dir) {
-        dir.join("auth.json")
-    } else if dir == home.join(".claude") {
-        home.join(".claude.json")
-    } else {
-        dir.join(".claude.json")
-    }
+    crate::state::file_in(dir, agent_of(dir))
+}
+
+/// The account signed into a config folder. Only a hint for the config `init` writes: a state file that can't be
+/// read gives none here, and `seat doctor` names it once a seat uses the folder.
+fn account_in(dir: &Path) -> Option<claude::Account> {
+    crate::state::read_at(&state_file(dir), agent_of(dir))
+        .ok()
+        .flatten()?
+        .account()
 }
 
 /// The account in every config folder on this machine, with the name `init` would give its seat. Cheap: no
@@ -73,12 +85,7 @@ pub fn accounts() -> Vec<(String, claude::Account)> {
         .into_iter()
         .filter(|d| looks_like_config(d))
         .filter_map(|d| {
-            let state = state_file(&d);
-            let account = if is_codex(&d) {
-                claude::read_codex_account(&state)
-            } else {
-                claude::read_account_from(&state)
-            }?;
+            let account = account_in(&d)?;
             Some((seat_name(&d), account))
         })
         .collect()
@@ -96,7 +103,6 @@ pub fn discover() -> Vec<Found> {
             continue;
         }
         let codex = is_codex(&dir);
-        let state = state_file(&dir);
         let mut name = seat_name(&dir);
         let base = name.clone();
         let mut i = 2;
@@ -107,11 +113,7 @@ pub fn discover() -> Vec<Found> {
         out.push(Found {
             name,
             folders: if codex { vec![] } else { session_folders(&dir) },
-            account: if codex {
-                claude::read_codex_account(&state)
-            } else {
-                claude::read_account_from(&state)
-            },
+            account: account_in(&dir),
             codex,
             desktop_default: !codex && crate::desktop::on_default_data_dir(&desktop, &dir),
             config_dir: dir,

@@ -13,6 +13,7 @@
 use crate::config::{Agent, Apply, Config, Group, NONE, Seat};
 use crate::folders::{key, normalize};
 use crate::paths;
+use crate::settings::Write;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -112,32 +113,11 @@ pub fn settings(cfg: &Config, p: &Preset) -> Value {
     let mut s = json!({});
     for prof in &p.profiles {
         if let Some(v) = crate::plan::settings_of(cfg, prof) {
-            crate::plan::merge(&mut s, &v);
+            crate::settings::merge(&mut s, &v);
         }
     }
-    merge_deep(&mut s, &p.extra);
+    crate::settings::merge(&mut s, &p.extra);
     s
-}
-
-/// Like `plan::merge`, but nested objects (e.g. `permissions`) are merged at every level. Hooks are never touched.
-pub fn merge_deep(into: &mut Value, add: &Value) {
-    if !into.is_object() {
-        *into = json!({});
-    }
-    let (Some(dst), Some(src)) = (into.as_object_mut(), add.as_object()) else {
-        return;
-    };
-    for (k, v) in src {
-        if k == "hooks" {
-            continue;
-        }
-        match (dst.get_mut(k), v) {
-            (Some(old @ Value::Object(_)), Value::Object(_)) => merge_deep(old, v),
-            _ => {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
-    }
 }
 
 /// The group whose path is the longest match for `dir`; disabled groups are skipped.
@@ -232,13 +212,6 @@ pub fn add_hook(session: &mut Value, event: &str, entry: Value) {
         Some(list) => list.push(entry),
         None => session["hooks"][event] = Value::Array(vec![entry]),
     }
-}
-
-/// One write of a preset into a project's local settings: what it put in, and what was in those places before.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Write {
-    added: Value,
-    before: Value,
 }
 
 /// What seatwise's preset changed in one project's `settings.local.json`.
@@ -365,9 +338,9 @@ pub fn settle_project(
     let path = local_settings(&root);
     let mut changed = false;
     if path.try_exists()? {
-        let mut s = crate::store::read_settings(&path)?;
+        let mut s = crate::settings::read(&path)?;
         let before = s.clone();
-        take_back(&mut s, &w.writes);
+        crate::settings::take_back(&mut s, &w.writes);
         changed = s != before;
         if changed {
             crate::store::write_json(&path, &s)?;
@@ -393,93 +366,27 @@ fn write_project(
     let path = local_settings(root);
     let _lock = crate::store::lock(record)?;
     let old: Written = crate::store::read_json(record)?.unwrap_or_default();
-    let now = crate::store::read_settings(&path)?;
-    let mut base = now.clone();
-    take_back(&mut base, &old.writes);
     let mut preset = preset.clone();
     if let Some(o) = preset.as_object_mut() {
         o.remove("hooks");
     }
-    let added = crate::sandbox::missing(&base, &preset);
-    let mut s = base.clone();
-    crate::sandbox::add(&mut s, &preset);
-    let new = (!added.is_null()).then(|| Write {
-        before: before_of(&base, &added),
-        added,
-    });
-    let mut w = Written {
-        from: from.to_path_buf(),
-        writes: new.iter().cloned().collect(),
-    };
-    let changed = s != now;
-    if changed {
-        // On record before it is written, together with what it replaces.
-        w.writes
-            .extend(old.writes.into_iter().filter(|o| Some(o) != new.as_ref()));
-        crate::store::write_json(record, &serde_json::to_value(&w)?)?;
-        crate::store::write_json(&path, &s)?;
-        w.writes.truncate(usize::from(new.is_some()));
-    }
-    if w.writes.is_empty() {
-        match std::fs::remove_file(record) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
+    let save = |writes: &[Write]| -> Result<()> {
+        if writes.is_empty() {
+            return match std::fs::remove_file(record) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            };
         }
-    } else {
-        crate::store::write_json(record, &serde_json::to_value(&w)?)?;
-    }
-    Ok(changed.then_some(path))
-}
-
-/// What `have` holds in the places `added` is about to change.
-fn before_of(have: &Value, added: &Value) -> Value {
-    let (Some(h), Some(a)) = (have.as_object(), added.as_object()) else {
-        return have.clone();
-    };
-    a.iter()
-        .filter_map(|(k, v)| h.get(k).map(|x| (k.clone(), before_of(x, v))))
-        .collect::<serde_json::Map<_, _>>()
-        .into()
-}
-
-/// Undo writes, newest first. A value changed since stays as it is.
-fn take_back(settings: &mut Value, writes: &[Write]) {
-    for w in writes {
-        undo(settings, &w.added, &w.before);
-    }
-}
-
-fn undo(from: &mut Value, added: &Value, before: &Value) {
-    let (Some(dst), Some(src)) = (from.as_object_mut(), added.as_object()) else {
-        return;
-    };
-    for (k, a) in src {
-        let was = before.get(k);
-        let Some(now) = dst.get_mut(k) else {
-            continue;
+        let w = Written {
+            from: from.to_path_buf(),
+            writes: writes.to_vec(),
         };
-        match (now, a) {
-            (now @ Value::Object(_), Value::Object(_)) if was.is_none_or(Value::is_object) => {
-                undo(now, a, was.unwrap_or(&Value::Null));
-                if was.is_none() && now.as_object().is_some_and(|o| o.is_empty()) {
-                    dst.remove(k);
-                }
-            }
-            (Value::Array(now), Value::Array(items)) if was.is_none_or(Value::is_array) => {
-                now.retain(|i| !items.contains(i));
-                if was.is_none() && now.is_empty() {
-                    dst.remove(k);
-                }
-            }
-            (now, a) if now == a => match was {
-                Some(v) => *now = v.clone(),
-                None => {
-                    dst.remove(k);
-                }
-            },
-            _ => {}
-        }
-    }
+        crate::store::write_json(record, &serde_json::to_value(&w)?)
+    };
+    // The record lock covers the project's file too: no lock file goes into the project's `.claude` folder.
+    let (mine, changed) = crate::settings::own_in(&path, &old.writes, &preset, save)?;
+    save(&mine)?; // the folder it was last written for
+    Ok(changed.then_some(path))
 }
 
 /// Whether every value the preset sets is already in `settings`, a list's items among others (for drift checks).
@@ -517,7 +424,7 @@ pub fn layers(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> (Resolv
             });
         }
     };
-    file("user", seat.config_dir().join("settings.json"));
+    file("user", crate::settings::file(seat));
     file("project", root.join(".claude").join("settings.json"));
     file("local", root.join(".claude").join("settings.local.json"));
     if let Some(p) = &r.preset {
@@ -554,7 +461,7 @@ pub fn layers(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> (Resolv
             Apply::Project => {
                 // Written into the local file on start; until then, show it where it will land.
                 if let Some(local) = out.iter_mut().find(|l| l.name == "local") {
-                    crate::sandbox::add(&mut local.settings, &r.settings);
+                    crate::settings::add(&mut local.settings, &r.settings);
                     local.name = format!("local (preset {p}{group})");
                 }
             }
@@ -724,7 +631,7 @@ fn session_settings(cfg: &Config, r: &Resolved, with: &[String]) -> Value {
     };
     for w in with {
         if let Some(v) = crate::plan::settings_of(cfg, w) {
-            crate::plan::merge(&mut session, &v);
+            crate::settings::merge(&mut session, &v);
         }
     }
     session

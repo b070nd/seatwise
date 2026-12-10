@@ -14,6 +14,7 @@
 //! it; `--with` wins for that one session.
 
 use crate::config::{Agent, Config, Seat};
+use crate::settings::Write;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -117,11 +118,35 @@ pub fn of(cfg: &Config, seat: &Seat) -> Option<u64> {
 struct Written {
     /// The settings file it went into: a record from another folder says nothing about this one.
     file: PathBuf,
-    /// The values that are seatwise's: the one in place, and while a new one is being written also the old one.
+    /// seatwise's writes, newest first: the one in place, and while a new one is being written also the old one.
+    #[serde(default)]
+    writes: Vec<Write>,
+    /// Records from before `writes`: the values that were seatwise's, and what the setting was before.
+    #[serde(default, skip_serializing)]
     ours: Vec<u64>,
-    /// What the setting was before.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     before: Option<Value>,
+}
+
+impl Written {
+    /// The writes on record, an older record's included.
+    fn writes(self) -> Vec<Write> {
+        if !self.writes.is_empty() {
+            return self.writes;
+        }
+        let before = match self.before {
+            Some(v) => json!({ SETTING: v }),
+            None => json!({}),
+        };
+        self.ours
+            .iter()
+            .rev()
+            .map(|t| Write {
+                added: json!({ SETTING: t }),
+                before: before.clone(),
+            })
+            .collect()
+    }
 }
 
 /// What [`enforce`] did to a seat's settings.
@@ -158,57 +183,43 @@ fn enforce_with(cfg: &Config, seat: &Seat, record: &Path) -> Result<Option<Chang
         return Ok(None);
     }
     let _lock = crate::store::lock(record)?;
-    let path = seat.hooks_file();
-    let had: Option<Written> =
-        crate::store::read_json::<Written>(record)?.filter(|w| w.file == path);
-    let mut settings: Value = crate::store::read_settings(&path)?;
-    let now = settings.get(SETTING).cloned();
-    if want.is_some_and(|t| now == Some(json!(t))) {
-        return Ok(None);
+    let path = crate::settings::file(seat);
+    let had = crate::store::read_json::<Written>(record)?
+        .filter(|w| w.file == path)
+        .map(Written::writes)
+        .unwrap_or_default();
+    let wanted = want.map_or(Value::Null, |t| json!({ SETTING: t }));
+    let (writes, changed) = crate::settings::own(cfg, seat, &had, &wanted, |writes| {
+        save(record, &path, writes)
+    })?;
+    if writes.is_empty() {
+        save(record, &path, &[])?; // also a record about another file
     }
-    let is_ours = had.as_ref().is_some_and(|w| {
-        now.as_ref()
-            .and_then(Value::as_u64)
-            .is_some_and(|n| w.ours.contains(&n))
-    });
-    let object = settings
-        .as_object_mut()
-        .with_context(|| format!("{} is not a JSON object", path.display()))?;
-    let Some(tokens) = want else {
-        if is_ours {
-            match had.and_then(|w| w.before) {
-                Some(v) => object.insert(SETTING.into(), v),
-                None => object.remove(SETTING),
-            };
-            crate::store::write_json(&path, &settings)?;
-            crate::sync::accept(seat, &cfg.track)?;
-        }
-        std::fs::remove_file(record)
+    Ok(match (changed, want) {
+        (false, _) => None,
+        (true, Some(t)) => Some(Change::Set(t)),
+        (true, None) => Some(Change::TakenBack),
+    })
+}
+
+/// Put the writes on record, or remove the record when there are none.
+fn save(record: &Path, file: &Path, writes: &[Write]) -> Result<()> {
+    if writes.is_empty() {
+        return std::fs::remove_file(record)
             .or_else(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => Ok(()),
                 _ => Err(e),
             })
-            .with_context(|| format!("removing {}", record.display()))?;
-        return Ok(is_ours.then_some(Change::TakenBack));
-    };
-    object.insert(SETTING.into(), json!(tokens));
-    // A value that isn't ours is the user's, and the one to give back.
-    let mut written = match had {
-        Some(w) if is_ours => w,
-        _ => Written {
-            file: path.clone(),
-            ours: Vec::new(),
-            before: now,
+            .with_context(|| format!("removing {}", record.display()));
+    }
+    crate::store::write_json(
+        record,
+        &Written {
+            file: file.to_path_buf(),
+            writes: writes.to_vec(),
+            ..Written::default()
         },
-    };
-    // On record first: a change cut short can still be taken back.
-    written.ours.push(tokens);
-    crate::store::write_json(record, &written)?;
-    crate::store::write_json(&path, &settings)?;
-    crate::sync::accept(seat, &cfg.track)?; // our own change is not drift
-    written.ours = vec![tokens];
-    crate::store::write_json(record, &written)?;
-    Ok(Some(Change::Set(tokens)))
+    )
 }
 
 #[cfg(test)]
@@ -279,5 +290,29 @@ mod tests {
         assert_eq!(s, json!({"model": "opus", "autoCompactWindow": 150_000}));
         assert_eq!(enforce("c"), None);
         assert!(!t.path().join("c/settings.json").exists());
+
+        // A record written before `writes`: the value in place is ours, and the user's comes back.
+        let off: Config = toml::from_str(&format!(
+            "[[seat]]\nname = \"a\"\nconfig_dir = '{0}/a'\n",
+            t.path().display()
+        ))
+        .unwrap();
+        let record = t.path().join("record-a.json");
+        std::fs::write(
+            &record,
+            json!({"file": t.path().join("a/settings.json"), "ours": [150_000], "before": 900_000})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            enforce_with(&off, off.seat("a").unwrap(), &record).unwrap(),
+            Some(Change::TakenBack)
+        );
+        let s: Value = serde_json::from_str(
+            &std::fs::read_to_string(t.path().join("a/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(s, json!({"model": "opus", "autoCompactWindow": 900_000}));
+        assert!(!record.exists());
     }
 }

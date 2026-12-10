@@ -191,7 +191,12 @@ pub fn check_seat(cfg: &Config, seat: &Seat) -> Vec<Finding> {
         return out;
     }
     let n = &seat.name;
-    let user = read_json(&seat.config_dir().join("settings.json")).unwrap_or_default();
+    let path = crate::settings::file(seat);
+    // Unreadable: `seat doctor` names it; judging an empty file instead would only guess.
+    let Ok(user) = crate::settings::read(&path) else {
+        return out;
+    };
+    let shown = paths::contract(&path);
     if let Some(plan) = small_plan(seat) {
         if heavy(&user) {
             out.push(Finding {
@@ -230,16 +235,12 @@ pub fn check_seat(cfg: &Config, seat: &Seat) -> Vec<Finding> {
             }
         }
     }
-    out.extend(allow_list(
-        &user,
-        Scope::Seat(n.clone()),
-        &paths::contract(&seat.config_dir().join("settings.json")),
-    ));
+    out.extend(allow_list(&user, Scope::Seat(n.clone()), &shown));
     let skills = crate::listing::skills(&seat.config_dir(), None);
     out.extend(skill_budget(
         &crate::listing::Budget::of(&user),
         true,
-        &paths::contract(&seat.config_dir().join("settings.json")),
+        &shown,
         Some(&skills),
         crate::listing::desc_cap(&user),
         Scope::Seat(n.clone()),
@@ -247,13 +248,9 @@ pub fn check_seat(cfg: &Config, seat: &Seat) -> Vec<Finding> {
             Some(p) => format!(
                 "{} = {f} in {} (or `seat run --with {p} {n}` for one session)",
                 crate::listing::KEY,
-                paths::contract(&seat.config_dir().join("settings.json"))
+                shown
             ),
-            None => format!(
-                "{} = {f} in {}",
-                crate::listing::KEY,
-                paths::contract(&seat.config_dir().join("settings.json"))
-            ),
+            None => format!("{} = {f} in {}", crate::listing::KEY, shown),
         },
     ));
     out
@@ -483,7 +480,7 @@ pub fn check_project(cfg: &Config, seat: &Seat, root: &Path) -> Vec<Finding> {
             }),
             Apply::Session => {
                 let mut on_disk = shared.clone();
-                preset::merge_deep(&mut on_disk, &local);
+                crate::settings::merge(&mut on_disk, &local);
                 let differ: Vec<String> = preset::effective(&[preset::Layer {
                     name: String::new(),
                     path: None,

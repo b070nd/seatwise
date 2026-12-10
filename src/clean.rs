@@ -409,22 +409,24 @@ fn stale_sessions(cfg: &Config, seat: &Seat) -> Vec<Item> {
         return Vec::new();
     }
     let home = paths::home();
-    let projects: Vec<PathBuf> = std::fs::read_to_string(seat.state_file())
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| {
-            Some(
-                v.get("projects")?
-                    .as_object()?
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
+    let file = crate::state::file(seat);
+    // Which projects the seat knows: unknown when its state file can't be read, which is said, not taken as none.
+    let projects = crate::state::read(seat).and_then(|s| s.map(|s| s.projects()).transpose());
+    let projects: Vec<PathBuf> = match projects {
+        Ok(projects) => projects.unwrap_or_default(),
+        Err(e) => {
+            return vec![Item {
+                kind: "state",
+                bytes: size(&file),
+                path: file,
+                moved_by: None,
+                note: format!(
+                    "can't be read, so which of seat {}'s projects are gone is unknown: {e:#}",
+                    seat.name
+                ),
+            }];
+        }
+    };
     let (dead, live): (Vec<&PathBuf>, Vec<&PathBuf>) = projects
         .iter()
         .partition(|p| p.starts_with(&home) && gone(p));

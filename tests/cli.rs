@@ -787,6 +787,7 @@ fn identities_and_session_wiring_do_not_reach_the_agent() {
         cmd.env("CLAUDE_CODE_ACCOUNT_UUID", "acct")
             .env("CLAUDE_CODE_USER_EMAIL", "me@example.com")
             .env("CLAUDE_CODE_WARN_DISK_FREE_GIB", "7")
+            .env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1")
             .env("ANTHROPIC_BASE_URL", "http://localhost:9");
         if inside {
             cmd.env("CLAUDECODE", "1");
@@ -799,6 +800,10 @@ fn identities_and_session_wiring_do_not_reach_the_agent() {
         "own shell settings pass: {t}"
     );
     assert!(t.contains("IDS=none"), "{t}");
+    assert!(
+        t.contains("ACCOUNTDIALOG=1"),
+        "a host setting whose name has an identity word passes: {t}"
+    );
     let t = run(true);
     assert!(
         t.contains("DISKWARN=\n") || t.contains("DISKWARN=\r"),
@@ -1172,6 +1177,21 @@ fn install_hooks_is_idempotent_and_sync_tracks_changes() {
     let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
     assert!(t.contains("restored"), "{t}");
     assert!(settings.exists());
+}
+
+#[test]
+fn a_settings_file_that_is_not_an_object_is_named_and_left_alone() {
+    let e = setup();
+    let settings = e.home.join(".seat-a/settings.json");
+    fs::write(&settings, "[\"mine\"]").unwrap();
+    let out = e.seat("", &["install-hooks", "a"]).output().unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let t = text(&out);
+    assert!(
+        t.contains("settings.json") && t.contains("not a JSON object"),
+        "{t}"
+    );
+    assert_eq!(read(&settings), "[\"mine\"]");
 }
 
 #[test]
@@ -1563,7 +1583,8 @@ fn add_from_leaves_a_login_kept_in_settings_with_its_seat() {
     fs::write(
         e.home.join(".seat-a/settings.json"),
         r#"{"model":"m","apiKeyHelper":"/x/key-of-a","forceLoginOrgUUID":"org-of-a",
-            "env":{"ANTHROPIC_API_KEY":"key-of-a","CLAUDE_CODE_OAUTH_TOKEN":"token-of-a","ANTHROPIC_MODEL":"kept-model"}}"#,
+            "env":{"ANTHROPIC_API_KEY":"key-of-a","CLAUDE_CODE_OAUTH_TOKEN":"token-of-a","ANTHROPIC_MODEL":"kept-model",
+                   "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG":"1","CLAUDE_CODE_API_KEY_HELPER_TTL_MS":"60000"}}"#,
     )
     .unwrap();
     fs::create_dir_all(e.home.join(".seat-a/plugins/data/p")).unwrap();
@@ -1580,6 +1601,15 @@ fn add_from_leaves_a_login_kept_in_settings_with_its_seat() {
     let settings = read(&d.join("settings.json"));
     assert!(!settings.contains("-of-a"), "{settings}");
     assert!(settings.contains("kept-model"), "{settings}");
+    for host_setting in [
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
+        "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+    ] {
+        assert!(
+            settings.contains(host_setting) && !said.contains(host_setting),
+            "a setting, not a login: {host_setting}: {settings}"
+        );
+    }
     assert!(d.join("plugins/config.json").exists());
     assert!(!d.join("plugins/data").exists());
 
@@ -2655,6 +2685,33 @@ fn clean_only_reports_unless_applied() {
 }
 
 #[test]
+fn clean_says_a_seats_projects_are_unknown_when_its_state_file_is_damaged() {
+    let e = messy();
+    // Cut short, projects of the wrong shape, or no object at all: none of them says "no projects".
+    for damaged in ["{\"projects\": []}", "[]", "{\"projects\": "] {
+        fs::write(e.home.join(".seat-a/.claude.json"), damaged).unwrap();
+        let o = e.seat("start", &["clean"]).output().unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+        let t = text(&o).replace('\\', "/");
+        assert!(
+            t.contains(".seat-a/.claude.json"),
+            "{damaged}: the file is named: {t}"
+        );
+        assert!(t.contains("can't be read"), "{damaged}: {t}");
+    }
+    let o = e.seat("start", &["clean", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let item = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["path"].as_str().unwrap().ends_with(".claude.json"))
+        .unwrap_or_else(|| panic!("{v}"))
+        .clone();
+    assert_eq!(item["moved_by"], serde_json::Value::Null, "{item}");
+}
+
+#[test]
 fn what_only_a_person_may_do_is_refused_with_exit_3_from_a_session() {
     let e = setup();
     let cases: &[&[&str]] = &[
@@ -3353,6 +3410,28 @@ fn skills_install_into_the_seat_with_the_binary_path() {
             .unwrap(),
     );
     assert!(t.contains("name: home"), "{t}");
+}
+
+#[test]
+fn a_damaged_plugin_record_is_named_not_read_as_no_plugins() {
+    let e = setup();
+    let record = e.home.join(".seat-a/plugins/installed_plugins.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{\"plugins\": {\"seatwise@seatwise\"").unwrap();
+    let out = e.seat("", &["skills", "install", "a"]).output().unwrap();
+    let t = text(&out);
+    assert!(!out.status.success(), "{t}");
+    assert!(
+        t.contains("installed_plugins.json"),
+        "the file is named: {t}"
+    );
+    assert_eq!(
+        read(&record),
+        "{\"plugins\": {\"seatwise@seatwise\"",
+        "and left as it is"
+    );
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(t.contains("installed_plugins.json"), "{t}");
 }
 
 #[test]
@@ -5695,9 +5774,12 @@ fn sandboxes_sit_on_seats_roles_only_tighten_and_seatwise_takes_back_what_it_wro
         .unwrap();
     assert!(!out.status.success(), "{}", text(&out));
 
-    // Off: what seatwise wrote is taken back, the user's own deny rule stays.
+    // Off: what seatwise wrote is taken back, the user's own deny rule stays, and so does the value the hand edit
+    // above left (`enabled: false`), which seatwise replaced when it put the level back.
     ok(&e.seat("", &["sandbox", "a", "off"]).output().unwrap());
-    assert_eq!(json(".seat-a/settings.json"), mine);
+    let mut back = mine.clone();
+    back["sandbox"] = serde_json::json!({"enabled": false});
+    assert_eq!(json(".seat-a/settings.json"), back);
     assert!(!text(&e.seat("", &["doctor"]).output().unwrap()).contains("seat 'a': should run"));
 
     // Codex: sandbox_mode in its config.toml, the earlier value back on off.
@@ -5716,6 +5798,24 @@ fn sandboxes_sit_on_seats_roles_only_tighten_and_seatwise_takes_back_what_it_wro
     ok(&e.seat("", &["sandbox", "c", "off"]).output().unwrap());
     let t = read(&e.home.join(".seat-c/config.toml"));
     assert!(t.contains("sandbox_mode = \"workspace-write\""), "{t}");
+}
+
+#[test]
+fn taking_a_sandbox_back_gives_the_users_own_values_back() {
+    let e = team_env();
+    let settings = e.home.join(".seat-a/settings.json");
+    let json = || -> serde_json::Value { serde_json::from_str(&read(&settings)).unwrap() };
+    // The user had turned the sandbox off themselves, and allowed one domain.
+    let mine = serde_json::json!({
+        "model": "x",
+        "sandbox": { "enabled": false, "network": { "allowedDomains": ["example.org"] } },
+    });
+    fs::write(&settings, mine.to_string()).unwrap();
+    ok(&e.seat("", &["sandbox", "a", "write"]).output().unwrap());
+    assert_eq!(json()["sandbox"]["enabled"], true, "{}", json());
+    // Off: what seatwise wrote goes, and the value it replaced comes back.
+    ok(&e.seat("", &["sandbox", "a", "off"]).output().unwrap());
+    assert_eq!(json(), mine);
 }
 
 #[test]
@@ -6226,6 +6326,41 @@ fn a_plain_config_change_wires_the_team_tools_into_the_seats() {
         v["mcpServers"]["seatwise"]["args"],
         serde_json::json!(["mcp", "--seat", "a"])
     );
+}
+
+#[test]
+fn a_damaged_state_file_is_named_and_kept_not_read_as_no_servers() {
+    let e = team_env();
+    let state = e.home.join(".seat-a/.claude.json");
+    fs::write(&state, "{\"mcpServers\": {").unwrap();
+    let out = e
+        .seat("", &["link", "b", &p(&e.home.join("proj-b"))])
+        .output()
+        .unwrap();
+    let t = text(&out);
+    assert!(!out.status.success(), "{t}");
+    assert!(t.contains(".claude.json"), "the file is named: {t}");
+    assert_eq!(read(&state), "{\"mcpServers\": {", "and left as it is");
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(t.contains(".claude.json"), "{t}");
+    assert!(!t.contains("isn't wired"), "unknown is not missing: {t}");
+}
+
+#[test]
+fn a_state_file_that_is_not_an_object_leaves_the_account_unknown_not_signed_out() {
+    let e = setup();
+    let state = e.home.join(".seat-a/.claude.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    for damaged in ["[]", "\"x\""] {
+        fs::write(&state, damaged).unwrap();
+        let t = text(&e.seat("", &["doctor"]).output().unwrap());
+        assert!(
+            t.contains(".claude.json"),
+            "{damaged}: the file is named: {t}"
+        );
+        assert!(t.contains("not a JSON object"), "{damaged}: {t}");
+        assert_eq!(read(&state), damaged, "and left as it is");
+    }
 }
 
 #[test]
@@ -8096,6 +8231,106 @@ fn a_session_is_moved_only_between_claude_code_seats() {
     assert!(!moved(&e, "c", SID).exists());
 }
 
+#[test]
+fn a_moved_session_is_resumed_in_its_folder_without_the_account_prompt() {
+    let e = session_env();
+    let t = ok(&e
+        .seat("", &["session", "move", SID, "--to", "c"])
+        .output()
+        .unwrap());
+    assert!(t.contains(&format!("seat session resume {SID}")), "{t}");
+    // From any folder, by a unique start of its id: it starts on the seat that got it, where it worked.
+    let t = ok(&e
+        .seat("elsewhere", &["session", "resume", "aaaa1111"])
+        .output()
+        .unwrap());
+    assert!(t.contains("SEAT=c\n") || t.contains("SEAT=c\r"), "{t}");
+    assert!(t.contains(&format!("--resume {SID}")), "{t}");
+    assert!(
+        t.contains(&format!("PWD={}", e.home.join("start").display())),
+        "{t}"
+    );
+    // seatwise moved it there, so Claude Code's question whether to go on with another account's session is skipped.
+    assert!(t.contains("ACCOUNTDIALOG=1"), "{t}");
+    // Arguments after `--` go to the agent.
+    let t = ok(&e
+        .seat("", &["session", "resume", SID, "--", "--model", "opus"])
+        .output()
+        .unwrap());
+    assert!(t.contains(&format!("--resume {SID} --model opus")), "{t}");
+    // A plain start keeps Claude Code's question.
+    let t = ok(&e
+        .seat("start", &["run", "c", "--", "--resume", SID])
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("ACCOUNTDIALOG=\n") || t.contains("ACCOUNTDIALOG=\r"),
+        "{t}"
+    );
+}
+
+#[test]
+fn only_a_session_seatwise_moved_is_resumed_that_way() {
+    let e = session_env();
+    // a's own session never changed seats.
+    let o = e
+        .seat("start", &["session", "resume", SID])
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(!o.status.success(), "{t}");
+    assert!(t.contains("not moved by seatwise"), "{t}");
+    assert!(t.contains(&format!("seat run a -- --resume {SID}")), "{t}");
+    // Moved, then its copy deleted (Claude Code's cleanupPeriodDays): said, not started.
+    ok(&e
+        .seat("", &["session", "move", SID, "--to", "c"])
+        .output()
+        .unwrap());
+    fs::remove_file(moved(&e, "c", SID)).unwrap();
+    let o = e
+        .seat("start", &["session", "resume", SID])
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(!o.status.success() && !t.contains("ARGS="), "{t}");
+    assert!(t.contains("no longer has it"), "{t}");
+    // Only by a person.
+    let o = e
+        .seat("start", &["session", "resume", SID])
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    assert!(!refusal(&o).contains("ARGS="), "{}", text(&o));
+}
+
+#[test]
+fn a_damaged_record_of_moved_sessions_is_named_and_kept() {
+    let e = session_env();
+    ok(&e
+        .seat("", &["session", "move", SID, "--to", "c"])
+        .output()
+        .unwrap());
+    let record = e.home.join("data/sessions/moved.json");
+    assert!(record.is_file());
+    fs::write(&record, "{ not json").unwrap();
+    let o = e
+        .seat("start", &["session", "resume", SID])
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(!o.status.success() && !t.contains("ARGS="), "{t}");
+    assert!(t.contains("moved.json"), "{t}");
+    // Nor is a move written over it.
+    transcript(&e, "a", TWO, &["start"]);
+    let o = e
+        .seat("", &["session", "move", TWO, "--to", "c"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!moved(&e, "c", TWO).exists(), "{}", text(&o));
+    assert_eq!(read(&record), "{ not json");
+}
+
 fn refusal(o: &Output) -> String {
     let t = text(o);
     assert_eq!(o.status.code(), Some(3), "{t}");
@@ -8109,10 +8344,7 @@ fn a_session_is_copied_to_a_seat_of_the_same_org_without_any_credential() {
         .seat("", &["session", "move", "aaaa1111", "--to", "c"])
         .output()
         .unwrap());
-    assert!(
-        t.contains("seat run c -- --resume") && t.contains(SID),
-        "{t}"
-    );
+    assert!(t.contains(&format!("seat session resume {SID}")), "{t}");
     let source = moved(&e, "a", SID);
     assert_eq!(read(&moved(&e, "c", SID)), read(&source), "{t}");
     assert!(source.exists(), "the original stays");
@@ -8301,7 +8533,8 @@ fn a_move_says_where_to_resume_and_is_logged_when_asked() {
         .seat("", &["session", "move", TWO, "--to", "c"])
         .output()
         .unwrap());
-    assert!(t.contains("start: seat run c"), "{t}");
+    // The folder it started in, not the one it went on into.
+    assert!(t.contains("start): seat session resume"), "{t}");
     let log = ok(&e.seat("", &["log", "--operations"]).output().unwrap());
     // The log keeps no ids.
     assert!(

@@ -240,9 +240,18 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 fix: Some(Fix::Hooks(n.clone())),
             });
         }
-        let wiring: Vec<String> = crate::wiring::state(cfg, seat, exe)
-            .into_iter()
-            .filter_map(|(name, w)| match w {
+        let wiring: Vec<String> = match crate::wiring::state(cfg, seat, exe) {
+            Ok(state) => state,
+            Err(e) => {
+                out.push(finding(
+                    Level::Error,
+                    format!("seat '{n}': team wiring can't be checked: {e:#}"),
+                ));
+                Vec::new()
+            }
+        }
+        .into_iter()
+        .filter_map(|(name, w)| match w {
                 crate::wiring::Wire::Current => None,
                 crate::wiring::Wire::Missing => Some(format!("'{name}' isn't wired")),
                 crate::wiring::Wire::Stale => Some(format!("'{name}' is wired with an older definition")),
@@ -690,7 +699,7 @@ fn seat_settings(cfg: &Config) -> Vec<Finding> {
     use crate::listing::{Budget, KEY};
     let mut out = Vec::new();
     for seat in cfg.seats.iter().filter(|s| s.agent == Agent::Claude) {
-        let path = seat.config_dir().join("settings.json");
+        let path = crate::settings::file(seat);
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -737,7 +746,7 @@ fn cross_session(cfg: &Config) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut unset = Vec::new();
     for seat in seats {
-        let path = seat.config_dir().join("settings.json");
+        let path = crate::settings::file(seat);
         let settings = match std::fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
                 Ok(v) => v,
@@ -815,7 +824,7 @@ fn unused_default_and_logins(cfg: &Config) -> Vec<Finding> {
         ]
         .iter()
         .any(|n| default_dir.join(n).exists())
-            || home.join(".claude.json").exists();
+            || crate::state::file_in(&default_dir, Agent::Claude).exists();
         if used {
             out.push(finding(
                 Level::Warn,

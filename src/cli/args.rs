@@ -901,6 +901,18 @@ pub(crate) enum SessionCmd {
         #[arg(long)]
         force: bool,
     },
+    /// Resume a session `seat session move` copied, in the seat it went to and the folder it started in, without
+    /// Claude Code's question about going on with another account. Run by a person, not from a session
+    Resume {
+        /// The session id, or a unique start of it
+        session: String,
+        /// The seat it was moved to (needed when it went to more than one)
+        #[arg(long)]
+        seat: Option<String>,
+        /// More for the agent, after `--`
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]

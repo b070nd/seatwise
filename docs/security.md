@@ -29,7 +29,9 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   `CLAUDE_CODE_ACCOUNT_UUID`, `CLAUDE_CODE_USER_EMAIL`, `CLAUDE_CODE_ORGANIZATION_UUID`, ...) never reach the agent,
   nor the other agent's config folder. Started from inside an agent session (a desktop Code session, for one), none
   of that session's wiring (`CLAUDECODE`, `CLAUDE_CODE_*`, `ANTHROPIC_*`, `CODEX_*`) does either. Settings you export
-  in your own shell, such as `ANTHROPIC_MODEL`, pass when you start from that shell.
+  in your own shell, such as `ANTHROPIC_MODEL` or `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`, pass when you start from that
+  shell. Which documented variable is a login comes from the settings catalog (`login = true`); one it does not know
+  is judged by its name (`TOKEN`, `KEY`, `ACCOUNT`, ...).
 - **Organizations.** A seat can be pinned to an org and email. A different login is reported at launch and, with
   enforcement on, in prompts.
 - **Links.** A seat's links, including `/login`, can go to a chosen browser or profile, or to the clipboard.
@@ -53,7 +55,9 @@ mistakes, such as a session on the wrong account or in the wrong folder, not a s
   runs it. It copies only the session's transcript and the folder beside it (plain files: no symlinks, and no hard
   links except on Windows, where they can't be told apart), and goes across orgs, or into a seat that may not work in the session's folders, only with `--force`.
   What a session worked in, and in which org, is taken from what its transcript records and from today's logins: files
-  it read elsewhere, or an account it used before, don't show.
+  it read elsewhere, or an account it used before, don't show. `seat session resume` starts a moved session without
+  Claude Code's question about going on with another account (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`), and only one
+  that `session move` recorded; every other start keeps the question.
 - **Logs.** The run logs and `hooks.log` in the data folder hold folder paths and seat names, redacted like all
   output, and never identifiers, credentials or a session's arguments.
   - `operations.log` is the exception. Tool calls go there only with `log_operations = true`, global, per preset or for

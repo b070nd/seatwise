@@ -71,6 +71,10 @@ pub struct Entry {
     /// What a high value costs; `{pct}` is the value as a percentage.
     #[serde(default)]
     pub high_note: Option<String>,
+    /// An environment variable that signs a session in or names who it runs as (a key, a token, an org, a client
+    /// certificate's key). It belongs to the login, so seatwise never carries it from one seat or shell to another.
+    #[serde(default)]
+    pub login: bool,
     #[serde(skip)]
     pub kind: Option<Kind>,
 }

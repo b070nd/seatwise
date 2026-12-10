@@ -215,32 +215,6 @@ pub fn suggest(plan: &Plan, usage: Option<&Usage>) -> Suggestion {
     }
 }
 
-/// Merge a profile into settings: objects (like `env`) key by key, everything else replaced. Hooks are never touched.
-pub fn merge(settings: &mut Value, profile: &Value) {
-    if !settings.is_object() {
-        *settings = json!({});
-    }
-    let Some(p) = profile.as_object() else {
-        return;
-    };
-    let s = settings.as_object_mut().expect("object");
-    for (k, v) in p {
-        if k == "hooks" {
-            continue;
-        }
-        match (s.get_mut(k), v) {
-            (Some(Value::Object(old)), Value::Object(new)) => {
-                for (k2, v2) in new {
-                    old.insert(k2.clone(), v2.clone());
-                }
-            }
-            _ => {
-                s.insert(k.clone(), v.clone());
-            }
-        }
-    }
-}
-
 /// Apply a profile to a seat's settings.json (the config records it separately, see `seat profile`).
 pub fn apply(cfg: &Config, seat: &Seat, name: &str) -> Result<()> {
     if seat.agent != crate::config::Agent::Claude {
@@ -260,11 +234,10 @@ pub fn apply(cfg: &Config, seat: &Seat, name: &str) -> Result<()> {
                 .join(", ")
         );
     };
-    let path = seat.config_dir().join("settings.json");
-    let mut settings: Value = crate::store::read_settings(&path)?;
-    merge(&mut settings, &profile);
-    crate::store::write_json(&path, &settings)?;
-    crate::sync::accept(seat, &cfg.track)?;
+    crate::settings::edit(cfg, seat, true, |settings| {
+        crate::settings::merge(settings, &profile);
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -340,8 +313,8 @@ mod tests {
             "hooks": { "PreToolUse": [] },
             "theme": "dark"
         });
-        merge(&mut s, &builtin("light").unwrap());
-        merge(&mut s, &json!({ "hooks": {} }));
+        crate::settings::merge(&mut s, &builtin("light").unwrap());
+        crate::settings::merge(&mut s, &json!({ "hooks": {} }));
         assert_eq!(s["env"]["MINE"], "1");
         assert_eq!(s["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "haiku");
         assert_eq!(s["model"], "sonnet");

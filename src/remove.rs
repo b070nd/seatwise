@@ -185,7 +185,7 @@ pub fn detach(after: &Config, seat: &Seat, exe: &Path) -> Vec<String> {
     let mut notes = Vec::new();
     let file = paths::contract(&seat.hooks_file());
     let mut taken = Vec::new();
-    let edited = crate::claude::edit_settings(after, seat, false, |settings| {
+    let edited = crate::settings::edit(after, seat, false, |settings| {
         let before = settings.clone();
         crate::claude::remove_hooks(settings);
         if *settings != before {
@@ -197,7 +197,7 @@ pub fn detach(after: &Config, seat: &Seat, exe: &Path) -> Vec<String> {
         Ok(())
     });
     match edited {
-        Ok(()) => {
+        Ok(_) => {
             for what in taken {
                 notes.push(format!("{what} taken out of {file}"));
             }

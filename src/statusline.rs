@@ -148,12 +148,9 @@ fn claude_only(seat: &Seat) -> Result<()> {
 pub fn install(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Option<String>> {
     claude_only(seat)?;
     let mut kept = None;
-    crate::claude::edit_settings(cfg, seat, true, |settings| {
+    crate::settings::edit(cfg, seat, true, |settings| {
         let Some(top) = settings.as_object_mut() else {
-            bail!(
-                "{} is not a JSON object; fix it first",
-                seat.hooks_file().display()
-            );
+            unreachable!("settings::edit hands over an object");
         };
         let slot = top.entry("statusLine").or_insert_with(|| json!({}));
         if !slot.is_object() {
@@ -179,7 +176,7 @@ pub fn install(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Option<String>> 
 pub fn uninstall(cfg: &Config, seat: &Seat) -> Result<bool> {
     claude_only(seat)?;
     let mut ours = false;
-    crate::claude::edit_settings(cfg, seat, false, |settings| {
+    crate::settings::edit(cfg, seat, false, |settings| {
         ours = remove(settings);
         Ok(())
     })?;

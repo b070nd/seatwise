@@ -30,11 +30,14 @@ one file per command area.
 | `folders` | Which seat owns a path: the longest configured folder that contains it |
 | `guard` | The hook decisions: folders a seat may touch, prompts in the wrong folder or org |
 | `claude` | Claude Code's and Codex's own files: the signed-in account, hooks in `settings.json` / `hooks.json` |
-| `launch` | Starting an agent on the right seat with its environment, settings layers and preset |
+| `state` | A seat's state file (`.claude.json`, Codex's `auth.json`), which the agent writes: where it is, and the account, tool servers and projects read from it under one rule. Only a missing file says nothing; one that can't be read, isn't a JSON object or holds a fact of the wrong shape is an error that names it. Nothing writes it yet; the module doc says what a writer must survive |
+| `launch` | Starting an agent on the right seat with its environment, settings layers and preset; the one place an agent session is started |
+| `start` | What one start is for (a person's session, one unattended prompt, a session resumed after a move) and the arguments and seat variables that follow from it, for `launch`, the desktop app, team tasks, blueprint drafts and `seat session resume` alike |
 | `preset` | Use-case presets for folder groups, resolved the same way every time, and `seat explain` |
 | `draft`, `wizard` | Building a preset one valid choice at a time (`seat preset new/edit/set`), and the step-by-step wizard over it |
 | `catalog` | The settings catalog (`catalog/claude-code.toml`): every Claude Code setting and env var, where it's honored, and checks |
 | `plan`, `usage` | The seat's plan, usage profiles sized to it, and the rate limits used |
+| `settings` | A seat's own `settings.json` (`hooks.json` for Codex): the one deep merge, a locked edit that snapshots the result (`sync::accept`), and `own`, where a feature names the values it wants and the module records what it added and what those keys held before, so taking it back restores the user's values unless they changed since. A file that is not a JSON object is refused, not replaced. Compact, sandbox, plan, presets, hooks, statusline and skills write through it |
 | `compact` | Compaction tiers: the `autoCompactWindow` enforced in a seat's `settings.json`, kept on record, and the earlier value put back when it is turned off |
 | `sentinel` | Fixed checks for costly settings, the report, notifications and the OS scheduler entries |
 | `oplog` | The opt-in operation log: one entry per tool call (title, operation, commands), written by the `hook log` PostToolUse hook that `launch` adds to a session |
@@ -61,7 +64,7 @@ one file per command area.
 | `team`, `board` | Teams: roles, rules, addresses and the operations on them; the board (mail, tasks, heartbeats, pauses, requests) as one file per item in the data folder |
 | `blueprint` | Setting up a team in one go: templates (functional, divisional, hub, pipeline, Team Topologies, matrix, flat), the wizard, and a draft an agent writes from a description, parsed strictly and checked before it is staged as one intent |
 | `git`, `worktree`, `commit` | git as seatwise runs it itself (hooks, content filters, fsmonitor and transports off), the worktree per task of `seat team work --worktree`, and seatwise's own commit of it with `--commit` |
-| `session` | `seat sessions` and `seat session move`: which sessions the seats have, one transcript copied from a seat to another, and what keeps it where it is |
+| `session` | `seat sessions`, `seat session move` and `resume`: which sessions the seats have, one transcript copied from a seat to another, what keeps it where it is, and the record of what was moved |
 | `handoff` | `seat handoff`: the record of work handed to a terminal session on the same seat, how that session is started and resumed, the hooks only it gets, and the summary built from its last message, git and the operation log |
 | `headroom` | For a seat near its limit, which other seats may do the same work and have room. Advice only; keeps readings briefly in the data folder |
 | `history` | `seat usage --history`: runs ccusage once per seat on that seat's logs and prints its numbers |

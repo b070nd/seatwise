@@ -1572,21 +1572,15 @@ fn run_task(
             t.branch
         ));
     }
-    let mut args: Vec<String> = vec!["run".into(), seat.name.clone(), "--".into()];
-    match seat.agent {
-        crate::config::Agent::Claude => {
-            args.extend([
-                "-p".into(),
-                prompt,
-                "--allowedTools".into(),
-                "mcp__seatwise".into(),
-            ]);
-            if let Some(mode) = &opts.permission_mode {
-                args.extend(["--permission-mode".into(), mode.clone()]);
-            }
-        }
-        crate::config::Agent::Codex => args.extend(["exec".into(), prompt]),
-    }
+    let mut args = crate::start::run_line(
+        seat,
+        &crate::start::Mode::Unattended {
+            prompt,
+            limit: crate::start::Limit::Task {
+                permission_mode: opts.permission_mode.clone(),
+            },
+        },
+    );
     args.extend(opts.agent_args.iter().cloned());
     let status = std::process::Command::new(exe)
         .args(&args)

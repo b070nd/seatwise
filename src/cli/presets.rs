@@ -26,7 +26,7 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
                     outln!(
                         "seat '{}': profile '{name}' applied to {}",
                         seat.name,
-                        seat.config_dir().join("settings.json").display()
+                        seatwise::settings::file(seat).display()
                     );
                 }
                 None => {

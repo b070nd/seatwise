@@ -183,7 +183,7 @@ fn session_settings(cfg: &Config, with: &[String]) -> Result<Value> {
         let s = crate::plan::settings_of(cfg, name).with_context(|| {
             format!("unknown profile '{name}' (`seat profile <seat>` lists them)")
         })?;
-        crate::plan::merge(&mut merged, &s);
+        crate::settings::merge(&mut merged, &s);
     }
     Ok(merged)
 }

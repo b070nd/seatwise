@@ -32,11 +32,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `seat group set <name>` changes a folder group's preset, apply mode or setting sources in place. Before, the only way
   was to remove the group and add it again; `seat group add` with a name that is taken now says to use `set`.
 - `seat edit` opens the full-screen settings, as `seat tui` does.
+- `seat session resume <session>` starts the seat a session was moved to, in its folder, without Claude Code's prompt
+  about continuing on another account (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` for that start only). `seat session
+  move` prints it.
 
 ### Fixed
 
 - Setting a seat's own placeholder value failed when the config wrote `values` inline (`values = { b = "us" }`), as
   the docs show it: "'vault.NAME.values' in the config is not a table". It is set in the inline table now.
+- Host settings such as `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` were dropped from a session's environment because their
+  names hold a word like ACCOUNT. What passes is now decided by Claude Code's documented variables in the catalog;
+  logins and identity still don't pass.
+- A seat's `.claude.json` that can't be read, isn't a JSON object or holds `mcpServers` or `projects` of the wrong
+  shape is named as an error and left as it is. Before, seatwise showed every tool server as missing,
+  `seat clean` saw no projects, and the seat could read as signed out. A damaged `installed_plugins.json` is named
+  too.
+- Taking a sandbox level back restores the values it replaced in `settings.json`, unless they were changed since.
 
 ### Changed
 
@@ -48,6 +59,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `seat home init` ends with what to do next: how to start there, and how to give the folder a preset.
 - `seat tui`: the General and Presets tabs are one Settings tab, the last one (`0`). Each is a section under a
   heading row whose card says what it holds; the rows change what they did before.
+- A seat's `settings.json` that is not a JSON object is refused, not replaced. Every feature that writes it (hooks,
+  compact window, sandbox, plan, presets, statusline, skills) merges the same way, deep at every level.
+- `ANTHROPIC_PROFILE` no longer passes from your shell into a seat's session.
+- `seat session move` records a move before it makes the copy visible, and undoes the copy when that fails.
 
 ## [0.20.0] - 2026-12-09
 `seat tui` updates the seats' desktop apps with `U`: it asks first and shows a throbber until the update is done.

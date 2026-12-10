@@ -1759,6 +1759,7 @@ type = "string"
 meaning = "API key sent as X-Api-Key; overrides subscription after approval"
 shape = "str"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+login = true
 
 [[env]]
 name = "ANTHROPIC_AUTH_TOKEN"
@@ -1766,6 +1767,7 @@ type = "string"
 meaning = "custom Authorization header value (Bearer prefixed)"
 shape = "str"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+login = true
 
 [[env]]
 name = "ANTHROPIC_AWS_API_KEY"
@@ -1773,6 +1775,7 @@ type = "string"
 meaning = "Claude Platform on AWS workspace API key"
 shape = "str"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+login = true
 
 [[env]]
 name = "ANTHROPIC_AWS_BASE_URL"
@@ -1836,6 +1839,7 @@ type = "string"
 meaning = "extra request headers"
 shape = "str (\"Name: Value\", newline-separated)"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+login = true
 
 [[env]]
 name = "ANTHROPIC_CUSTOM_MODEL_OPTION"
@@ -1998,6 +2002,7 @@ type = "string"
 meaning = "Microsoft Foundry API key"
 shape = "str"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+login = true
 
 [[env]]
 name = "ANTHROPIC_FOUNDRY_AUTH_TOKEN"
@@ -2005,6 +2010,7 @@ type = "string"
 meaning = "Foundry bearer token; takes precedence over API key"
 shape = "str"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+login = true
 
 [[env]]
 name = "ANTHROPIC_FOUNDRY_BASE_URL"
@@ -2062,6 +2068,7 @@ meaning = "Workload Identity Federation org ID"
 shape = "str"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
 requires = ["ANTHROPIC_FEDERATION_RULE_ID"]
+login = true
 
 [[env]]
 name = "ANTHROPIC_PROFILE"
@@ -2069,6 +2076,7 @@ type = "string"
 meaning = "Anthropic profile to authenticate with"
 shape = "str"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+login = true
 
 [[env]]
 name = "ANTHROPIC_SMALL_FAST_MODEL"
@@ -2126,6 +2134,7 @@ type = "string"
 meaning = "Bedrock API key auth"
 shape = "str"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+login = true
 
 [[env]]
 name = "BASH_DEFAULT_TIMEOUT_MS"
@@ -2409,6 +2418,7 @@ meaning = "mTLS client private key"
 shape = "path"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
 requires = ["CLAUDE_CODE_CLIENT_CERT"]
+login = true
 
 [[env]]
 name = "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE"
@@ -2417,6 +2427,7 @@ meaning = "passphrase for encrypted client key"
 shape = "str"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
 requires = ["CLAUDE_CODE_CLIENT_KEY"]
+login = true
 
 [[env]]
 name = "CLAUDE_CODE_CONFIG_LOCK_WAIT_MS"
@@ -2451,6 +2462,15 @@ name = "CLAUDE_CODE_DISABLE_1M_CONTEXT"
 type = "flag"
 meaning = "turn off 1M context window support"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+
+[[env]]
+name = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
+type = "flag"
+meaning = "no prompt before continuing another account's session; lets claude -p continue one (= --allow-account-switch)"
+scopes = ["shell", "user", "project", "local", "managed", "session"]
+since = "2.1.339"
+note = "From the changelog (2.1.339 dialog, 2.1.341 claude -p); not yet on the env-vars page"
+checked = false
 
 [[env]]
 name = "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING"
@@ -3191,6 +3211,7 @@ type = "string"
 meaning = "per-session inbox token; ignored from all settings files"
 shape = "str (set by CC)"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+login = true
 
 [[env]]
 name = "CLAUDE_CODE_NATIVE_CURSOR"
@@ -3231,6 +3252,7 @@ meaning = "OAuth refresh token"
 shape = "str"
 scopes = ["shell", "user", "managed", "session"]
 requires = ["CLAUDE_CODE_OAUTH_SCOPES"]
+login = true
 
 [[env]]
 name = "CLAUDE_CODE_OAUTH_SCOPES"
@@ -3246,6 +3268,7 @@ type = "string"
 meaning = "OAuth access token (alt to /login)"
 shape = "str"
 scopes = ["shell", "user", "managed", "session"]
+login = true
 
 [[env]]
 name = "CLAUDE_CODE_OPUS_4_6_FAST_MODE_OVERRIDE"
