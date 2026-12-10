@@ -1,6 +1,6 @@
 //! `seat ps`: the Claude Code sessions running right now, and which seat each one is on.
 
-use crate::config::{Config, Seat};
+use crate::config::{Agent, Config, Seat};
 use crate::folders::key_string;
 use crate::paths;
 use std::path::PathBuf;
@@ -35,11 +35,16 @@ fn seat_for<'a>(cfg: &'a Config, env: &[(String, String)]) -> Result<&'a Seat, S
     if let Some(s) = get("SEATWISE_SEAT").and_then(|s| cfg.seat(s)) {
         return Ok(s);
     }
-    let codex = get("CODEX_HOME").is_some() && get("CLAUDE_CONFIG_DIR").is_none();
-    let dir = get("CLAUDE_CONFIG_DIR")
-        .or_else(|| get("CODEX_HOME"))
+    let (claude, codex) = (Agent::Claude.home_var(), Agent::Codex.home_var());
+    let agent = if get(codex).is_some() && get(claude).is_none() {
+        Agent::Codex
+    } else {
+        Agent::Claude
+    };
+    let dir = get(claude)
+        .or_else(|| get(codex))
         .map(PathBuf::from)
-        .unwrap_or_else(|| paths::home().join(if codex { ".codex" } else { ".claude" }));
+        .unwrap_or_else(|| paths::home().join(agent.default_dir()));
     let key = key_string(&dir);
     cfg.seats
         .iter()

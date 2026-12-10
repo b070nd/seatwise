@@ -202,10 +202,6 @@ pub fn fingerprint(session: &Value, sources: Option<&[String]>) -> String {
         .collect()
 }
 
-fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
-}
-
 /// Add one hook entry to a session's `--settings`, after any that are already there for the event.
 pub fn add_hook(session: &mut Value, event: &str, entry: Value) {
     match session["hooks"][event].as_array_mut() {
@@ -335,7 +331,7 @@ pub fn settle_project(
     if as_project(&resolve(cfg, seat, &w.from)) {
         return Ok(None);
     }
-    let path = local_settings(&root);
+    let path = crate::settings::local_file(&root);
     let mut changed = false;
     if path.try_exists()? {
         let mut s = crate::settings::read(&path)?;
@@ -350,10 +346,6 @@ pub fn settle_project(
     Ok(changed.then_some(Change::TakenBack(path)))
 }
 
-fn local_settings(root: &Path) -> PathBuf {
-    root.join(".claude").join("settings.local.json")
-}
-
 /// Merge the preset into the project's local settings, from what was there without the last one. Lists get its items
 /// added, as Claude Code combines them across layers, so the rules approved in that file stay. Returns the file if it
 /// changed.
@@ -363,7 +355,7 @@ fn write_project(
     preset: &Value,
     record: &Path,
 ) -> Result<Option<PathBuf>> {
-    let path = local_settings(root);
+    let path = crate::settings::local_file(root);
     let _lock = crate::store::lock(record)?;
     let old: Written = crate::store::read_json(record)?.unwrap_or_default();
     let mut preset = preset.clone();
@@ -409,24 +401,31 @@ pub struct Layer {
 }
 
 /// The layers a seatwise-started session in `dir` gets, lowest precedence first (Claude Code: user < project <
-/// local < command line). Layers turned off by the group's `sources` are left out.
-pub fn layers(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> (Resolved, Vec<Layer>) {
+/// local < command line). Layers turned off by the group's `sources` are left out. A layer's file that can't be
+/// read is an error that names it: what the session runs with is then unknown.
+pub fn layers(
+    cfg: &Config,
+    seat: &Seat,
+    dir: &Path,
+    with: &[String],
+) -> Result<(Resolved, Vec<Layer>)> {
     let r = resolve(cfg, seat, dir);
     let root = project_root(dir);
     let on = |s: &str| r.sources.as_ref().is_none_or(|v| v.iter().any(|x| x == s));
     let mut out = Vec::new();
-    let mut file = |name: &str, path: PathBuf| {
+    let mut file = |name: &str, path: PathBuf| -> Result<()> {
         if on(name) {
             out.push(Layer {
                 name: name.into(),
-                settings: read_json(&path).unwrap_or_else(|| json!({})),
+                settings: crate::store::read_json::<Value>(&path)?.unwrap_or_else(|| json!({})),
                 path: Some(path),
             });
         }
+        Ok(())
     };
-    file("user", crate::settings::file(seat));
-    file("project", root.join(".claude").join("settings.json"));
-    file("local", root.join(".claude").join("settings.local.json"));
+    file("user", crate::settings::file(seat))?;
+    file("project", crate::settings::project_file(&root))?;
+    file("local", crate::settings::local_file(&root))?;
     if let Some(p) = &r.preset {
         let group = r
             .group
@@ -476,7 +475,7 @@ pub fn layers(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> (Resolv
             });
         }
     }
-    (r, out)
+    Ok((r, out))
 }
 
 /// Effective values as dotted keys with the layer that set them. Lists are combined across layers, as Claude Code
@@ -581,12 +580,12 @@ pub struct Unset {
 }
 
 /// What a session of `seat` in `dir` would run with.
-pub fn explained(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Explained {
-    let claude = (seat.agent == Agent::Claude).then(|| {
-        let (r, layers) = layers(cfg, seat, dir, with);
+pub fn explained(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Result<Explained> {
+    let claude = if seat.agent == Agent::Claude {
+        let (r, layers) = layers(cfg, seat, dir, with)?;
         let session = session_settings(cfg, &r, with);
         let eff = effective(&layers);
-        ExplainedClaude {
+        Some(ExplainedClaude {
             fingerprint: fingerprint(&session, r.sources.as_deref()),
             defaults: crate::catalog::with_defaults()
                 .filter(|e| !eff.iter().any(|(k, _, _)| *k == e.name))
@@ -612,14 +611,16 @@ pub fn explained(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Expl
             preset_note: r.note,
             apply: r.apply.as_str(),
             sources: r.sources,
-        }
-    });
-    Explained {
+        })
+    } else {
+        None
+    };
+    Ok(Explained {
         seat: seat.name.clone(),
         agent: seat.agent.as_str(),
         project: project_root(dir).display().to_string(),
         claude,
-    }
+    })
 }
 
 /// The settings a session gets at start (`--settings`): the preset when it applies per session, then `--with`.
@@ -638,13 +639,13 @@ fn session_settings(cfg: &Config, r: &Resolved, with: &[String]) -> Value {
 }
 
 /// `seat explain`: what a session in `dir` would run with, and why.
-pub fn explain(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> String {
-    let (r, layers) = layers(cfg, seat, dir, with);
+pub fn explain(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Result<String> {
     let mut s = format!("seat     {}\n", seat.name);
     s += &format!("project  {}\n", paths::contract(&project_root(dir)));
     if seat.agent != Agent::Claude {
-        return s + "presets apply to Claude Code seats only\n";
+        return Ok(s + "presets apply to Claude Code seats only\n");
     }
+    let (r, layers) = layers(cfg, seat, dir, with)?;
     s += &format!(
         "group    {}\n",
         r.group
@@ -704,7 +705,7 @@ pub fn explain(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> String
         s += "\nfrom the settings catalog (`seat settings show <key>`):\n";
         s += &crate::catalog::report(&notes);
     }
-    s
+    Ok(s)
 }
 
 #[cfg(test)]

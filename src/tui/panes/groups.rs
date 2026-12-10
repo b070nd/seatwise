@@ -69,7 +69,10 @@ impl Pane for Groups {
                 _ => c.cfg.default_seat.as_deref().and_then(|d| c.cfg.seat(d)),
             };
         match seat {
-            Some(s) => lines(&crate::preset::explain(c.cfg, s, &dir, &[])),
+            Some(s) => lines(
+                &crate::preset::explain(c.cfg, s, &dir, &[])
+                    .unwrap_or_else(|e| format!("what a session here runs with is unknown: {e:#}")),
+            ),
             None => vec![Line::from(format!(
                 "{first} belongs to no seat; `seat explain --seat <seat>`"
             ))],

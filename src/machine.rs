@@ -16,11 +16,12 @@ use std::path::Path;
 /// The version of the JSON documents below.
 pub const SCHEMA: u32 = 1;
 
-fn hooks(state: HookState) -> &'static str {
+fn hooks(state: &HookState) -> &'static str {
     match state {
         HookState::Missing => "missing",
         HookState::Current => "current",
         HookState::Stale => "outdated",
+        HookState::Unknown(_) => "unknown",
     }
 }
 
@@ -81,7 +82,7 @@ fn seat_doc(cfg: &Config, seat: &Seat, exe: &Path) -> Value {
         "plan": st.plan_label(),
         "enforcement": st.enforcement.as_str(),
         "isolated": st.enforcement != Enforcement::Off && st.hooks_ok(),
-        "hooks": hooks(st.hooks),
+        "hooks": hooks(&st.hooks),
         "hook_contract": claude::hook_contract(seat),
         "link": st.link_label(),
         "profile": seat.profile,
@@ -107,10 +108,10 @@ pub fn sessions(cfg: &Config) -> anyhow::Result<Value> {
 }
 
 /// `seat explain --json`: what a session in a folder would run with.
-pub fn explain(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Value {
-    let mut doc = json!(preset::explained(cfg, seat, dir, with));
+pub fn explain(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> anyhow::Result<Value> {
+    let mut doc = json!(preset::explained(cfg, seat, dir, with)?);
     doc["schema"] = json!(SCHEMA);
-    doc
+    Ok(doc)
 }
 
 /// `seat doctor --json`: the findings; `ok` is false when one is an error (the exit code is 1 then, too).

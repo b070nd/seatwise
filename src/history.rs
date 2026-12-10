@@ -34,10 +34,14 @@ impl Tool {
     }
 
     fn daily(&self, seat: &Seat) -> Result<Vec<Day>> {
-        let out = Command::new(&self.program)
+        let mut cmd = Command::new(&self.program);
+        match crate::start::home(seat) {
+            (var, Some(dir)) => cmd.env(var, dir),
+            (var, None) => cmd.env_remove(var),
+        };
+        let out = cmd
             .args(self.first)
             .args(["claude", "daily", "--json"])
-            .env("CLAUDE_CONFIG_DIR", seat.config_dir())
             // ccusage's own telemetry stays off for runs seatwise starts.
             .env("DO_NOT_TRACK", "1")
             .stdin(Stdio::null())

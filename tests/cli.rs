@@ -499,6 +499,15 @@ fn doctor_names_an_alias_that_beats_a_shell_command() {
     let t = doctor();
     assert!(t.contains(".zshrc has an alias claude-a"), "{t}");
     assert!(!t.contains("alias claude-b"), "{t}");
+    // A start-up file that can't be read may hold such an alias: unknown, and said so.
+    fs::write(e.home.join(".bashrc"), [0xff, 0xfe, b'~']).unwrap();
+    let t = doctor();
+    assert!(
+        t.contains("whether it has an alias that beats a seatwise command is unknown")
+            && t.contains(".bashrc"),
+        "{t}"
+    );
+    assert!(t.contains(".zshrc has an alias claude-a"), "{t}");
 }
 
 #[test]
@@ -3410,6 +3419,15 @@ fn home_repo_points_only_to_the_seats_own_repos() {
     fs::write(home.join("AGENTS.md"), agents + "\nAlso see ~/proj-b\n").unwrap();
     let t = text(&e.seat("", &["doctor"]).output().unwrap());
     assert!(t.contains("home repo mentions ~/proj-b"), "{t}");
+
+    // One it can't read is named, not taken as mentioning nothing.
+    fs::write(home.join("AGENTS.md"), [0xff, 0xfe, b'~']).unwrap();
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(
+        t.contains("whether its home repo mentions another seat's folder is unknown")
+            && t.contains("AGENTS.md"),
+        "{t}"
+    );
 }
 
 #[test]
@@ -5609,6 +5627,11 @@ fn a_damaged_vault_index_is_refused_and_left_alone() {
     assert!(!dir.join("secrets.json").exists(), "no value was stored");
     let list = set(&["vault", "list"]);
     assert!(text(&list).contains("unreadable"), "{}", text(&list));
+    let t = text(&set(&["doctor"]));
+    assert!(
+        t.contains("the vault's index is damaged") && !t.contains("has no value for it"),
+        "{t}"
+    );
 }
 
 #[cfg(unix)]
@@ -6420,6 +6443,137 @@ fn a_damaged_state_file_is_named_and_kept_not_read_as_no_servers() {
 }
 
 #[test]
+fn a_damaged_agents_md_in_the_home_repo_is_named_and_kept() {
+    let e = setup();
+    ok(&e.seat("", &["home", "init", "a"]).output().unwrap());
+    let agents = e.home.join("a-home/AGENTS.md");
+    // Not text: read as empty, the managed block alone would have replaced it.
+    fs::write(&agents, b"# mine\n\xff\xfe\n").unwrap();
+    let out = e.seat("", &["home", "sync", "a"]).output().unwrap();
+    let t = text(&out);
+    assert!(!out.status.success(), "{t}");
+    assert!(t.contains("AGENTS.md is damaged"), "{t}");
+    assert_eq!(fs::read(&agents).unwrap(), b"# mine\n\xff\xfe\n");
+    assert!(
+        !e.home.join("a-home/AGENTS.md.lock").exists(),
+        "no lock file in the user's repo"
+    );
+}
+
+#[test]
+fn a_damaged_wiring_record_leaves_the_wiring_unknown() {
+    let e = team_env();
+    ok(&e.seat("", &["team", "sync"]).output().unwrap());
+    let record = e.home.join("data/team/wired/a.json");
+    assert!(record.exists());
+    fs::write(&record, "{").unwrap();
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(
+        t.contains("team wiring can't be checked") && t.contains("a.json is damaged"),
+        "{t}"
+    );
+    assert_eq!(read(&record), "{");
+}
+
+#[test]
+fn damaged_seat_settings_leave_the_hooks_unknown_not_missing() {
+    let e = setup();
+    ok(&e.seat("", &["install-hooks", "a"]).output().unwrap());
+    let settings = e.home.join(".seat-a/settings.json");
+    fs::write(&settings, "{").unwrap();
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    let lines: Vec<&str> = t
+        .lines()
+        .filter(|l| l.contains("seat 'a'") && l.contains("settings.json"))
+        .collect();
+    assert_eq!(lines.len(), 1, "one damaged file, one line: {t}");
+    let line = lines[0];
+    assert!(
+        line.contains("not valid JSON")
+            && line.contains("Claude Code can't read its settings")
+            && line.contains("whether its guard hooks are installed is unknown"),
+        "{t}"
+    );
+    assert!(
+        !line.contains("[--fix]"),
+        "a damaged file is not fixed by adding hooks: {t}"
+    );
+    assert!(
+        !t.contains("seat 'a': enforcement is strict but its hooks are not installed"),
+        "{t}"
+    );
+    let t = text(&e.seat("", &["status"]).output().unwrap());
+    let row = t
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some("a"))
+        .unwrap_or_else(|| panic!("{t}"));
+    assert!(row.contains("UNKNOWN") && !row.contains("MISSING"), "{t}");
+    assert_eq!(read(&settings), "{");
+}
+
+#[test]
+fn a_damaged_request_is_named_not_reported_as_missing() {
+    let e = team_env();
+    let file = e.home.join("data/team/requests/r-x.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{").unwrap();
+    let out = e.seat("", &["team", "approve", "r-x"]).output().unwrap();
+    let t = text(&out);
+    assert!(!out.status.success(), "{t}");
+    assert!(
+        t.contains("r-x.json is damaged") && !t.contains("no request"),
+        "{t}"
+    );
+    assert_eq!(read(&file), "{");
+}
+
+#[test]
+fn damaged_mail_is_named_not_hidden() {
+    let e = team_env();
+    let file = e.home.join("data/team/mail/a/new/m-x.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{").unwrap();
+    let t = text(&e.seat("", &["team", "inbox", "a"]).output().unwrap());
+    assert!(t.contains("m-x.json is damaged"), "{t}");
+    let (inbox, _) = e.tool("a", "inbox", serde_json::json!({}));
+    assert!(inbox.contains("m-x.json is damaged"), "{inbox}");
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(t.contains("m-x.json is damaged"), "{t}");
+    assert_eq!(read(&file), "{");
+}
+
+#[test]
+fn explain_names_a_damaged_project_settings_file() {
+    let e = setup();
+    let file = e.home.join("proj-a/.claude/settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{").unwrap();
+    let out = e.seat("proj-a", &["explain"]).output().unwrap();
+    let t = text(&out);
+    assert!(!out.status.success(), "{t}");
+    assert!(t.contains("settings.json is damaged"), "{t}");
+    assert_eq!(read(&file), "{");
+}
+
+#[test]
+fn a_damaged_codex_config_leaves_the_sandbox_unknown() {
+    let e = setup_with("");
+    let mut cfg = fs::read_to_string(&e.config).unwrap();
+    cfg += "\n[[seat]]\nname = \"c\"\nagent = \"codex\"\nconfig_dir = \"~/.seat-c\"\nsandbox = \"write\"\n";
+    fs::write(&e.config, cfg).unwrap();
+    let file = e.home.join(".seat-c/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "sandbox_mode = ").unwrap();
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(
+        t.contains("seat 'c': its sandbox can't be checked") && t.contains("config.toml"),
+        "{t}"
+    );
+    assert!(!t.contains("its settings don't say so yet"), "{t}");
+    assert_eq!(read(&file), "sandbox_mode = ");
+}
+
+#[test]
 fn a_state_file_that_is_not_an_object_leaves_the_account_unknown_not_signed_out() {
     let e = setup();
     let state = e.home.join(".seat-a/.claude.json");
@@ -6536,6 +6690,15 @@ fn team_work_says_when_edits_will_be_refused_and_takes_a_permission_mode() {
     assign();
     let t = work(&[]);
     assert!(!t.contains("no permission mode"), "{t}");
+
+    // Settings it can't read leave the mode unknown, which is said, not taken as fine.
+    fs::write(e.home.join(".seat-b/settings.json"), "{").unwrap();
+    assign();
+    let t = work(&[]);
+    assert!(
+        t.contains("whether a permission mode is set is unknown") && t.contains("settings.json"),
+        "{t}"
+    );
 }
 
 #[test]

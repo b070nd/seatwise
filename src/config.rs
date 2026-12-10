@@ -127,6 +127,9 @@ pub enum Agent {
 }
 
 impl Agent {
+    /// Every agent seatwise starts.
+    pub const ALL: [Agent; 2] = [Agent::Claude, Agent::Codex];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
@@ -138,7 +141,7 @@ impl Agent {
         self.as_str()
     }
     /// The variable that points it at a config folder.
-    pub fn home_var(self) -> &'static str {
+    pub const fn home_var(self) -> &'static str {
         match self {
             Agent::Claude => "CLAUDE_CONFIG_DIR",
             Agent::Codex => "CODEX_HOME",
@@ -906,10 +909,10 @@ impl Seat {
 
     /// Where the agent reads hooks from.
     pub fn hooks_file(&self) -> PathBuf {
-        self.config_dir().join(match self.agent {
-            Agent::Claude => "settings.json",
-            Agent::Codex => "hooks.json",
-        })
+        match self.agent {
+            Agent::Claude => crate::settings::in_config(&self.config_dir()),
+            Agent::Codex => self.config_dir().join("hooks.json"),
+        }
     }
 
     pub fn link(&self) -> Link<'_> {

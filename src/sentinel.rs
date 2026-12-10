@@ -365,7 +365,10 @@ fn project_skill_budget(
     r: &preset::Resolved,
 ) -> Vec<Finding> {
     use crate::listing::{Budget, KEY};
-    let (_, layers) = preset::layers(cfg, seat, root, &[]);
+    // Can't be read: `unreadable` names the file, and the fit is left unjudged here.
+    let Ok((_, layers)) = preset::layers(cfg, seat, root, &[]) else {
+        return vec![];
+    };
     let eff = preset::effective(&layers);
     let get = |k: &str| eff.iter().find(|(key, _, _)| key == k);
     let (budget, from) = match get(KEY) {

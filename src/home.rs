@@ -171,7 +171,9 @@ pub fn sync(cfg: &Config, seat: &Seat) -> Result<PathBuf> {
         )
     })?;
     let file = dir.join("AGENTS.md");
-    let text = fs::read_to_string(&file).unwrap_or_default();
+    // The user's file: lock it from seatwise's data folder, not with a lock file in their repo.
+    let _held = crate::store::lock_away(&file)?;
+    let text = crate::store::read_text(&file)?.unwrap_or_default();
     let block = pointer_block(cfg, seat);
     let new = match (text.find(START), text.find(END)) {
         (Some(a), Some(b)) if b > a => format!("{}{block}{}", &text[..a], &text[b + END.len()..]),
@@ -212,15 +214,18 @@ pub fn apply_skills(seat: &Seat) -> Result<Vec<String>> {
 
 /// Paths of other seats' folders that the home repo's instructions mention: they would lead this seat's sessions
 /// into another seat's work.
-pub fn foreign_mentions(cfg: &Config, seat: &Seat) -> Vec<String> {
+/// A file that can't be read is an error: what it mentions is unknown.
+pub fn foreign_mentions(cfg: &Config, seat: &Seat) -> Result<Vec<String>> {
     let Some(home) = seat.home() else {
-        return vec![];
+        return Ok(vec![]);
     };
-    let text = ["AGENTS.md", "CLAUDE.md"]
-        .iter()
-        .filter_map(|f| fs::read_to_string(home.join(f)).ok())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut text = String::new();
+    for f in ["AGENTS.md", "CLAUDE.md"] {
+        if let Some(t) = crate::store::read_text(&home.join(f))? {
+            text.push_str(&t);
+            text.push('\n');
+        }
+    }
     let mut out = Vec::new();
     for other in cfg.seats.iter().filter(|s| s.name != seat.name) {
         for f in cfg.folders_of(&other.name) {
@@ -230,7 +235,7 @@ pub fn foreign_mentions(cfg: &Config, seat: &Seat) -> Vec<String> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -459,7 +459,8 @@ In the `IDENTITY` column:
 - `WRONG`: it is signed into a different one.
 - `not pinned`: `seat pin` hasn't run yet.
 
-`HOOKS` shows `MISSING` or `stale` when the guard can't do its job.
+`HOOKS` shows `MISSING` or `stale` when the guard can't do its job, and `UNKNOWN` when the seat's settings file
+can't be read (`seat doctor` names it).
 
 Before you start a long task, check which sessions are already running and on which seat:
 

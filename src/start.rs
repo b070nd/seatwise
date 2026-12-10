@@ -70,16 +70,21 @@ pub fn run_line(seat: &Seat, mode: &Mode) -> Vec<String> {
     a
 }
 
+/// The variable that points the agent at the seat's config folder: set, or removed for the agent's own default
+/// folder. Also for tools that read a seat's files the agent's way (ccusage).
+pub fn home(seat: &Seat) -> (&'static str, Option<String>) {
+    let var = seat.agent.home_var();
+    if seat.is_default_location() {
+        (var, None)
+    } else {
+        (var, Some(seat.config_dir().display().to_string()))
+    }
+}
+
 /// The variables a start sets (`Some`) or removes (`None`); one not listed is left as the host has it. `exe` is the
 /// `seat` program, which opens the seat's links.
 pub fn env(seat: &Seat, mode: &Mode, exe: &Path) -> Vec<(&'static str, Option<String>)> {
-    let mut env = Vec::new();
-    let home = seat.agent.home_var();
-    if seat.is_default_location() {
-        env.push((home, None));
-    } else {
-        env.push((home, Some(seat.config_dir().display().to_string())));
-    }
+    let mut env = vec![home(seat)];
     env.push(("SEATWISE_SEAT", Some(seat.name.clone())));
     // Claude Code opens links with `$BROWSER <url>`; they go through `seat <url>` unless the seat uses the system
     // browser, in which case the person's own BROWSER, if any, is left alone.

@@ -30,7 +30,7 @@ pub fn named_seat(cfg: &Config) -> Option<&Seat> {
         return Some(seat);
     }
     let home = paths::home();
-    for var in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+    for var in crate::config::Agent::ALL.map(crate::config::Agent::home_var) {
         if let Some(d) = std::env::var_os(var) {
             let dir = normalize(std::path::Path::new(&d), &home);
             if let Some(s) = cfg

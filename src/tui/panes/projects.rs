@@ -110,8 +110,12 @@ impl Pane for Projects {
         if let Some(seat) = c.cfg.seat(&p.owner) {
             out.push(Line::default());
             out.push(section("what a session here runs with"));
-            let text = crate::preset::explain(c.cfg, seat, &paths::expand(&p.path), &[]);
-            out.extend(text.lines().skip(2).map(|l| Line::from(format!("  {l}"))));
+            match crate::preset::explain(c.cfg, seat, &paths::expand(&p.path), &[]) {
+                Ok(text) => {
+                    out.extend(text.lines().skip(2).map(|l| Line::from(format!("  {l}"))));
+                }
+                Err(e) => out.push(Line::from(format!("  unknown: {e:#}"))),
+            }
         }
         out
     }

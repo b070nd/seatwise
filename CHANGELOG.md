@@ -51,6 +51,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   (new rule `unreadable`) and skip the checks that read it. Before, a damaged file read as empty: no allow-list, no
   servers, no plugin skills.
 - Taking a sandbox level back restores the values it replaced in `settings.json`, unless they were changed since.
+- More files that decide something are read strictly: one that can't be read or parsed is named and left as it is,
+  instead of reading as empty. A seat's `settings.json` leaves its hooks `unknown` (`UNKNOWN` in `seat status`,
+  `hooks unknown` in the TUI, `"hooks": "unknown"` in JSON), not missing, and `seat doctor --fix` doesn't try to
+  add hooks to it; a Codex seat's `config.toml` leaves its sandbox unknown, not "not set yet"; the record of what
+  team wiring seatwise added leaves the wiring unknown; a team request that can't be read is named, not "no
+  request"; a message that can't be read is named in `seat team inbox`, the inbox tool and `seat doctor`, not
+  hidden; a project's `.claude/settings.json` or `settings.local.json` that can't be read makes `seat explain`
+  fail naming it; a vault index that can't be read is named by `seat doctor` rather than counted as "no value".
+- `seat doctor` says once when a seat's `settings.json` can't be read (hooks unknown, nothing to fix by `--fix`), where
+  before it gave two lines, one of them "hooks missing", and skipped a file it couldn't read. It also names a home
+  repo's `AGENTS.md` or `CLAUDE.md` and a shell start-up file it can't read, instead of finding nothing in them.
+- `seat team work` says when whether a permission mode (Claude Code) or a sandbox mode (Codex) is set is unknown,
+  because the seat's settings can't be read, instead of saying nothing or "no sandbox mode".
+- `seat home sync` reads the home repo's `AGENTS.md` strictly and locks it from seatwise's data folder, so a file
+  that isn't UTF-8 is named and kept as it is instead of being replaced.
 
 ### Changed
 

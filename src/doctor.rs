@@ -199,8 +199,13 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             )),
             Identity::Ok => {}
         }
-        if !st.hooks_ok() {
-            let message = match (st.enforcement, st.hooks) {
+        // A Claude seat's hooks live in its settings.json: when that can't be read, `seat_settings` says so in one line.
+        let said = seat.agent == Agent::Claude && matches!(st.hooks, HookState::Unknown(_));
+        if !st.hooks_ok() && !said {
+            let message = match (st.enforcement, &st.hooks) {
+                (_, HookState::Unknown(why)) => {
+                    format!("seat '{n}': whether its guard hooks are installed is unknown: {why}")
+                }
                 (Enforcement::Off, _) => format!(
                     "seat '{n}': enforcement is off but seatwise hooks are still in its settings.json"
                 ),
@@ -237,7 +242,8 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                     Level::Error
                 },
                 message,
-                fix: Some(Fix::Hooks(n.clone())),
+                // A file that can't be read is the person's to repair: putting hooks in would only fail on it.
+                fix: (!matches!(st.hooks, HookState::Unknown(_))).then(|| Fix::Hooks(n.clone())),
             });
         }
         let wiring: Vec<String> = match crate::wiring::state(cfg, seat, exe) {
@@ -268,12 +274,6 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 fix: Some(Fix::Wiring(n.clone())),
             });
         }
-        if let Some(why) = crate::wiring::damaged(seat) {
-            out.push(finding(
-                Level::Error,
-                format!("seat '{n}': team wiring can't be changed: {why}"),
-            ));
-        }
         match crate::sandbox::state(cfg, seat) {
             crate::sandbox::State::Current => {}
             crate::sandbox::State::Unknown(why) => out.push(finding(
@@ -300,10 +300,13 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             for (name, e) in crate::vault::of_seat(cfg, n) {
                 let wrong = match crate::vault::has(e, name, Some(n)) {
                     // Values for some projects or environments only: that is a choice, not a gap.
-                    crate::vault::Has::Missing if crate::vault::scoped_for(cfg, e, name, n) => {
-                        continue;
-                    }
-                    crate::vault::Has::Missing => "has no value for it: `seat vault set",
+                    crate::vault::Has::Missing => match crate::vault::scoped_for(cfg, e, name, n) {
+                        Ok(true) => continue,
+                        Ok(false) => "has no value for it: `seat vault set",
+                        Err(_) => {
+                            "cannot be looked up, the vault's index is damaged: see `seat vault set"
+                        }
+                    },
                     crate::vault::Has::Unreadable => {
                         "cannot be looked up, the vault's index is damaged: see `seat vault set"
                     }
@@ -361,11 +364,21 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 format!("seat '{n}' runs Codex: approve the seatwise hooks once in Codex's /hooks, or they don't run"),
             ));
         }
-        for path in home::foreign_mentions(cfg, seat) {
-            out.push(finding(
+        match home::foreign_mentions(cfg, seat) {
+            Ok(paths) => {
+                for path in paths {
+                    out.push(finding(
+                        Level::Warn,
+                        format!(
+                            "seat '{n}': its home repo mentions {path}, which leads its sessions into another seat's work"
+                        ),
+                    ));
+                }
+            }
+            Err(e) => out.push(finding(
                 Level::Warn,
-                format!("seat '{n}': its home repo mentions {path}, which leads its sessions into another seat's work"),
-            ));
+                format!("seat '{n}': whether its home repo mentions another seat's folder is unknown: {e:#}"),
+            )),
         }
         if let Some(h) = seat.home()
             && !h.is_dir()
@@ -519,13 +532,20 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             )),
         }
     }
-    for (file, name) in crate::shell::beaten_by_aliases(cfg) {
+    let (aliases, unread) = crate::shell::beaten_by_aliases(cfg);
+    for (file, name) in aliases {
         out.push(finding(
             Level::Warn,
             format!(
                 "~/{file} has an alias {name}: an interactive shell runs it instead of the command `seat shell-init` \
                  defines. Remove or rename it"
             ),
+        ));
+    }
+    for e in unread {
+        out.push(finding(
+            Level::Warn,
+            format!("a shell start-up file can't be read, so whether it has an alias that beats a seatwise command is unknown: {e}"),
         ));
     }
     // Claimed tasks nobody is working on.
@@ -700,17 +720,15 @@ fn seat_settings(cfg: &Config) -> Vec<Finding> {
     let mut out = Vec::new();
     for seat in cfg.seats.iter().filter(|s| s.agent == Agent::Claude) {
         let path = crate::settings::file(seat);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
         let file = paths::contract(&path);
-        let v: serde_json::Value = match serde_json::from_str(&text) {
+        let v = match crate::settings::read(&path) {
             Ok(v) => v,
             Err(e) => {
                 out.push(finding(
                     Level::Error,
                     format!(
-                        "seat '{}': {file} is not valid JSON ({e}); Claude Code can't read its settings (fix the file)",
+                        "seat '{}': Claude Code can't read its settings, and whether its guard hooks are installed is \
+                         unknown: {e:#}",
                         seat.name
                     ),
                 ));

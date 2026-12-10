@@ -455,8 +455,8 @@ pub fn demo(exe: &Path) -> Result<i32> {
             .env("SEATWISE_DATA", root.join("data"))
             .env("SEATWISE_NO_KEYCHAIN", "1")
             .env_remove("SEATWISE_SEAT")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("CODEX_HOME")
+            .env_remove(crate::config::Agent::Claude.home_var())
+            .env_remove(crate::config::Agent::Codex.home_var())
             .output()?;
         let said = format!(
             "{}{}",

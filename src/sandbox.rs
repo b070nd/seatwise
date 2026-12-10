@@ -194,14 +194,20 @@ fn codex_file(seat: &Seat) -> PathBuf {
     seat.config_dir().join("config.toml")
 }
 
-fn codex_mode(seat: &Seat) -> Option<String> {
-    std::fs::read_to_string(codex_file(seat))
-        .ok()?
+/// The `sandbox_mode` a Codex seat's config.toml sets. A missing file sets none; one that can't be read or parsed is
+/// an error that names it.
+pub fn codex_mode(seat: &Seat) -> Result<Option<String>> {
+    let path = codex_file(seat);
+    let Some(text) = store::read_text(&path)? else {
+        return Ok(None);
+    };
+    let table = text
         .parse::<toml::Table>()
-        .ok()?
-        .get("sandbox_mode")?
-        .as_str()
-        .map(String::from)
+        .with_context(|| format!("{} is not valid TOML", path.display()))?;
+    Ok(table
+        .get("sandbox_mode")
+        .and_then(|v| v.as_str())
+        .map(String::from))
 }
 
 /// How a seat's files stand against its level.
@@ -229,8 +235,13 @@ pub fn state(cfg: &Config, seat: &Seat) -> State {
         Some(level) => {
             let ok = match seat.agent {
                 Agent::Claude => crate::settings::read(&crate::settings::file(seat))
-                    .is_ok_and(|s| crate::settings::holds(&s, &claude_settings(cfg, seat, level))),
-                Agent::Codex => codex_mode(seat).as_deref() == Some(level.codex_mode()),
+                    .map(|s| crate::settings::holds(&s, &claude_settings(cfg, seat, level))),
+                Agent::Codex => codex_mode(seat).map(|m| m.as_deref() == Some(level.codex_mode())),
+            };
+            // Settings that can't be read say nothing either way: unknown, not "differs".
+            let ok = match ok {
+                Ok(ok) => ok,
+                Err(e) => return State::Unknown(format!("{e:#}")),
             };
             let recorded = had.is_some_and(|a| a.level == Some(level));
             if ok && recorded {

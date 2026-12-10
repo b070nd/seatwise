@@ -76,9 +76,11 @@ fn desktop_shell() -> bool {
 
 /// Aliases in the shell start-up files that carry the name of one of seatwise's commands: an interactive shell expands
 /// the alias before it looks for the function. As (file name, command name). Only the usual files in the home folder
-/// are read, not what they source, and only where one of them loads `seat shell-init`.
-pub fn beaten_by_aliases(cfg: &Config) -> Vec<(&'static str, String)> {
+/// are read, not what they source, and only where one of them loads `seat shell-init`. A file that can't be read
+/// is returned as its error (it may hold such an alias, or load `seat shell-init`): what it holds is unknown.
+pub fn beaten_by_aliases(cfg: &Config) -> (Vec<(&'static str, String)>, Vec<String>) {
     let home = crate::paths::home();
+    let mut unread = Vec::new();
     let files: Vec<(&str, String)> = [
         ".zshenv",
         ".zprofile",
@@ -88,7 +90,13 @@ pub fn beaten_by_aliases(cfg: &Config) -> Vec<(&'static str, String)> {
         ".bashrc",
     ]
     .into_iter()
-    .filter_map(|f| Some((f, std::fs::read_to_string(home.join(f)).ok()?)))
+    .filter_map(|f| match crate::store::read_text(&home.join(f)) {
+        Ok(text) => Some((f, text?)),
+        Err(e) => {
+            unread.push(format!("{e:#}"));
+            None
+        }
+    })
     .collect();
     let live = |text: &str| -> Vec<String> {
         text.lines()
@@ -101,7 +109,7 @@ pub fn beaten_by_aliases(cfg: &Config) -> Vec<(&'static str, String)> {
         .iter()
         .any(|(_, text)| live(text).iter().any(|l| l.contains("shell-init")))
     {
-        return Vec::new();
+        return (Vec::new(), unread);
     }
     let ours: Vec<String> = commands(cfg)
         .into_iter()
@@ -121,7 +129,7 @@ pub fn beaten_by_aliases(cfg: &Config) -> Vec<(&'static str, String)> {
             }
         }
     }
-    found
+    (found, unread)
 }
 
 /// Every command, the switched-off ones too, in the order they are defined. A custom one takes the place of a

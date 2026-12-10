@@ -755,7 +755,7 @@ fn hooks(
     let why = match done {
         Ok((on, after)) => {
             if after != before {
-                let what = match (on, before) {
+                let what = match (on, &before) {
                     (false, _) => "removed",
                     (true, HookState::Missing) => "installed",
                     (true, _) => "refreshed",
@@ -783,10 +783,10 @@ fn hooks(
         message: format!(
             "seat '{}' is guarded, but its hooks are {} and couldn't be put back ({why}).",
             seat.name,
-            if before == HookState::Missing {
-                "missing"
-            } else {
-                "outdated"
+            match before {
+                HookState::Missing => "missing",
+                HookState::Unknown(_) => "unknown",
+                _ => "outdated",
             },
         ),
         resolution: Some(format!(

@@ -76,12 +76,24 @@ fn broken<T: DeserializeOwned>(dir: &Path) -> Vec<String> {
     }
 }
 
-/// Task and request files that can't be read, so are on no list.
+/// Task, request and unread message files that can't be read, so are on no list.
 pub fn damaged() -> Vec<String> {
     let mut out = broken::<Task>(&tasks_dir());
     out.extend(broken::<Request>(&requests_dir()));
+    let boxes = std::fs::read_dir(dir().join("mail"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    for b in boxes {
+        out.extend(broken::<Message>(&b.path().join("new")));
+    }
     out.sort();
     out
+}
+
+/// Unread messages of one seat that can't be read, so are in no inbox.
+pub fn damaged_mail(seat: &str) -> Vec<String> {
+    broken::<Message>(&mailbox(seat).join("new"))
 }
 
 /// How many those are.
@@ -546,8 +558,9 @@ pub fn save_request(r: &Request) -> Result<()> {
     store::write_json(&request_file(&r.id), r)
 }
 
-pub fn request(id: &str) -> Option<Request> {
-    read_json(&request_file(id))
+/// A request by id; `None` when there is no such file, an error naming it when it can't be read.
+pub fn request(id: &str) -> Result<Option<Request>> {
+    store::read_json(&request_file(id))
 }
 
 /// The sole right to decide a request.

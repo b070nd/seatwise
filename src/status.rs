@@ -116,7 +116,8 @@ impl<'a> SeatStatus<'a> {
     }
 
     pub fn hooks_label(&self) -> &'static str {
-        match (self.enforcement, self.hooks) {
+        match (self.enforcement, &self.hooks) {
+            (_, HookState::Unknown(_)) => "UNKNOWN",
             (Enforcement::Off, HookState::Missing) => "-",
             (Enforcement::Off, _) => "left over",
             (_, HookState::Current) => "ok",

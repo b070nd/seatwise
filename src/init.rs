@@ -46,7 +46,7 @@ fn candidate_dirs() -> Vec<PathBuf> {
         })
         .map(|e| e.path())
         .collect();
-    if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from)
+    if let Some(d) = std::env::var_os(Agent::Claude.home_var()).map(PathBuf::from)
         && d.is_dir()
     {
         dirs.push(d);

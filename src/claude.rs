@@ -104,7 +104,7 @@ fn same_binary(a: &Path, b: &Path) -> bool {
 
 /// The hook contract a seat's installed hooks were written for (`None`: no hooks, or written before contracts).
 pub fn hook_contract(seat: &Seat) -> Option<u32> {
-    our_hooks(seat)?
+    our_hooks(&crate::settings::read(&seat.hooks_file()).ok()?)
         .iter()
         .filter_map(|c| parse_hook(c).and_then(|h| h.3))
         .min()
@@ -118,19 +118,18 @@ fn is_ours(command: &str) -> bool {
 }
 
 /// Whether a seat's settings.json has seatwise's hooks, and whether they point at this binary and seat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookState {
     Missing,
     Current,
     /// Installed by another `seat` binary path or for another seat name: run `seat install-hooks`.
     Stale,
+    /// The file that holds them can't be read: why. Not missing, since nothing is known.
+    Unknown(String),
 }
 
-/// The commands of seatwise's hooks in a seat's settings.json (`None` when it can't be read).
-fn our_hooks(seat: &Seat) -> Option<Vec<String>> {
-    let settings = std::fs::read_to_string(seat.hooks_file())
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())?;
+/// The commands of seatwise's hooks in a seat's settings.
+fn our_hooks(settings: &Value) -> Vec<String> {
     let mut ours = Vec::new();
     for event in ["UserPromptSubmit", "PreToolUse"] {
         for group in settings["hooks"][event].as_array().into_iter().flatten() {
@@ -141,13 +140,15 @@ fn our_hooks(seat: &Seat) -> Option<Vec<String>> {
             }
         }
     }
-    Some(ours)
+    ours
 }
 
 pub fn hook_state(cfg: &Config, seat: &Seat, exe: &Path) -> HookState {
-    let Some(ours) = our_hooks(seat) else {
-        return HookState::Missing;
+    let settings = match crate::settings::read(&seat.hooks_file()) {
+        Ok(s) => s,
+        Err(e) => return HookState::Unknown(format!("{e:#}")),
     };
+    let ours = our_hooks(&settings);
     let current = |kind: &str| {
         ours.iter()
             .filter_map(|c| parse_hook(c))
@@ -157,23 +158,19 @@ pub fn hook_state(cfg: &Config, seat: &Seat, exe: &Path) -> HookState {
     };
     match ours.len() {
         0 => HookState::Missing,
-        2 if current("prompt") && current("tool") && shaped(cfg, seat) => HookState::Current,
+        2 if current("prompt") && current("tool") && shaped(cfg, seat, &settings) => {
+            HookState::Current
+        }
         _ => HookState::Stale,
     }
 }
 
 /// Whether the installed hooks have the matcher and failure handling the config calls for (see [`hook_shape`]).
-fn shaped(cfg: &Config, seat: &Seat) -> bool {
+fn shaped(cfg: &Config, seat: &Seat, settings: &Value) -> bool {
     if cfg.enforcement_of(seat) == Enforcement::Off {
         return true;
     }
     let (matcher, block) = hook_shape(cfg, seat);
-    let Some(settings) = std::fs::read_to_string(seat.hooks_file())
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-    else {
-        return false;
-    };
     [("UserPromptSubmit", None), ("PreToolUse", matcher)]
         .iter()
         .all(|(event, matcher)| {

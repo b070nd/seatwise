@@ -377,8 +377,10 @@ fn numbers(version: &str) -> Vec<u32> {
 
 /// The session's settings that came in with a Claude Code newer than `have`.
 fn too_new(c: &Context, have: &str) -> Vec<String> {
+    // Can't be read: the settings check fails and names the file.
     preset::explained(c.cfg, c.seat, c.dir, c.with)
-        .claude
+        .ok()
+        .and_then(|d| d.claude)
         .into_iter()
         .flat_map(|d| d.effective)
         .filter_map(|e| catalog::lookup(e.key.strip_prefix("env.").unwrap_or(&e.key)))
@@ -419,6 +421,14 @@ fn hooks(c: &Context) -> (Status, String) {
     let state = claude::hook_state(c.cfg, c.seat, c.exe);
     let fix = format!("`seat install-hooks {}`", c.seat.name);
     match (level, state) {
+        (Enforcement::Strict, claude::HookState::Unknown(why)) => (
+            Status::Fail,
+            format!("unknown, its settings can't be read: {why}"),
+        ),
+        (_, claude::HookState::Unknown(why)) => (
+            Status::Warn,
+            format!("unknown, its settings can't be read: {why}"),
+        ),
         (Enforcement::Off, claude::HookState::Missing) => {
             (Status::Ok, "none, enforcement is off".into())
         }
@@ -453,7 +463,10 @@ fn settings(c: &Context) -> (Status, String) {
     if let Some(wrong) = wrong {
         return (Status::Fail, format!("{} {wrong}", paths::contract(&file)));
     }
-    let doc = preset::explained(c.cfg, c.seat, c.dir, c.with).claude;
+    let doc = match preset::explained(c.cfg, c.seat, c.dir, c.with) {
+        Ok(d) => d.claude,
+        Err(e) => return (Status::Fail, format!("{e:#}")),
+    };
     let name = doc
         .as_ref()
         .and_then(|d| d.preset.as_deref())
@@ -589,6 +602,7 @@ pub fn on_start(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Vec<S
     if options.output == CheckOutput::Full {
         shown.extend(
             preset::explain(cfg, seat, dir, with)
+                .unwrap_or_else(|e| format!("what a session here runs with is unknown: {e:#}"))
                 .lines()
                 .map(str::to_owned),
         );

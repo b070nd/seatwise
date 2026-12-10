@@ -152,6 +152,24 @@ pub fn lock(path: &Path) -> Result<Lock> {
     Ok(Lock(file))
 }
 
+/// Like `lock`, but the lock file is kept in seatwise's data folder: for files in folders seatwise doesn't own
+/// (a seat's config folder, a user's repo), where a `.lock` file next to them would be the user's clutter.
+pub fn lock_away(path: &Path) -> Result<Lock> {
+    use sha2::{Digest, Sha256};
+    let name: String = Sha256::digest(path.as_os_str().as_encoded_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    // Unit tests run without a data folder of their own: keep their locks out of the user's.
+    let dir = if cfg!(test) {
+        std::env::temp_dir().join("seatwise-test-locks")
+    } else {
+        crate::paths::data_dir().join("locks")
+    };
+    lock(&dir.join(name))
+}
+
 fn lock_file(path: &Path) -> Result<(PathBuf, fs::File)> {
     // Next to the path as given: a linked config puts no lock file into the folder the link leads to.
     parent(path)?;

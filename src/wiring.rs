@@ -83,11 +83,7 @@ fn recorded(seat: &str) -> Result<Vec<String>> {
     Ok(crate::store::read_json(&record_file(seat))?.unwrap_or_default())
 }
 
-/// Why the record of what is wired can't be read: until it can, nothing is added or removed.
-pub fn damaged(seat: &Seat) -> Option<String> {
-    recorded(&seat.name).err().map(|e| format!("{e:#}"))
-}
-
+/// Write down the servers seatwise has wired into the seat.
 fn record(seat: &str, names: &[String]) -> Result<()> {
     let f = record_file(seat);
     if names.is_empty() {
@@ -159,7 +155,7 @@ pub enum Wire {
 pub fn state(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<(String, Wire)>> {
     let want = desired(cfg, seat, exe);
     let have = present(seat)?;
-    let mine = recorded(&seat.name).unwrap_or_default();
+    let mine = recorded(&seat.name)?;
     let mut out: Vec<(String, Wire)> = want
         .iter()
         .map(|(n, w)| {

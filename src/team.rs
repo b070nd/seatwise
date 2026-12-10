@@ -178,7 +178,7 @@ pub fn explicit_seat(cfg: &Config) -> Option<&Seat> {
         return cfg.seat(&name);
     }
     let home = paths::home();
-    for var in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+    for var in crate::config::Agent::ALL.map(crate::config::Agent::home_var) {
         if let Some(d) = std::env::var_os(var) {
             let dir = crate::folders::normalize(std::path::Path::new(&d), &home);
             if let Some(s) = cfg
@@ -1172,7 +1172,10 @@ pub fn decide(
         );
     }
     let named =
-        || board::request(id).ok_or_else(|| UserError::not_found(format!("no request '{id}'")));
+        || -> Result<board::Request> {
+            Ok(board::request(id)?
+                .ok_or_else(|| UserError::not_found(format!("no request '{id}'")))?)
+        };
     named()?;
     let _held = board::lock_request(id)?;
     let mut r = named()?;
@@ -1288,14 +1291,23 @@ pub fn unattended_warning(
                     rest => rest.strip_prefix('=').map(String::from),
                 })
                 .or_else(|| opts.permission_mode.clone());
-            let mode = asked.clone().or_else(|| {
-                crate::preset::explained(cfg, seat, dir, &[])
-                    .claude?
-                    .effective
-                    .into_iter()
-                    .find(|e| e.key == "permissions.defaultMode")
-                    .and_then(|e| e.value.as_str().map(String::from))
-            });
+            let mode = match &asked {
+                Some(m) => Some(m.clone()),
+                None => match crate::preset::explained(cfg, seat, dir, &[]) {
+                    Ok(x) => x.claude.and_then(|c| {
+                        c.effective
+                            .into_iter()
+                            .find(|e| e.key == "permissions.defaultMode")
+                            .and_then(|e| e.value.as_str().map(String::from))
+                    }),
+                    Err(e) => {
+                        return Some(format!(
+                            "whether a permission mode is set is unknown: {e:#}. Pass --permission-mode acceptEdits, \
+                             or fix the file"
+                        ));
+                    }
+                },
+            };
             if matches!(
                 mode.as_deref(),
                 Some("acceptEdits" | "auto" | "bypassPermissions")
@@ -1324,10 +1336,17 @@ pub fn unattended_warning(
                     "--full-auto",
                     "--dangerously-bypass-approvals-and-sandbox",
                 ])
-                || std::fs::read_to_string(seat.config_dir().join("config.toml"))
-                    .is_ok_and(|t| t.contains("sandbox_mode"))
             {
                 return None;
+            }
+            match crate::sandbox::codex_mode(seat) {
+                Ok(Some(_)) => return None,
+                Ok(None) => {}
+                Err(e) => {
+                    return Some(format!(
+                        "whether the seat sets a sandbox mode is unknown: {e:#}"
+                    ));
+                }
             }
             Some(
                 "no sandbox mode: `codex exec` only reads unless told otherwise, so edits will fail. \
@@ -1807,5 +1826,41 @@ mod tests {
             let e = Config::parse(&format!("{base}{extra}")).unwrap_err();
             assert!(format!("{e:#}").contains(says), "{extra}: {e:#}");
         }
+    }
+
+    #[test]
+    fn a_codex_config_it_cannot_read_leaves_the_sandbox_mode_unknown() {
+        let t = tempfile::tempdir().unwrap();
+        let seat = crate::config::Seat {
+            name: "c".into(),
+            agent: crate::config::Agent::Codex,
+            config_dir: t.path().display().to_string(),
+            ..Default::default()
+        };
+        let cfg = Config {
+            seats: vec![seat.clone()],
+            ..Config::default()
+        };
+        let opts = WorkOptions {
+            once: true,
+            every: 0,
+            permission_mode: None,
+            agent_args: vec![],
+            worktree: false,
+            commit: false,
+        };
+        let warn =
+            |cfg: &Config| unattended_warning(cfg, &seat, t.path(), &opts).unwrap_or_default();
+        assert!(warn(&cfg).contains("no sandbox mode"), "{}", warn(&cfg));
+        std::fs::write(t.path().join("config.toml"), "sandbox_mode = ").unwrap();
+        let w = warn(&cfg);
+        assert!(w.contains("is unknown") && w.contains("config.toml"), "{w}");
+        assert!(!w.contains("no sandbox mode"), "{w}");
+        std::fs::write(
+            t.path().join("config.toml"),
+            "sandbox_mode = \"workspace-write\"\n",
+        )
+        .unwrap();
+        assert_eq!(unattended_warning(&cfg, &seat, t.path(), &opts), None);
     }
 }

@@ -84,9 +84,9 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
                     .with_context(|| format!("no seat for {}; pass --seat", dir.display()))?,
             };
             if json {
-                outln!("{}", seatwise::machine::explain(&cfg, seat, &dir, &with));
+                outln!("{}", seatwise::machine::explain(&cfg, seat, &dir, &with)?);
             } else {
-                out!("{}", seatwise::preset::explain(&cfg, seat, &dir, &with));
+                out!("{}", seatwise::preset::explain(&cfg, seat, &dir, &with)?);
             }
             Ok(0)
         }

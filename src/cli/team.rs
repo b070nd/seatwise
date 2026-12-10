@@ -422,9 +422,13 @@ pub(crate) fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) 
                 },
             };
             let msgs = board::unread(&who);
+            let damaged = board::damaged_mail(&who);
             let mut text = String::new();
-            if msgs.is_empty() {
+            if msgs.is_empty() && damaged.is_empty() {
                 text = format!("no unread messages for {who}\n");
+            }
+            for why in &damaged {
+                text += &format!("a message can't be read: {why}\n");
             }
             for m in &msgs {
                 text += &format!(

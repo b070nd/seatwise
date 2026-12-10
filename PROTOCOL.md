@@ -90,7 +90,7 @@ states, who moves it, and how it gets out of each one.
 | Request | pending → approved or denied → settled into config | `team`, `intent` |
 | Handoff | open → working ⇄ idle → done or closed; stopped when the process is gone. Codex: open → done or stopped, recorded by the `seat run` waiting on it | `handoff` |
 | Guard | off, warn or strict | `config`, `guard` |
-| Hooks | missing, current or stale | `claude`, `settings` |
+| Hooks | missing, current, stale, or unknown while the settings file can't be read | `claude`, `settings` |
 | Team and connector wiring | current, missing, stale, extra or taken | `wiring` |
 | Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since | `sandbox`, `settings::own` |
 | Vault grant | placeholder → stored → granted → wired | `vault`, `wiring` |

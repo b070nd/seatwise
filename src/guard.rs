@@ -34,8 +34,8 @@ pub const GUARD_VARS: [&str; 6] = [
     "SEATWISE_SEAT",
     "SEATWISE_CONFIG",
     "SEATWISE_REVEAL",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
+    Agent::Claude.home_var(),
+    Agent::Codex.home_var(),
 ];
 
 /// Why the guard says no: what is wrong and, separately, what to do about it.

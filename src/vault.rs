@@ -375,12 +375,13 @@ pub fn holder_checked(cfg: &Config, h: &str) -> Result<String> {
 
 /// Whether a seat has a value of the entry in some scope that can apply to it (its own seat or any seat), though
 /// none outside one: its sessions get it in those projects or environments only.
-pub fn scoped_for(cfg: &Config, e: &Entry, name: &str, seat: &str) -> bool {
-    let held = held_by(e, name).unwrap_or_default();
-    cfg.scopes
+pub fn scoped_for(cfg: &Config, e: &Entry, name: &str, seat: &str) -> Result<bool> {
+    let held = held_by(e, name)?;
+    Ok(cfg
+        .scopes
         .iter()
         .filter(|s| s.seat.as_deref().is_none_or(|x| x == seat))
-        .any(|s| held.contains(&s.reference))
+        .any(|s| held.contains(&s.reference)))
 }
 
 /// A holder as people read it: a scope's label, a seat, or "shared".

@@ -11,12 +11,26 @@ use crate::config::{Config, Seat};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// The seat's settings file. For a Claude Code seat, `settings.json` in its config folder.
 pub fn file(seat: &Seat) -> PathBuf {
     seat.hooks_file()
+}
+
+/// Claude Code's user settings in a config folder.
+pub fn in_config(dir: &Path) -> PathBuf {
+    dir.join("settings.json")
+}
+
+/// A project's shared settings, checked in: `.claude/settings.json`.
+pub fn project_file(root: &Path) -> PathBuf {
+    root.join(".claude").join("settings.json")
+}
+
+/// A project's local settings, not checked in: `.claude/settings.local.json`.
+pub fn local_file(root: &Path) -> PathBuf {
+    root.join(".claude").join("settings.local.json")
 }
 
 /// A settings file: `{}` only when it is missing. One that can't be read, isn't JSON or isn't a JSON object is an
@@ -27,23 +41,6 @@ pub fn read(path: &Path) -> Result<Value> {
         bail!("{} is not a JSON object; fix it first", path.display());
     }
     Ok(v)
-}
-
-/// The sole right to change a seat's settings file, among seatwise processes. The lock file is kept in seatwise's
-/// own data folder, not next to the settings: the agent would not honour it.
-fn lock(path: &Path) -> Result<crate::store::Lock> {
-    let name: String = Sha256::digest(path.as_os_str().as_encoded_bytes())
-        .iter()
-        .take(16)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    // Unit tests run without a data folder of their own: keep their locks out of the user's.
-    let dir = if cfg!(test) {
-        std::env::temp_dir().join("seatwise-test-settings-locks")
-    } else {
-        crate::paths::data_dir().join("settings")
-    };
-    crate::store::lock(&dir.join(name))
 }
 
 /// Change a seat's settings file and keep everything else in it. A missing file is only made when `create` is set.
@@ -58,7 +55,7 @@ pub fn edit(
     if !create && matches!(path.try_exists(), Ok(false)) {
         return Ok(false);
     }
-    let _lock = lock(&path)?;
+    let _lock = crate::store::lock_away(&path)?;
     let mut settings = read(&path)?;
     let before = settings.clone();
     change(&mut settings)?;
@@ -90,7 +87,7 @@ pub fn own(
     save: impl FnMut(&[Write]) -> Result<()>,
 ) -> Result<(Vec<Write>, bool)> {
     let path = file(seat);
-    let _lock = lock(&path)?;
+    let _lock = crate::store::lock_away(&path)?;
     let out = own_in(&path, writes, want, save)?;
     if out.1 {
         crate::sync::accept(seat, &cfg.track)?; // our own change is not drift

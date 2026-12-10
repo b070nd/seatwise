@@ -294,6 +294,9 @@ pub fn seat(
             (Identity::Unreadable(_), _) => "account unknown",
             (Identity::LoggedOut, _) | (Identity::SignedOut, _) => "signed out",
             (_, Health::Bad) if st.hooks == crate::claude::HookState::Stale => "hooks outdated",
+            (_, Health::Bad) if matches!(st.hooks, crate::claude::HookState::Unknown(_)) => {
+                "hooks unknown"
+            }
             (_, Health::Bad) => "hooks missing",
             (Identity::Unpinned, _) => "not pinned",
             _ => "ok",

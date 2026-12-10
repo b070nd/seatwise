@@ -132,9 +132,9 @@ impl Kept {
             .flatten()
             .collect();
         let relative = seats.iter().any(|p| p.is_relative());
-        let variables = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+        let variables = Agent::ALL
             .iter()
-            .filter_map(std::env::var_os)
+            .filter_map(|a| std::env::var_os(a.home_var()))
             .map(PathBuf::from);
         let mut roots = Vec::new();
         for dir in [
@@ -820,14 +820,15 @@ fn only_a_project(cfg: &Config, project: &Path) -> Result<()> {
     let cwd = std::env::current_dir()?;
     let resolved = |p: &Path| folders::key(&folders::normalize(p, &cwd));
     let at = folders::normalize(project, &cwd);
-    let file = resolved(&at.join(".claude/settings.local.json"));
-    let variables = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+    let file = resolved(&crate::settings::local_file(&at));
+    let variables = Agent::ALL
         .iter()
-        .filter_map(std::env::var_os)
+        .filter_map(|a| std::env::var_os(a.home_var()))
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    let own = [home.join(".claude"), home.join(".codex")]
-        .into_iter()
+    let own = Agent::ALL
+        .iter()
+        .map(|a| home.join(a.default_dir()))
         .chain(cfg.seats.iter().map(Seat::config_dir))
         .chain(variables)
         .any(|dir| {
@@ -846,7 +847,7 @@ fn only_a_project(cfg: &Config, project: &Path) -> Result<()> {
 /// Look at a project's `.claude/settings.local.json`.
 pub fn prune_plan(cfg: &Config, project: &Path) -> Result<Prune> {
     only_a_project(cfg, project)?;
-    read_plan(project.join(".claude/settings.local.json"))
+    read_plan(crate::settings::local_file(project))
 }
 
 fn read_plan(file: PathBuf) -> Result<Prune> {

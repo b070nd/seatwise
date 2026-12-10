@@ -327,9 +327,13 @@ pub fn call(
             if !peek {
                 mail.clone_from(&msgs);
             }
+            let damaged = board::damaged_mail(seat);
             let mut out = String::new();
-            if msgs.is_empty() {
+            if msgs.is_empty() && damaged.is_empty() {
                 out += "No unread messages.\n";
+            }
+            for why in &damaged {
+                out += &format!("A message can't be read: {why}\n");
             }
             for m in &msgs {
                 out += &format!(

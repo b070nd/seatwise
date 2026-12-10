@@ -195,12 +195,12 @@ fn plugin_dirs(config_dir: &Path, enabled: &[&Value]) -> anyhow::Result<Vec<Path
 /// The Skills a session of this seat would list in `project` (or anywhere, without one): the seat's own, its
 /// enabled plugins', and the project's. A settings file or the plugin list that can't be read is an error naming it.
 pub fn skills(config_dir: &Path, project: Option<&Path>) -> anyhow::Result<Vec<Skill>> {
-    let user = read_json(&config_dir.join("settings.json"))?;
+    let user = read_json(&crate::settings::in_config(config_dir))?;
     let mut enabled = vec![&user["enabledPlugins"]];
     let (shared, local) = match project {
         Some(root) => (
-            read_json(&root.join(".claude/settings.json"))?,
-            read_json(&root.join(".claude/settings.local.json"))?,
+            read_json(&crate::settings::project_file(root))?,
+            read_json(&crate::settings::local_file(root))?,
         ),
         None => (Value::Null, Value::Null),
     };
@@ -221,7 +221,7 @@ pub fn skills(config_dir: &Path, project: Option<&Path>) -> anyhow::Result<Vec<S
 
 /// The seat's own value as a person reads it: `0.02 of the context (settings.json)`, or Claude Code's default.
 pub fn label(config_dir: &Path) -> String {
-    let user = match read_json(&config_dir.join("settings.json")) {
+    let user = match read_json(&crate::settings::in_config(config_dir)) {
         Ok(v) => v,
         Err(e) => return format!("unknown: {e:#}"),
     };
