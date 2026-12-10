@@ -419,17 +419,11 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
                 Some("session") => Some(seatwise::config::Apply::Session),
                 Some("project") => Some(seatwise::config::Apply::Project),
                 Some(other) => bail!("--apply must be session or project, not {other}"),
-                None if terminal && preset != "none" => {
-                    let a = ask(&format!(
-                        "Apply it per session (passed at start, nothing written) or into the project's .claude/settings.local.json? [session/project, default {}]",
-                        cfg.preset_apply.as_str()
-                    ))?;
-                    match a.as_str() {
-                        "project" => Some(seatwise::config::Apply::Project),
-                        "session" => Some(seatwise::config::Apply::Session),
-                        _ => None,
-                    }
-                }
+                None if terminal && preset != "none" => seatwise::wizard::ask_apply(
+                    &mut std::io::stdin().lock(),
+                    &mut std::io::stderr(),
+                    cfg.preset_apply,
+                )?,
                 None => None,
             };
             let group = seatwise::config::Group {

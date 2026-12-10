@@ -83,6 +83,8 @@ hooks at once.
   were: a seat turned `strict` had no hooks until its next `seat run`, `seat install-hooks` or `seat doctor --fix`.
   Settling after a config change now installs, refreshes or removes them too. A seat whose settings file can't be
   read is named in a note and left as it is; `seat run` still refuses to start it when it is `strict`.
+- `seat group add` took any answer to its apply question other than `session` or `project` (say,
+  `session/project`) as the default, without saying so. It now asks again, and refuses when the input ends there.
 
 ## [0.18.1] - 2026-12-08
 A process list or an account file that can't be read now counts as unknown instead of empty or signed out, a task's

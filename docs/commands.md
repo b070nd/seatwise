@@ -647,13 +647,13 @@ seat run --home acme
 
 | Command | What it does |
 |---|---|
-| `seat preset list` / `seat preset show <name>` | Every preset (the built-in `explore`, `build`, `review` and `quick`, and your own), and one preset's resolved settings |
+| `seat preset list` / `seat preset show <name>` | Every preset (the built-in `explore`, `build`, `review`, `quick` and `housekeeping`, and your own), and one preset's resolved settings |
 | `seat preset new <name> [--from p] [--description d]` | Builds a preset step by step; only valid choices are taken |
 | `seat preset edit <name>` | Changes one the same way, keeping comments in the config |
 | `seat preset set <name> <key> <value>` / `seat preset unset <name> <key>` | Changes one setting or environment variable; refused when Claude Code wouldn't take it there |
 | `seat preset profiles <name> [profiles]...` | The usage profiles a preset builds on, in order; none clears them |
 | `seat preset options <name> [words]... [--experimental]` | What the preset can take now, with values |
-| `seat group add [path] [--name n] [--preset p\|none] [--apply session\|project] [--sources user,local]` | Gives a folder a preset. On a terminal it asks for what isn't given |
+| `seat group add [path] [--name n] [--preset p\|none] [--apply session\|project] [--sources user,local]` | Gives a folder a preset. On a terminal it asks for what isn't given; an answer it doesn't know is asked again, and Enter takes the default |
 | `seat group list` / `seat group remove <name>` | Folder groups |
 | `seat group check [on\|off\|inherit] [--group n] [--output quiet\|summary\|full]` | The start-up check in a group's folders; without a state, what the group sets |
 | `seat settings search [words]... [--experimental] [--env] [--all]` | Every Claude Code setting and environment variable, from the settings catalog |
