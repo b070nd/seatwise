@@ -7,16 +7,20 @@ use crate::draft::Draft;
 use anyhow::{Result, bail};
 use std::io::{BufRead, Write};
 
-/// How a folder group's preset arrives, asked at the terminal. An empty answer is `None` (the config's default); an
-/// answer that is neither `session` nor `project` is asked again, never taken as the default.
+/// How a folder group's preset arrives, asked at the terminal in plain words. An empty answer is `None` (the config's
+/// default); an answer that is none of the choices is asked again, never taken as the default.
 pub fn ask_apply(
     input: &mut impl BufRead,
     out: &mut impl Write,
     default: Apply,
 ) -> Result<Option<Apply>> {
+    let mark = |a: Apply| if a == default { "  (Enter)" } else { "" };
     let prompt = format!(
-        "Apply it per session (passed at start, nothing written) or into the project's .claude/settings.local.json? [session/project, default {}] ",
-        default.as_str()
+        "Which sessions in this folder get the preset?\n  \
+         1) session  only the ones `seat run` starts; nothing is written{}\n  \
+         2) project  every one, the desktop app and a plain `claude` too: written to .claude/settings.local.json{}\n> ",
+        mark(Apply::Session),
+        mark(Apply::Project)
     );
     let mut answered = false;
     loop {
@@ -28,13 +32,13 @@ pub fn ask_apply(
         };
         match a.to_ascii_lowercase().as_str() {
             "" => return Ok(None),
-            "session" => return Ok(Some(Apply::Session)),
-            "project" => return Ok(Some(Apply::Project)),
+            "1" | "session" => return Ok(Some(Apply::Session)),
+            "2" | "project" => return Ok(Some(Apply::Project)),
             _ => {
                 answered = true;
                 writeln!(
                     out,
-                    "'{a}' isn't an answer: type session or project, or just Enter for {}",
+                    "'{a}' isn't one of the choices: type 1 or 2, or Enter for {}",
                     default.as_str()
                 )?;
             }
@@ -249,8 +253,8 @@ mod tests {
     fn an_apply_answer_it_does_not_know_is_asked_again() {
         let (got, out) = apply_from("session/project\nproject\n");
         assert_eq!(got, Some(Apply::Project));
-        assert!(out.contains("session or project"), "{out}");
-        assert_eq!(out.matches("[session/project").count(), 2, "{out}");
+        assert!(out.contains("isn't one of the choices"), "{out}");
+        assert_eq!(out.matches("Which sessions").count(), 2, "{out}");
     }
 
     #[test]
@@ -259,6 +263,8 @@ mod tests {
         assert_eq!(apply_from("").0, None);
         assert_eq!(apply_from("Session\n").0, Some(Apply::Session));
         assert_eq!(apply_from(" project \n").0, Some(Apply::Project));
+        assert_eq!(apply_from("2\n").0, Some(Apply::Project));
+        assert_eq!(apply_from("1\n").0, Some(Apply::Session));
     }
 
     #[test]

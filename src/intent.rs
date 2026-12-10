@@ -606,6 +606,9 @@ pub fn settle(cfg: &Config, exe: &Path) -> Settled {
         let one = settle_seat(cfg, seat, exe);
         out.absorb(one);
     }
+    // Presets applied into projects: written now, so the desktop app sees them before the next `seat run`.
+    let (notes, failed) = crate::preset::settle_projects(cfg);
+    out.absorb(Settled { notes, failed });
     out
 }
 

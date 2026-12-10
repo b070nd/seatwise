@@ -109,12 +109,17 @@ to its parent.
 Each group chooses how its preset arrives (`apply`, default `preset_apply`):
 - `session`: passed as `--settings` when seatwise starts the session. Nothing on disk changes, and `--settings` outranks
   the project's files.
-- `project`: written into `.claude/settings.local.json` on start, so a plain `claude` gets it too. Lists there (such
-  as permission rules) get the preset's items added. seatwise keeps a record of what it changed. Once the preset no
-  longer applies as `project` to the folder it was written for (group removed, disabled or set to `none` or `session`),
-  the next `seat run` with a Claude Code seat in that project takes it back: what it added goes, what it replaced
-  comes back, and a value you changed since stays. Until that start the file keeps it. Presets written by seatwise
-  0.18.0 or older aren't on record and stay.
+- `project`: written into `.claude/settings.local.json`, so the desktop app and a plain `claude` get it too. In a
+  group folder that is a git project it is written as soon as the config changes (`seat group add`, `seat group set`,
+  the TUI); in any other folder, at the first `seat run` there. Lists there (such as permission rules) get the
+  preset's items added. seatwise keeps a record of what it changed. Once the preset no longer applies as `project` to
+  the folder it was written for (group removed, disabled or set to `none` or `session`), the next config change or
+  `seat run` there takes it back: what it added goes, what it replaced comes back, and a value you changed since
+  stays. Presets written by seatwise 0.18.0 or older aren't on record and stay.
+
+Which to pick: `project` if you open the folder in the desktop app or with a plain `claude`; `session` if every session
+there starts with `seat run` and you want nothing written into the project. Change it later with
+`seat group set <name> --apply session|project`.
 
 `sources = ["user", "local"]` loads only those layers (Claude Code's `--setting-sources`), so a project's committed
 `settings.json` can't change how your sessions run. `seat explain` prints the layers in order and, for every value,

@@ -60,7 +60,17 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 );
             }
             outln!("pointers written to {}", agents.display());
-            outln!("start there: seat run --home {}", seat.name);
+            let shown = paths::contract(&dir);
+            outln!("next:");
+            outln!(
+                "  start a session there:  seat run --home {}  (or open {shown} in the seat's desktop app)",
+                seat.name
+            );
+            outln!(
+                "  optional, a preset for it (model, effort, what is asked first), e.g. for chores on this computer:"
+            );
+            outln!("    seat group add {shown} --preset housekeeping --apply project");
+            outln!("    (see them all: seat preset list; change it later: seat group set)");
             Ok(0)
         }
         Cmd::Home(HomeCmd::Sync { seats }) => {
