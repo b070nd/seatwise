@@ -762,7 +762,7 @@ fn strict_seat_puts_its_hooks_back_or_does_not_start() {
     let _ = fs::remove_file(&settings);
     let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
     assert!(
-        t.contains("guard hooks were missing") && t.contains("SEAT=a"),
+        t.contains("guard hooks installed") && t.contains("SEAT=a"),
         "{t}"
     );
     let v = fs::read_to_string(&settings).unwrap();
@@ -1221,7 +1221,7 @@ fn a_strict_claude_seat_asks_for_a_failing_hook_to_block_and_checks_mcp_tools() 
     )
     .unwrap();
     let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
-    assert!(t.contains("outdated"), "{t}");
+    assert!(t.contains("guard hooks refreshed"), "{t}");
     let v = installed();
     assert!(
         v["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"].is_null(),
@@ -3020,6 +3020,45 @@ fn sentinel_knows_a_project_was_used_after_its_transcripts_are_gone() {
     );
 }
 
+/// The sentinel judges a project by its settings files. One that can't be parsed is named, not read as empty: an
+/// empty settings.local.json would say a preset drifted and that MCP servers already turned off are unused.
+#[test]
+fn sentinel_names_a_damaged_settings_file_instead_of_judging_it_empty() {
+    let e = setup();
+    let proj = e.home.join("proj-a");
+    fs::create_dir_all(proj.join(".git")).unwrap();
+    fs::create_dir_all(proj.join(".claude/skills/one")).unwrap();
+    fs::write(
+        proj.join(".claude/skills/one/SKILL.md"),
+        "---\nname: one\ndescription: d\n---\n",
+    )
+    .unwrap();
+    fs::write(proj.join(".claude/settings.local.json"), "{ not json").unwrap();
+    let name: String = proj
+        .display()
+        .to_string()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = e.home.join(".seat-a/projects").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let line = serde_json::json!({ "cwd": proj });
+    fs::write(dir.join("s.jsonl"), format!("{{}}\n{line}\n")).unwrap();
+    // The seat's plugin list, damaged too: the seat's Skill listing can't be counted.
+    fs::create_dir_all(e.home.join(".seat-a/plugins")).unwrap();
+    fs::write(
+        e.home.join(".seat-a/plugins/installed_plugins.json"),
+        "{ not json",
+    )
+    .unwrap();
+    let t = ok(&e.seat("", &["sentinel"]).output().unwrap());
+    assert!(t.contains("[unreadable] ~/proj-a"), "{t}");
+    assert!(t.contains("settings.local.json is damaged"), "{t}");
+    assert!(t.contains("[unreadable] seat a"), "{t}");
+    assert!(t.contains("installed_plugins.json is damaged"), "{t}");
+    assert!(!t.contains("[allow-list] ~/proj-a"), "{t}");
+}
+
 #[cfg(unix)]
 #[test]
 fn clean_project_prunes_a_piled_up_allow_list_and_keeps_the_rest() {
@@ -3634,6 +3673,40 @@ fn a_process_list_the_system_refuses_is_not_an_empty_one() {
     }
     let (ok, t) = refused(nothing, &["ps"]);
     assert!(!ok && t.contains("process list"), "{t}");
+}
+
+/// Opening the desktop app is a start: the seat is brought in line by the same steps as `seat run` (guard hooks,
+/// shared files), and a guarded seat whose hooks can't be put back is not opened.
+#[test]
+fn desktop_brings_the_seat_in_line_like_a_run() {
+    let e = setup();
+    let cfg = read(&e.config).replace(
+        "org_uuid = \"org-a\"",
+        "org_uuid = \"org-a\"\n        share = [\"skills/s1\"]",
+    );
+    fs::write(&e.config, cfg).unwrap();
+    fs::create_dir_all(e.home.join("shared/skills/s1")).unwrap();
+    fs::write(e.home.join("shared/skills/s1/SKILL.md"), "v1").unwrap();
+    let settings = e.home.join(".seat-a/settings.json");
+    let _ = fs::remove_file(&settings);
+    let desktop = || {
+        e.seat("", &["desktop", "a"])
+            .env("SEATWISE_OPEN", &e.fake_claude)
+            .output()
+            .unwrap()
+    };
+    let t = ok(&desktop());
+    assert!(t.contains("ARGS=-n -a"), "{t}");
+    assert!(t.contains("guard hooks installed"), "{t}");
+    let v = fs::read_to_string(&settings).unwrap();
+    assert!(v.contains("hook tool a --contract"), "{v}");
+    assert_eq!(read(&e.home.join(".seat-a/skills/s1/SKILL.md")), "v1");
+    // Hooks can't be written (settings.json isn't JSON): a strict seat's app is not opened.
+    fs::write(&settings, "{ not json").unwrap();
+    let out = desktop();
+    let t = text(&out);
+    assert!(!out.status.success() && !t.contains("ARGS="), "{t}");
+    assert!(t.contains("couldn't be put back"), "{t}");
 }
 
 #[test]

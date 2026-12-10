@@ -27,7 +27,7 @@ const RECENT_SESSIONS: usize = 20;
 /// MCP servers are only judged unused after at least this many sessions.
 const MIN_SESSIONS: usize = 3;
 
-pub const RULES: [(&str, &str); 6] = [
+pub const RULES: [(&str, &str); 7] = [
     (
         "plan-fit",
         "a seat's settings or a group's preset uses Opus on a plan with small limits",
@@ -52,6 +52,11 @@ pub const RULES: [(&str, &str); 6] = [
         "skill-listing-budget",
         "Skill descriptions that likely don't fit the Skill listing's share of the context, a share set unusually \
          high, or a skillListingBudgetFraction that isn't valid",
+    ),
+    (
+        "unreadable",
+        "a settings file, .mcp.json or the plugin list that a check reads but can't be parsed (the checks that read \
+         it are skipped)",
     ),
 ];
 
@@ -166,8 +171,15 @@ impl Scope {
     }
 }
 
-fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+/// A file a check reads that can't be read or parsed: named, and the checks that read it are skipped. Judging it as
+/// empty would only guess (a preset drifted, servers already turned off unused).
+fn unreadable(scope: Scope, e: &anyhow::Error) -> Finding {
+    Finding {
+        rule: "unreadable",
+        scope,
+        message: format!("{e:#}"),
+        fix: "the checks that read it are skipped until it can be read".into(),
+    }
 }
 
 /// Opus as the main model (not `opusplan`, which only plans with it).
@@ -236,12 +248,18 @@ pub fn check_seat(cfg: &Config, seat: &Seat) -> Vec<Finding> {
         }
     }
     out.extend(allow_list(&user, Scope::Seat(n.clone()), &shown));
-    let skills = crate::listing::skills(&seat.config_dir(), None);
+    let skills = match crate::listing::skills(&seat.config_dir(), None) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            out.push(unreadable(Scope::Seat(n.clone()), &e));
+            None
+        }
+    };
     out.extend(skill_budget(
         &crate::listing::Budget::of(&user),
         true,
         &shown,
-        Some(&skills),
+        skills.as_deref(),
         crate::listing::desc_cap(&user),
         Scope::Seat(n.clone()),
         &|f| match crate::plan::skill_profile(f) {
@@ -366,7 +384,8 @@ fn project_skill_budget(
     if !own_skills && !by_project {
         return vec![];
     }
-    let skills = crate::listing::skills(&seat.config_dir(), Some(root));
+    // Can't be read: `check_seat` or `check_project` names the file, and the fit is left unjudged here.
+    let skills = crate::listing::skills(&seat.config_dir(), Some(root)).ok();
     let set_in = match &from {
         Some(l) => format!("the {l} layer"),
         None => "nothing".into(),
@@ -386,7 +405,7 @@ fn project_skill_budget(
         &budget,
         by_project,
         &set_in,
-        Some(&skills),
+        skills.as_deref(),
         desc_cap,
         Scope::Project(root.to_path_buf()),
         &raise,
@@ -417,13 +436,22 @@ pub fn check_project(cfg: &Config, seat: &Seat, root: &Path) -> Vec<Finding> {
         });
     }
 
-    let local = read_json(&root.join(".claude/settings.local.json")).unwrap_or_default();
-    let shared = read_json(&root.join(".claude/settings.json")).unwrap_or_default();
-    if let Some(servers) = read_json(&root.join(".mcp.json")).and_then(|v| {
-        v["mcpServers"]
+    let read =
+        |f: &str| crate::store::read_json::<Value>(&root.join(f)).map(Option::unwrap_or_default);
+    let local = read(".claude/settings.local.json");
+    let shared = read(".claude/settings.json");
+    let mcp = read(".mcp.json");
+    for e in [&local, &shared, &mcp]
+        .into_iter()
+        .filter_map(|r| r.as_ref().err())
+    {
+        out.push(unreadable(scope(), e));
+    }
+    if let (Ok(local), Ok(mcp)) = (&local, &mcp)
+        && let Some(servers) = mcp["mcpServers"]
             .as_object()
             .map(|o| o.keys().cloned().collect::<Vec<_>>())
-    }) {
+    {
         let disabled: Vec<&str> = local["disabledMcpjsonServers"]
             .as_array()
             .into_iter()
@@ -460,6 +488,9 @@ pub fn check_project(cfg: &Config, seat: &Seat, root: &Path) -> Vec<Finding> {
         }
     }
 
+    let (Ok(local), Ok(shared)) = (local, shared) else {
+        return out;
+    };
     out.extend(allow_list(&local, scope(), ".claude/settings.local.json"));
 
     let r = preset::resolve(cfg, seat, root);

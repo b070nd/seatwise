@@ -2,8 +2,8 @@
 
 use crate::config::{Agent, Config, Enforcement, Owner, Seat};
 use crate::folders::{normalize, owner_of};
-use crate::{claude, guard, paths, share, sync};
 use crate::{err, errln};
+use crate::{guard, paths};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::io::IsTerminal;
@@ -94,38 +94,16 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         };
         apply(org_level, guard::check_account(seat, None))?;
     }
-    // After the drift report, so a settings.json changed from outside is still reported.
-    for note in sync::reconcile(seat, &cfg.track)? {
-        note_line(&note);
-    }
-    if !probe_only && cfg.enforcement_of(seat) != Enforcement::Off {
-        ensure_hooks(cfg, seat)?;
-    }
-    if !probe_only {
-        // The team tools and the vault connectors granted to the seat; a failure is said, the start goes on.
-        match std::env::current_exe()
-            .map_err(anyhow::Error::from)
-            .and_then(|exe| crate::wiring::ensure(cfg, seat, &exe))
-        {
-            Ok(notes) => notes.iter().for_each(|n| note_line(n)),
-            Err(e) => note_line(&format!("team wiring not updated: {e:#}")),
-        }
-    }
-    for note in share::apply(cfg, seat)? {
-        note_line(&note);
-    }
-    for note in crate::home::apply_skills(seat)? {
-        note_line(&note);
-    }
-    if let Some(change) = crate::compact::enforce(cfg, seat)? {
-        note_line(&change.note(&seat.hooks_file().display().to_string()));
-    }
-    // A seat that should run sandboxed doesn't start without its sandbox in place (fails closed).
-    if let Some(note) = crate::sandbox::enforce(cfg, seat)
-        .with_context(|| format!("seat '{}': sandbox not set, so not started", seat.name))?
-    {
-        note_line(&note);
-    }
+    // After the drift report, so a settings.json changed from outside is still reported. The same steps as a config
+    // change and the desktop app; here a guarded seat without its hooks or a seat without its sandbox stops.
+    let occasion = if probe_only {
+        crate::intent::Occasion::Probe
+    } else {
+        crate::intent::Occasion::Start
+    };
+    crate::intent::prepare_start(cfg, seat, &std::env::current_exe()?, occasion, &mut |n| {
+        note_line(&n)
+    })?;
 
     crate::sentinel::on_start(cfg, seat, &cwd);
     let mut checked = Vec::new();
@@ -321,55 +299,6 @@ fn wait(mut cmd: Command) -> Result<i32> {
     #[cfg(not(unix))]
     let signal = None;
     Ok(status.code().or(signal).unwrap_or(1))
-}
-
-/// A guarded seat starts only with its hooks in place: missing or outdated ones (another binary, seat name or hook
-/// contract) are put back first. A strict seat whose hooks can't be put back doesn't start (fails closed).
-fn ensure_hooks(cfg: &Config, seat: &Seat) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let before = claude::hook_state(cfg, seat, &exe);
-    if before == claude::HookState::Current {
-        return Ok(());
-    }
-    let repaired = claude::install_hooks(cfg, seat, &exe)
-        .map(|_| claude::hook_state(cfg, seat, &exe) == claude::HookState::Current);
-    match repaired {
-        Ok(true) => {
-            note_line(&format!(
-                "guard hooks were {}; put back in {}",
-                if before == claude::HookState::Missing {
-                    "missing"
-                } else {
-                    "outdated"
-                },
-                seat.hooks_file().display()
-            ));
-            Ok(())
-        }
-        failed => {
-            let why = match failed {
-                Err(e) => format!("{e:#}"),
-                Ok(_) => "they still don't match after installing".into(),
-            };
-            let refusal = guard::Refusal {
-                message: format!(
-                    "seat '{}' is guarded, but its hooks are {} and couldn't be put back ({why}).",
-                    seat.name,
-                    if before == claude::HookState::Missing {
-                        "missing"
-                    } else {
-                        "outdated"
-                    },
-                ),
-                resolution: Some(format!(
-                    "Fix {}, then: seat install-hooks {}",
-                    seat.hooks_file().display(),
-                    seat.name
-                )),
-            };
-            apply(cfg.enforcement_of(seat), Err(refusal))
-        }
-    }
 }
 
 /// Whether a variable from the environment seatwise was started in may reach the agent. Logins and identities

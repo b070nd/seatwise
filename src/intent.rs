@@ -3,7 +3,8 @@
 //!
 //! An intent either changes the config ([`Effect::Config`]: staged in a [`ConfigFile`], written on save) or acts
 //! now ([`Effect::Now`]: the board, the keychain). [`edit`] makes a config intent's change, [`now`] carries out the
-//! other kind, and [`settle`] brings the seats in line after the config is written (team wiring, sandboxes).
+//! other kind, and [`settle`] brings the seats in line after the config is written (guard hooks, team wiring, shared
+//! files, sandboxes). [`prepare_start`] runs the same steps before `seat run` or the desktop app starts a seat.
 //! [`commit`] does all of it at once, for the command line.
 
 use crate::config::{Agent, Config, Enforcement, Seat};
@@ -598,8 +599,8 @@ pub fn now(cfg: &Config, i: &Intent, ctx: &Ctx) -> Result<String> {
     }
 }
 
-/// After the config is written: put each seat's guard hooks, sandbox and team wiring in line with it. Returns what changed
-/// (a seat that couldn't be brought in line is said too).
+/// After the config is written: put each seat in line with it (the steps of [`line_up`]), then the presets applied into
+/// projects. Returns what changed (a seat that couldn't be brought in line is said too).
 pub fn settle(cfg: &Config, exe: &Path) -> Settled {
     let mut out = Settled::default();
     for seat in &cfg.seats {
@@ -612,48 +613,194 @@ pub fn settle(cfg: &Config, exe: &Path) -> Settled {
     out
 }
 
-/// [`settle`] for one seat: the one place that knows which steps keep a seat in line with the config.
+/// Why a seat is brought in line. The steps are the same; what a failure does differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Occasion {
+    /// After a config change, for every seat: a failure is said, and one seat's doesn't stop another's.
+    Change,
+    /// Before a session or the desktop app starts on the seat. A guarded seat whose hooks can't be put back (strict)
+    /// or a seat without its sandbox doesn't start; settings drift since the last start is reported.
+    Start,
+    /// Before `claude --version` or `--help`, which start no session: a start without the guard hooks and tool
+    /// wiring.
+    Probe,
+}
+
+/// [`settle`] for one seat, after a config change.
 pub fn settle_seat(cfg: &Config, seat: &Seat, exe: &Path) -> Settled {
     let mut out = Settled::default();
-    // Enforcement changed (in the TUI, or by hand): hooks go in, are refreshed, or come out. Without this a seat
-    // turned strict stayed unguarded until its next `seat run`.
+    let mut notes = Vec::new();
+    match line_up(cfg, seat, exe, Occasion::Change, &mut |n| notes.push(n)) {
+        Ok(failed) => out.failed = failed,
+        Err(e) => out.failed.push(format!("seat '{}': {e:#}", seat.name)),
+    }
+    out.notes = notes;
+    out
+}
+
+/// Bring a seat in line before it starts (`seat run`, the desktop app). Each note goes to `say` as it happens, so
+/// none is lost when a later step stops the start; an error means the seat must not start.
+pub fn prepare_start(
+    cfg: &Config,
+    seat: &Seat,
+    exe: &Path,
+    occasion: Occasion,
+    say: &mut dyn FnMut(String),
+) -> Result<()> {
+    debug_assert_ne!(occasion, Occasion::Change);
+    line_up(cfg, seat, exe, occasion, say).map(|_| ())
+}
+
+/// The one list of steps that keeps a seat in line with the config. Returns what failed at a change; at a start a
+/// failure that matters is the error.
+fn line_up(
+    cfg: &Config,
+    seat: &Seat,
+    exe: &Path,
+    occasion: Occasion,
+    say: &mut dyn FnMut(String),
+) -> Result<Vec<String>> {
+    let starting = occasion != Occasion::Change;
+    let name = &seat.name;
+    let mut failed = Vec::new();
+    // A step whose failure stops a start, and is said at a change.
+    let step = |what: &str,
+                r: Result<Vec<String>>,
+                say: &mut dyn FnMut(String),
+                failed: &mut Vec<String>| {
+        match r {
+            Ok(notes) => notes.into_iter().for_each(&mut *say),
+            Err(e) if starting => return Err(e.context(format!("seat '{name}': {what}"))),
+            Err(e) => failed.push(format!("seat '{name}': {what}: {e:#}")),
+        }
+        Ok(())
+    };
+    // First, so the writes below aren't taken for hand edits; reported against the last start, so only at one.
+    if starting {
+        step(
+            "settings snapshot not compared",
+            crate::sync::reconcile(seat, &cfg.track),
+            say,
+            &mut failed,
+        )?;
+    }
+    if occasion != Occasion::Probe {
+        hooks(cfg, seat, exe, starting, say)?;
+        // The team tools and the vault connectors granted to the seat; a failure is said, a start goes on.
+        match crate::wiring::ensure(cfg, seat, exe) {
+            Ok(notes) => notes.into_iter().for_each(&mut *say),
+            Err(e) if starting => say(format!("team wiring not updated: {e:#}")),
+            Err(e) => failed.push(format!("seat '{name}': team wiring not updated: {e:#}")),
+        }
+    }
+    step(
+        "shared files not copied",
+        crate::share::apply(cfg, seat),
+        say,
+        &mut failed,
+    )?;
+    step(
+        "home repo skills not copied",
+        crate::home::apply_skills(seat),
+        say,
+        &mut failed,
+    )?;
+    let file = seat.hooks_file().display().to_string();
+    step(
+        "compaction window not set",
+        crate::compact::enforce(cfg, seat).map(|c| c.map(|c| c.note(&file)).into_iter().collect()),
+        say,
+        &mut failed,
+    )?;
+    // A seat that should run sandboxed doesn't start without its sandbox in place (fails closed).
+    step(
+        if starting {
+            "sandbox not set, so not started"
+        } else {
+            "sandbox not set"
+        },
+        crate::sandbox::enforce(cfg, seat).map(|n| {
+            n.map(|n| format!("seat '{name}': {n}"))
+                .into_iter()
+                .collect()
+        }),
+        say,
+        &mut failed,
+    )?;
+    Ok(failed)
+}
+
+/// Guard hooks in, refreshed, or out, as the seat's enforcement says. At a start a guarded seat needs them current:
+/// if they can't be put back, a strict seat doesn't start and a warned one is told.
+fn hooks(
+    cfg: &Config,
+    seat: &Seat,
+    exe: &Path,
+    starting: bool,
+    say: &mut dyn FnMut(String),
+) -> Result<()> {
+    use crate::claude::HookState;
+    let level = cfg.enforcement_of(seat);
     let before = crate::claude::hook_state(cfg, seat, exe);
-    match crate::claude::install_hooks(cfg, seat, exe) {
-        Ok(on) => {
-            let after = crate::claude::hook_state(cfg, seat, exe);
+    if before == HookState::Current && level != Enforcement::Off {
+        return Ok(());
+    }
+    let done = crate::claude::install_hooks(cfg, seat, exe).and_then(|on| {
+        let after = crate::claude::hook_state(cfg, seat, exe);
+        if on && after != HookState::Current {
+            anyhow::bail!("they still don't match after installing");
+        }
+        Ok((on, after))
+    });
+    let why = match done {
+        Ok((on, after)) => {
             if after != before {
                 let what = match (on, before) {
                     (false, _) => "removed",
-                    (true, crate::claude::HookState::Missing) => "installed",
+                    (true, HookState::Missing) => "installed",
                     (true, _) => "refreshed",
                 };
-                out.notes
-                    .push(format!("seat '{}': guard hooks {what}", seat.name));
+                say(format!(
+                    "seat '{}': guard hooks {what} in {}",
+                    seat.name,
+                    seat.hooks_file().display()
+                ));
             }
+            return Ok(());
         }
+        Err(e) => format!("{e:#}"),
+    };
+    if !starting || level == Enforcement::Off {
         // Said, not failed: settling runs after every config change, for every seat, and one seat's damaged
-        // settings file must not fail a change to another. `seat run` stays the gate: it refuses to start a
-        // guarded seat whose hooks it can't put back.
-        Err(e) => out.notes.push(format!(
-            "seat '{}': guard hooks not updated ({e:#}); `seat run {}` puts them back or refuses to start",
+        // settings file must not fail a change to another. A start stays the gate.
+        say(format!(
+            "seat '{}': guard hooks not updated ({why}); `seat run {}` puts them back or refuses to start",
             seat.name, seat.name
-        )),
+        ));
+        return Ok(());
     }
-    match crate::sandbox::enforce(cfg, seat) {
-        Ok(Some(n)) => out.notes.push(format!("seat '{}': {n}", seat.name)),
-        Ok(None) => {}
-        Err(e) => out
-            .failed
-            .push(format!("seat '{}': sandbox not set: {e:#}", seat.name)),
-    }
-    match crate::wiring::ensure(cfg, seat, exe) {
-        Ok(n) => out.notes.extend(n),
-        Err(e) => out.failed.push(format!(
-            "seat '{}': team wiring not updated: {e:#}",
+    let refusal = crate::guard::Refusal {
+        message: format!(
+            "seat '{}' is guarded, but its hooks are {} and couldn't be put back ({why}).",
+            seat.name,
+            if before == HookState::Missing {
+                "missing"
+            } else {
+                "outdated"
+            },
+        ),
+        resolution: Some(format!(
+            "Fix {}, then: seat install-hooks {}",
+            seat.hooks_file().display(),
             seat.name
         )),
+    };
+    crate::runlog::line(&format!("guard ({level:?}): {refusal}"));
+    if level == Enforcement::Strict {
+        return Err(crate::error::UserError::from(refusal).into());
     }
-    out
+    say(format!("warning: {refusal}"));
+    Ok(())
 }
 
 /// What settling changed on the seats, and what it couldn't.

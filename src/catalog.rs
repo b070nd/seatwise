@@ -684,6 +684,33 @@ mod tests {
         );
     }
 
+    /// The other way round: a key the docs dropped is caught here, not by a user who sets it. An entry from the
+    /// changelog only (`checked = false`) or a deprecated old name is exempt.
+    #[test]
+    fn every_checked_catalog_key_is_still_documented() {
+        let list: std::collections::HashSet<&str> = include_str!("../catalog/claude-code-keys.txt")
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .collect();
+        let gone: Vec<String> = CATALOG
+            .entries
+            .iter()
+            .filter(|e| e.checked && !e.deprecated())
+            .map(|e| {
+                let kind = match e.kind() {
+                    Kind::Setting => "setting",
+                    Kind::Env => "env",
+                };
+                format!("{kind} {}", e.name)
+            })
+            .filter(|l| !list.contains(l.as_str()))
+            .collect();
+        assert!(
+            gone.is_empty(),
+            "in catalog/claude-code.toml but no longer documented (mark it deprecated, removed or checked = false): {gone:#?}"
+        );
+    }
+
     #[test]
     fn plugin_only_customization_takes_true_or_a_list_of_surfaces() {
         for v in [json!(true), json!(["skills", "hooks"])] {

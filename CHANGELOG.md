@@ -47,6 +47,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   shape is named as an error and left as it is. Before, seatwise showed every tool server as missing,
   `seat clean` saw no projects, and the seat could read as signed out. A damaged `installed_plugins.json` is named
   too.
+- `seat sentinel` and the TUI's skills line name a settings file, `.mcp.json` or plugin list that can't be parsed
+  (new rule `unreadable`) and skip the checks that read it. Before, a damaged file read as empty: no allow-list, no
+  servers, no plugin skills.
 - Taking a sandbox level back restores the values it replaced in `settings.json`, unless they were changed since.
 
 ### Changed
@@ -63,6 +66,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   compact window, sandbox, plan, presets, statusline, skills) merges the same way, deep at every level.
 - `ANTHROPIC_PROFILE` no longer passes from your shell into a seat's session.
 - `seat session move` records a move before it makes the copy visible, and undoes the copy when that fails.
+- Opening the desktop app on a seat brings the seat in line by the same steps as `seat run`: guard hooks, shared
+  files and home skills too, and a strict seat whose hooks can't be put back is not opened. A config change now also
+  copies the shared files and home skills and sets the compact window. Guard hooks in desktop sessions have not been
+  seen working live yet.
+- `DISABLE_BUG_COMMAND` is flagged as the old name of `DISABLE_FEEDBACK_COMMAND`. The catalog is now also checked
+  the other way round: a key the docs no longer list fails the tests.
 
 ## [0.20.0] - 2026-12-09
 `seat tui` updates the seats' desktop apps with `U`: it asks first and shows a throbber until the update is done.

@@ -565,18 +565,16 @@ fn openable(cfg: &Config, seat: &Seat) -> Result<()> {
 /// Start a seat's desktop app, unless it already runs. Returns what happened, one line per point.
 pub fn open(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
     openable(cfg, seat)?;
+    // Opening the app is a start: the same steps as `seat run`. A step that stops it leaves what came before in the
+    // run log (this also runs inside the TUI, where nothing may print).
     let mut notes = Vec::new();
-    if let Some(change) = crate::compact::enforce(cfg, seat)? {
-        notes.push(change.note("the seat's settings.json"));
-    }
-    if let Some(n) = crate::sandbox::enforce(cfg, seat)
-        .with_context(|| format!("seat '{}': sandbox not set, so not opened", seat.name))?
-    {
-        notes.push(n);
-    }
-    match crate::wiring::ensure(cfg, seat, exe) {
-        Ok(n) => notes.extend(n),
-        Err(e) => notes.push(format!("team wiring not updated: {e:#}")),
+    let ready =
+        crate::intent::prepare_start(cfg, seat, exe, crate::intent::Occasion::Start, &mut |n| {
+            notes.push(n)
+        });
+    if let Err(e) = ready {
+        notes.iter().for_each(|n| crate::runlog::line(n));
+        return Err(e);
     }
     let opener = std::env::var_os("SEATWISE_OPEN").map(PathBuf::from);
     let app = app(seat);

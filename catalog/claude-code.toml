@@ -4040,8 +4040,9 @@ scopes = ["shell", "user", "project", "local", "managed", "session"]
 [[env]]
 name = "DISABLE_BUG_COMMAND"
 type = "flag"
-meaning = "older name of DISABLE_FEEDBACK_COMMAND (still accepted)"
+meaning = "DEPRECATED; older name of DISABLE_FEEDBACK_COMMAND (still accepted)"
 scopes = ["shell", "user", "project", "local", "managed", "session"]
+stability = "deprecated"
 
 [[env]]
 name = "DISABLE_GROWTHBOOK"
