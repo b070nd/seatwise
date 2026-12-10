@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-10
+
 ### Added
 
 - The vault scopes values like a variable's environments on Vercel: a scope is any of a seat, a project and an
@@ -866,7 +868,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/b070nd/seatwise/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/b070nd/seatwise/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/b070nd/seatwise/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/b070nd/seatwise/compare/v0.18.0...v0.18.1
