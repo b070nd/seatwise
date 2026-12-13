@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A guarded seat refused every desktop app session started without a folder: the app runs those in a new scratch
+  workspace inside the seat's own app data, which no folder entry covers. Such a workspace now counts as that seat's
+  folder, and stays closed to the other seats (not yet seen in a live session).
+
 ## [0.21.0] - 2026-12-10
 
 ### Added

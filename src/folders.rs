@@ -109,8 +109,35 @@ pub fn worktree_main(path: &Path) -> Option<PathBuf> {
 
 /// Owner of an already-normalized path, or `None` if no configured folder contains it. A linked git worktree
 /// outside every configured folder belongs to whoever owns its main checkout.
+///
+/// A scratch workspace the desktop app made inside a seat's own app data (a session started without a folder) belongs
+/// to that seat, whatever the folder entries say: the app makes a new one for every such session, so it can't be
+/// linked, and it is the seat's own. Only when exactly one Claude Code seat uses that app data folder.
 pub fn owner_of<'a>(cfg: &'a Config, path: &Path) -> Option<Owner<'a>> {
+    if let Some(seat) = scratch_seat(cfg, path) {
+        return Some(Owner::Seat(&seat.name));
+    }
     folder_of(cfg, path).map(|f| f.owner())
+}
+
+/// The seat whose desktop app data holds `path` in one of its scratch workspaces.
+fn scratch_seat<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Seat> {
+    let target = key(path);
+    let home = paths::home();
+    let mut holders = cfg
+        .seats
+        .iter()
+        .filter(|s| s.agent == crate::config::Agent::Claude)
+        .filter_map(|s| {
+            let data = key(&normalize(&crate::desktop::data_dir_or_default(s), &home));
+            let inner = target.strip_prefix(&data[..])?;
+            inner
+                .iter()
+                .any(|c| c.to_ascii_lowercase().starts_with("scratch-workspace"))
+                .then_some(s)
+        });
+    let first = holders.next()?;
+    holders.next().is_none().then_some(first)
 }
 
 /// The configured folder an already-normalized path is in (the innermost), as [`owner_of`] finds it.

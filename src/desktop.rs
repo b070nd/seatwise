@@ -50,7 +50,7 @@ pub fn data_dir(seat: &Seat) -> Option<PathBuf> {
 }
 
 /// The folder the app actually uses for a seat.
-fn data_dir_or_default(seat: &Seat) -> PathBuf {
+pub(crate) fn data_dir_or_default(seat: &Seat) -> PathBuf {
     data_dir(seat).unwrap_or_else(|| app_support().join("Claude"))
 }
 

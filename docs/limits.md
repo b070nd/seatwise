@@ -33,6 +33,10 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   there, or open a new one.
 - **The desktop app's sessions** may point `XDG_CONFIG_HOME` into their scratch workspace; seatwise ignores such
   folders and keeps using `~/.config/seatwise`.
+- **A desktop session started without a folder** works in a scratch workspace the app makes inside the seat's own app
+  data (`~/Library/Application Support/Claude-<seat>/…/scratch-workspaces/…`), a new one each time. It counts as that
+  seat's folder, so the guard lets that seat work there and keeps the other seats out; nothing to link. Only when
+  exactly one Claude Code seat uses that app data folder. Not yet seen in a live session.
 
 ## Limits (what is enforced and what isn't)
 

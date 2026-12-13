@@ -1140,6 +1140,61 @@ fn prompt_hook_checks_folder_and_org_and_fails_closed() {
     );
 }
 
+#[test]
+fn a_desktop_session_without_a_folder_works_in_its_own_seats_scratch_workspace() {
+    let e = setup();
+    // Where the desktop app puts a session started without a folder: inside the seat's own app data.
+    let data = |seat: &str| format!("Library/Application Support/Claude-{seat}");
+    let scratch = |seat: &str| {
+        format!(
+            "{}/scratch-workspaces/acct/org/scratch-2026-12-13-f312e1",
+            data(seat)
+        )
+    };
+    for dir in [
+        scratch("a"),
+        format!("{}/other", data("a")),
+        "scratch-workspaces/x".into(),
+    ] {
+        fs::create_dir_all(e.home.join(dir)).unwrap();
+    }
+    let ask = |seat: &str, dir: &str| e.hook_with_dir("prompt", seat, dir).status.code();
+    assert_eq!(
+        ask("a", &scratch("a")),
+        Some(0),
+        "its own scratch workspace"
+    );
+    assert_eq!(
+        ask("a", &format!("{}/other", data("a"))),
+        Some(2),
+        "the rest of its app data isn't a project"
+    );
+    assert_eq!(
+        ask("a", "scratch-workspaces/x"),
+        Some(2),
+        "a folder that only looks like one"
+    );
+
+    // Another seat's session can't reach into it.
+    let read = |seat: &str, file: PathBuf| {
+        e.hook(
+            "tool",
+            seat,
+            serde_json::json!({ "tool_name": "Read", "tool_input": { "file_path": p(&file) }, "cwd": p(&e.home.join("proj-b")) }),
+        )
+        .status
+        .code()
+    };
+    assert_eq!(
+        read("b", e.home.join(scratch("a")).join("notes.md")),
+        Some(2)
+    );
+    assert_eq!(
+        read("a", e.home.join(scratch("a")).join("notes.md")),
+        Some(0)
+    );
+}
+
 impl Env {
     fn hook_with_dir(&self, kind: &str, seat: &str, dir: &str) -> Output {
         use std::io::Write;
