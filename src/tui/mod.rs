@@ -921,17 +921,39 @@ impl App {
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let ctx = self.ctx();
+        let labels: Vec<String> = TABS
+            .iter()
+            .map(|t| {
+                let p = panes::pane(*t);
+                match p.badge(&ctx) {
+                    Some(n) => format!(" {} {n} ", p.title()),
+                    None => format!(" {} ", p.title()),
+                }
+            })
+            .collect();
+        let width = |l: &String| l.chars().count() as u16 + 1; // with its "│"
+        // Skip tabs on the left until the one in use fits, leaving room for the "‹" and "›" marks.
+        let more = u16::from(self.tab + 1 < TABS.len());
+        let mut first = 0;
+        while first < self.tab
+            && 1 + labels[first..=self.tab].iter().map(width).sum::<u16>() + more > inner.width
+        {
+            first += 1;
+        }
         let mut spans = Vec::new();
         let mut x = inner.x;
         let mut hits = Vec::new();
-        for (i, t) in TABS.iter().enumerate() {
+        if first > 0 {
+            spans.push(Span::styled("‹", dim()));
+            x += 1;
+        }
+        for (i, t) in TABS.iter().enumerate().skip(first) {
             let p = panes::pane(*t);
-            let label = match p.badge(&ctx) {
-                Some(n) => format!(" {} {n} ", p.title()),
-                None => format!(" {} ", p.title()),
-            };
+            let label = labels[i].clone();
             let w = label.chars().count() as u16;
-            if x + w > inner.right() {
+            let room = u16::from(i + 1 < TABS.len());
+            if x + w + 1 + room > inner.right() && i != self.tab {
+                spans.push(Span::styled("›", dim()));
                 break;
             }
             let hovered = self

@@ -689,6 +689,59 @@ fn tasks_and_requests_are_handed_over_and_decided_by_dragging() {
 }
 
 #[test]
+fn enter_never_answers_a_question_so_two_presses_approve_nothing() {
+    use crate::board::{Decision, Request};
+    let (_t, mut a) = app(TEAM);
+    a.snap.requests = vec![Request {
+        id: "r-1".into(),
+        seat: "p".into(),
+        kind: crate::team::Ask::Grant,
+        name: "TOKEN".into(),
+        why: None,
+        at: 1,
+        status: Decision::Pending,
+        reason: None,
+        decided: None,
+    }];
+    a.snap.generation += 1;
+    goto(&mut a, Tab::Requests);
+    a.key(KeyCode::Enter);
+    assert!(a.question().is_some(), "enter opens the question");
+    a.key(KeyCode::Enter);
+    assert!(a.question().is_none());
+    assert_eq!(a.recorded.as_deref().unwrap(), [] as [&str; 0]);
+    // Quitting with unsaved changes isn't answered by enter either.
+    goto(&mut a, Tab::Seats);
+    a.key(KeyCode::Char(' '));
+    a.key(KeyCode::Char('q'));
+    assert!(a.question().is_some());
+    a.key(KeyCode::Enter);
+    assert!(!a.quit);
+}
+
+#[test]
+fn the_tab_in_use_is_always_on_screen() {
+    let (_t, mut a) = app(TEAM);
+    let mut t = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    for tab in TABS {
+        goto(&mut a, tab);
+        draw(&mut a, &mut t);
+        let buf = t.backend().buffer();
+        let row: String = (0..buf.area.width)
+            .map(|x| buf[(x, 1)].symbol().to_string())
+            .collect();
+        let title = panes::pane(tab).title();
+        assert!(row.contains(title), "{title} not in {row:?}");
+        // and a click still finds it
+        let i = TABS.iter().position(|x| *x == tab).unwrap();
+        assert!(
+            a.hits.find(&Region::Tab(i)).is_some(),
+            "{title} not clickable"
+        );
+    }
+}
+
+#[test]
 fn the_selection_follows_its_item_and_the_divider_resizes() {
     let (_t, mut a) = app(CFG);
     goto(&mut a, Tab::Vault);
