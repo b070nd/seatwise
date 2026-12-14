@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-13
+
 ### Fixed
 
 - A guarded seat refused every desktop app session started without a folder: the app runs those in a new scratch
@@ -874,7 +876,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/b070nd/seatwise/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/b070nd/seatwise/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/b070nd/seatwise/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/b070nd/seatwise/compare/v0.18.1...v0.19.0
