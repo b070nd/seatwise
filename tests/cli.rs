@@ -1490,6 +1490,216 @@ fn a_seats_own_scoped_values_still_apply_in_its_scratch_workspace() {
     assert_eq!(region_in(&e, "a", "proj-a"), "#seata", "as in its projects");
 }
 
+/// A repository at `main` (made, with one commit) and a linked worktree of it at `wt`, both under the home folder.
+fn worktree_of(e: &Env, main: &str, wt: &str) {
+    let main = e.home.join(main);
+    fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&main, &["worktree", "add", "-q", &p(&e.home.join(wt))]);
+}
+
+/// The tool hook's exit code for `seat` editing `file` from `cwd`: 0 allowed, 2 refused.
+fn edits(e: &Env, seat: &str, cwd: &str, file: &str) -> Option<i32> {
+    let input = serde_json::json!({
+        "tool_name": "Edit",
+        "tool_input": { "file_path": p(&e.home.join(file)) },
+        "cwd": p(&e.home.join(cwd)),
+    });
+    e.hook("tool", seat, input).status.code()
+}
+
+#[test]
+fn a_worktree_of_another_seats_repository_is_not_a_seats_to_work_in() {
+    let e = desktop_env(None, "");
+    worktree_of(&e, "proj-b/repo", "proj-a/wt");
+    assert_eq!(
+        edits(&e, "a", "proj-a", "proj-a/own.rs"),
+        Some(0),
+        "a's own folder"
+    );
+    assert_eq!(
+        edits(&e, "a", "proj-a", "proj-a/wt/src.rs"),
+        Some(2),
+        "b's repository"
+    );
+}
+
+#[test]
+fn no_seat_starts_in_a_worktree_of_a_repository_it_may_not_work_in() {
+    let e = desktop_env(None, "");
+    // Below a's folder, but its repository is in proj-a/nested, which is b's.
+    worktree_of(&e, "proj-a/nested/repo", "proj-a/wt-nested");
+    assert_eq!(
+        works_in(&e, "a", "proj-a/wt-nested"),
+        Some(2),
+        "b's repository"
+    );
+    // A shared folder, a's repository.
+    worktree_of(&e, "proj-a/repo", "start/wt-a");
+    assert_eq!(works_in(&e, "b", "start/wt-a"), Some(2), "a's repository");
+    assert_eq!(works_in(&e, "a", "start/wt-a"), Some(0), "a's own");
+    // A repository closed to every seat.
+    worktree_of(&e, "closed/repo", "proj-a/wt-closed");
+    assert_eq!(works_in(&e, "a", "proj-a/wt-closed"), Some(2), "closed");
+    // A seat's scratch workspace is no different.
+    worktree_of(&e, "proj-b/repo", &format!("{SCRATCH_A}/wt-b"));
+    assert_eq!(
+        works_in(&e, "a", &format!("{SCRATCH_A}/wt-b")),
+        Some(2),
+        "b's, from scratch"
+    );
+    worktree_of(&e, "closed/repo2", &format!("{SCRATCH_A}/wt-closed"));
+    assert_eq!(
+        works_in(&e, "a", &format!("{SCRATCH_A}/wt-closed")),
+        Some(2),
+        "closed, from scratch"
+    );
+}
+
+#[test]
+fn a_git_file_whose_repository_cant_be_told_is_refused_under_strict() {
+    let e = desktop_env(None, "");
+    fs::create_dir_all(e.home.join("proj-a/odd")).unwrap();
+    fs::write(e.home.join("proj-a/odd/.git"), "not a git file\n").unwrap();
+    assert_eq!(works_in(&e, "a", "proj-a/odd"), Some(2), "no gitdir line");
+    let out = e.hook_with_dir("prompt", "a", "proj-a/odd");
+    assert!(text(&out).contains("can't be told"), "{}", text(&out));
+    assert_eq!(
+        edits(&e, "a", "proj-a", "proj-a/odd/new/file.rs"),
+        Some(2),
+        "a path that doesn't exist yet"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        worktree_of(&e, "proj-a/repo", "proj-a/locked");
+        let file = e.home.join("proj-a/locked/.git");
+        assert_eq!(
+            works_in(&e, "a", "proj-a/locked"),
+            Some(0),
+            "readable: a's own"
+        );
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = fs::read(&file).is_err(); // root reads anything
+        let code = works_in(&e, "a", "proj-a/locked");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        if unreadable {
+            assert_eq!(code, Some(2), "a .git file that can't be read");
+        }
+    }
+}
+
+#[test]
+fn at_warn_a_worktree_of_another_seats_repository_is_asked_about() {
+    let e = setup_with(r#"enforcement = "warn""#);
+    worktree_of(&e, "proj-b/repo", "proj-a/wt");
+    let input = serde_json::json!({
+        "tool_name": "Edit",
+        "tool_input": { "file_path": p(&e.home.join("proj-a/wt/src.rs")) },
+        "cwd": p(&e.home.join("proj-a")),
+    });
+    let out = e.hook("tool", "a", input);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(
+        text(&out).contains(r#""permissionDecision":"ask""#) && text(&out).contains("worktree of"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn worktrees_and_submodules_of_repositories_a_seat_may_use_stay_open_to_it() {
+    let e = desktop_env(None, "");
+    worktree_of(&e, "proj-a/repo", "proj-a/wt");
+    assert_eq!(works_in(&e, "a", "proj-a/wt"), Some(0), "its own");
+    worktree_of(&e, "start/repo", "proj-a/wt-shared");
+    assert_eq!(
+        works_in(&e, "a", "proj-a/wt-shared"),
+        Some(0),
+        "a shared repository"
+    );
+    worktree_of(&e, "elsewhere/repo", "proj-a/wt-loose");
+    assert_eq!(
+        works_in(&e, "a", "proj-a/wt-loose"),
+        Some(0),
+        "a repository assigned to nobody"
+    );
+    worktree_of(&e, "proj-a/repo2", &format!("{SCRATCH_A}/wt"));
+    assert_eq!(
+        works_in(&e, "a", &format!("{SCRATCH_A}/wt")),
+        Some(0),
+        "its own, from scratch"
+    );
+
+    // A submodule's .git file points into the superproject's .git/modules: not a worktree.
+    let sub = e.home.join("proj-a/lib");
+    fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q", "-b", "main"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let top = e.home.join("proj-a/repo");
+    git(
+        &top,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &p(&sub),
+            "lib",
+        ],
+    );
+    assert!(
+        fs::read_to_string(top.join("lib/.git"))
+            .unwrap()
+            .contains("modules")
+    );
+    assert_eq!(works_in(&e, "a", "proj-a/repo/lib"), Some(0), "a submodule");
+}
+
+#[test]
+fn a_worktree_of_a_bare_repository_belongs_with_the_bare_repository() {
+    let e = desktop_env(None, "");
+    let bare = |at: &str| {
+        let src = e.home.join("elsewhere/src");
+        if !src.exists() {
+            fs::create_dir_all(&src).unwrap();
+            git(&src, &["init", "-q", "-b", "main"]);
+            git(&src, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        }
+        git(
+            &e.home,
+            &["clone", "-q", "--bare", &p(&src), &p(&e.home.join(at))],
+        );
+    };
+    bare("proj-a/own.git");
+    git(
+        &e.home.join("proj-a/own.git"),
+        &["worktree", "add", "-q", &p(&e.home.join("proj-a/wt-own"))],
+    );
+    assert_eq!(
+        works_in(&e, "a", "proj-a/wt-own"),
+        Some(0),
+        "a's own bare repository"
+    );
+    bare("proj-b/theirs.git");
+    git(
+        &e.home.join("proj-b/theirs.git"),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            &p(&e.home.join("proj-a/wt-theirs")),
+        ],
+    );
+    assert_eq!(
+        works_in(&e, "a", "proj-a/wt-theirs"),
+        Some(2),
+        "b's bare repository"
+    );
+}
+
 #[test]
 fn vault_pull_in_a_seats_scratch_workspace_refuses_and_writes_nothing() {
     let e = vault_env(

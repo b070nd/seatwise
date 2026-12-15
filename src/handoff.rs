@@ -291,6 +291,9 @@ fn check_folder(cfg: &Config, seat: &Seat, dir: &Path) -> Result<()> {
             "{} is closed to every seat (owner \"none\")",
             paths::contract(dir)
         ))),
+        Err(b @ (Barred::Worktree { .. } | Barred::Unknown(_))) => {
+            Err(refused(b.on_access(seat, dir).message))
+        }
         Ok(()) | Err(Barred::Unassigned) => Ok(()),
     }
 }

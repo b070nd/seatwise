@@ -22,6 +22,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   decides. Only when exactly one Claude Code seat uses that app data. For the vault such a workspace is outside every
   project, so a folder entry around it doesn't give it that project's values or environment, and `seat vault pull`
   refuses there (not yet seen in a live session).
+- A guarded seat could work in a linked git worktree of another seat's repository, or of a closed one, when the
+  worktree sat in its own folder, a shared one or its scratch workspace. A worktree now also answers to its
+  repository's git directory (bare repositories included): another seat's or a closed one is refused (`strict`) or
+  asked about (`warn`), and so is a `.git` file that can't be read (not yet seen in a live session).
 
 ## [0.21.0] - 2026-12-10
 

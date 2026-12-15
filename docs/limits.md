@@ -40,8 +40,8 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   innermost one winning as usual; an entry around it (a closed `~/Library`, say) does not. Only when exactly one Claude
   Code seat uses that app data folder: two seats sharing it get nothing implicitly, and a folder entry decides. Only
   what is inside `<app data>/scratch-workspaces` counts: not that folder itself, not a look-alike such as
-  `scratch-workspaces-demo`, not a `scratch-workspaces` deeper down. A linked git worktree made inside it is the seat's
-  too, wherever its main checkout is. For the vault such a workspace is outside every project: the default
+  `scratch-workspaces-demo`, not a `scratch-workspaces` deeper down. A linked git worktree inside it counts as any other:
+  see below. For the vault such a workspace is outside every project: the default
   environment, no project's values, and `seat vault pull` refuses there. Not yet seen in a live session.
 
 ## Limits (what is enforced and what isn't)
@@ -54,6 +54,12 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   (not yet seen in a live session); its `/.vol/<device>/<inode>` spelling and a hard link to a file in it aren't
   recognised. macOS and Windows ignore case here, so on a case-sensitive volume two folders whose names differ only in
   case count as one. On Linux case counts, on a mount that ignores it too.
+- A linked git worktree (`git worktree add`) also answers to its repository: a seat doesn't start in it or touch it
+  when the repository's git directory is another seat's or closed to every seat, whatever folder the worktree is in, a
+  scratch workspace included. Shared repositories and ones assigned to nobody stay as the folder says. A `.git` file
+  that can't be read or names no git directory is refused (`strict`) or asked about (`warn`). Not yet seen in a live
+  session. Only linked worktrees count: a `.git` file that points straight at another repository, and what git reads
+  on its own, aren't followed.
 - Shell commands (Bash, PowerShell) are scanned for absolute and home-relative paths. Relative paths written plainly,
   such as `../other`, and `cd` are followed too (not yet seen in a live session). Paths built at runtime, wildcards,
   and what a script or another program opens are not caught.
