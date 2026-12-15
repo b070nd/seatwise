@@ -2,7 +2,7 @@
 //! Used by the launcher and by the two Claude Code hooks (`seat hook prompt|tool <seat>`).
 
 use crate::config::{Agent, Config, Enforcement, Owner, Seat};
-use crate::folders::{normalize, owner_of};
+use crate::folders::{GitLink, git_link, normalize, owner_of};
 use crate::paths;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -102,10 +102,41 @@ pub enum Barred<'a> {
     Owned(&'a str),
     Nobody,
     Unassigned,
+    /// A linked worktree of a repository whose git directory is another seat's (`Some`) or closed to every seat.
+    Worktree {
+        repo: PathBuf,
+        owner: Option<&'a str>,
+    },
+    /// A `.git` that can't be looked at or read, or names no git directory: whose repository it is can't be told.
+    Unknown(PathBuf),
 }
 
-/// Whether `seat` may work in `dir`: never in another seat's folder or one closed to every seat.
+/// Whether `seat` may work in `dir`: never in another seat's folder or one closed to every seat, nor in a linked
+/// worktree of a repository that is another seat's or closed. The repository only ever adds a refusal.
 pub fn may_work<'a>(
+    cfg: &'a Config,
+    seat: &Seat,
+    dir: &Path,
+    unassigned: Unassigned,
+) -> Result<(), Barred<'a>> {
+    by_folder(cfg, seat, dir, unassigned)?;
+    match git_link(dir) {
+        GitLink::None => Ok(()),
+        GitLink::Unknown(file) => Err(Barred::Unknown(file)),
+        GitLink::Linked(repo) => match owner_of(cfg, &repo) {
+            Some(Owner::Seat(s)) if s != seat.name => Err(Barred::Worktree {
+                repo,
+                owner: Some(s),
+            }),
+            Some(Owner::Nobody) => Err(Barred::Worktree { repo, owner: None }),
+            // Its own, shared or assigned to nobody: as the folder says.
+            _ => Ok(()),
+        },
+    }
+}
+
+/// Whether the folder `dir` is in lets `seat` work there.
+fn by_folder<'a>(
     cfg: &'a Config,
     seat: &Seat,
     dir: &Path,
@@ -154,6 +185,7 @@ impl Barred<'_> {
                     ),
                 )
             }
+            Barred::Worktree { .. } | Barred::Unknown(_) => self.on_access(seat, dir),
         }
     }
 
@@ -167,6 +199,25 @@ impl Barred<'_> {
             )),
             Barred::Nobody => Refusal::new(format!("{} is closed to every seat.", path.display())),
             Barred::Unassigned => self.at_start(seat, path),
+            Barred::Worktree {
+                repo,
+                owner: Some(s),
+            } => Refusal::new(format!(
+                "{} is a worktree of {}, which belongs to seat '{s}'; the '{}' seat can't work in it.",
+                path.display(),
+                repo.display(),
+                seat.name
+            )),
+            Barred::Worktree { repo, owner: None } => Refusal::new(format!(
+                "{} is a worktree of {}, which is closed to every seat.",
+                path.display(),
+                repo.display()
+            )),
+            Barred::Unknown(file) => Refusal::new(format!(
+                "{} can't be read or names no git directory, so whose repository {} is in can't be told.",
+                file.display(),
+                path.display()
+            )),
         }
     }
 }

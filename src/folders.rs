@@ -88,23 +88,65 @@ pub fn key_string(p: &Path) -> String {
 /// The main checkout of the git worktree `path` lies in, when the worktree is a linked one (`git worktree add`,
 /// which Claude Code and agent tools use for isolated threads). Reads `.git` files only; runs no git.
 pub fn worktree_main(path: &Path) -> Option<PathBuf> {
+    match git_link(path) {
+        // The folder around the git directory: the main checkout (around `.git`), or the folder holding a bare
+        // repository.
+        GitLink::Linked(common) => common.parent().map(Path::to_path_buf),
+        GitLink::None | GitLink::Unknown(_) => None,
+    }
+}
+
+/// What the nearest `.git` around a path says about the repository it is in.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GitLink {
+    /// No `.git`, a repository's own `.git` folder, or a `.git` file of something other than a linked worktree (a
+    /// submodule's).
+    None,
+    /// A linked worktree: the git directory of the repository it belongs to (`<main>/.git`, or a bare `repo.git`).
+    Linked(PathBuf),
+    /// A `.git` that can't be looked at or read, or a `.git` file that doesn't name a git directory.
+    Unknown(PathBuf),
+}
+
+/// The nearest `.git` around `path`, read. Runs no git.
+pub fn git_link(path: &Path) -> GitLink {
     for dir in path.ancestors() {
         let dot_git = dir.join(".git");
-        let Ok(text) = std::fs::read_to_string(&dot_git) else {
-            if dot_git.is_dir() {
-                return None; // a main checkout (or a plain clone): nothing to follow
+        let meta = match std::fs::metadata(&dot_git) {
+            Ok(meta) => meta,
+            // Not there (or the path runs through a file): look further up. A link to nowhere is there.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) && std::fs::symlink_metadata(&dot_git).is_err() =>
+            {
+                continue;
             }
-            continue;
+            // A folder that can't be searched: whether there is one can't be told.
+            Err(_) => return GitLink::Unknown(dot_git),
         };
-        let gitdir = text.trim().strip_prefix("gitdir:")?.trim();
+        if meta.is_dir() {
+            return GitLink::None; // a main checkout (or a plain clone)
+        }
+        let Ok(text) = std::fs::read_to_string(&dot_git) else {
+            return GitLink::Unknown(dot_git);
+        };
+        let Some(gitdir) = text.trim().strip_prefix("gitdir:").map(str::trim) else {
+            return GitLink::Unknown(dot_git);
+        };
         let gitdir = normalize(Path::new(gitdir), dir);
-        // <main>/.git/worktrees/<name>; the folder name is what makes it a linked worktree.
-        let common = gitdir
+        // <common>/worktrees/<name>; the folder name is what makes it a linked worktree.
+        return match gitdir
             .parent()
-            .filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))?;
-        return common.parent()?.parent().map(Path::to_path_buf);
+            .filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))
+            .and_then(Path::parent)
+        {
+            Some(common) => GitLink::Linked(common.to_path_buf()),
+            None => GitLink::None,
+        };
     }
-    None
+    GitLink::None
 }
 
 /// Owner of an already-normalized path, or `None` if no configured folder contains it: the innermost folder entry
