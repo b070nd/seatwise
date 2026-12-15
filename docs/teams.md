@@ -343,7 +343,9 @@ values = { "#k7m2" = "eu-central-1" }
 
 - **The most specific value wins.** In a project, a scope naming the project beats one naming the environment, which
   beats one naming the seat; then the seat's own value, then the shared one. Outside every project the environment is
-  `development`. A connector gets the values of the folder its session runs in.
+  `development`. A connector gets the values of the folder its session runs in. A seat's desktop scratch workspace
+  (see [limits](limits.md)) is outside every project, whatever folder entry is around it, unless an entry inside it or
+  at its `scratch-workspaces` decides.
 - **Set one** with `seat vault set NAME --scope work:billing:production` (a secret is read without echo), in
   `seat tui` (Vault tab, `p`), or bring in a whole `.env` with `seat vault import FILE [--scope ...] [--kind
   placeholder] [--grant ...]`: secrets unless you say placeholders; empty values are skipped and named.
@@ -352,6 +354,7 @@ values = { "#k7m2" = "eu-central-1" }
   entry's values for 15 seconds. Both are for the person at the keyboard and refused from an agent session; the
   keychain may ask first.
 - **`seat vault pull [DIR]`** writes the project's `.env.local` with the values its sessions get: placeholders only.
+  Outside every project, a seat's scratch workspace included, it refuses and writes nothing.
   `--all` adds the secrets in plain text, so it is refused unless git ignores the file, and from an agent session.
 
 ## Limits of teams
