@@ -104,6 +104,10 @@ cargo install seatwise --locked                                    # from crates
 cargo install --git https://github.com/b070nd/seatwise --locked    # the latest main
 ```
 
+Building from source needs a C compiler (on Windows, the Visual Studio C++ build tools; on Windows ARM64 also their
+Clang component). On Windows x64, [NASM](https://www.nasm.us/) on your `PATH` is recommended: without it the TLS
+library uses the assembled objects it ships with, so the build still works. The prebuilt binaries need none of this.
+
 Or download a prebuilt binary for Linux, macOS or Windows (x86_64 and arm64) from the
 [releases page](https://github.com/b070nd/seatwise/releases) and put `seat` on your `PATH`. Each release has
 `checksums.txt` and build provenance (`gh attestation verify <archive> -R b070nd/seatwise`).
