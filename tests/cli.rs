@@ -1357,6 +1357,207 @@ fn a_folder_entry_at_a_seats_scratch_workspaces_wins_and_one_around_it_does_not(
     );
 }
 
+/// A placeholder with a value for each holder named in `scopes` (`[[scope]]` tables), seat a's own value and a
+/// shared one, plus a connector whose header shows which one a session gets.
+fn vault_env(folders: &str, scopes: &[(&str, &str)]) -> Env {
+    let mut values = String::from("a = \"a-own\"");
+    let mut tables = String::new();
+    for (reference, scope) in scopes {
+        values += &format!(", \"{reference}\" = \"{reference}\"");
+        tables += &format!("\n[[scope]]\nref = \"{reference}\"\n{scope}\n");
+    }
+    desktop_env(
+        None,
+        &format!(
+            "{folders}\n[vault.REGION]\nkind = \"placeholder\"\nvalue = \"shared\"\nvalues = {{ {values} }}\n\
+             grant = [\"a\", \"b\"]\n[vault.web]\nkind = \"connector\"\nurl = \"https://example.invalid/mcp\"\n\
+             headers = {{ X = \"${{REGION}}\" }}\ngrant = [\"a\", \"b\"]\n{tables}"
+        ),
+    )
+}
+
+/// The value of `REGION` a connector started in `dir` (made first) for `seat` gets.
+fn region_in(e: &Env, seat: &str, dir: &str) -> String {
+    fs::create_dir_all(e.home.join(dir)).unwrap();
+    let out = ok(&e
+        .seat(dir, &["vault", "headers", "web", "--seat", seat])
+        .output()
+        .unwrap());
+    let headers: serde_json::Value = serde_json::from_str(&out).unwrap();
+    headers["X"].as_str().unwrap().to_string()
+}
+
+const SCRATCH_A: &str =
+    "Library/Application Support/Claude-a/scratch-workspaces/acct/org/scratch-2026-12-15-a1b2c3";
+
+#[test]
+fn a_seats_scratch_workspace_gets_no_vault_values_of_a_project_around_it() {
+    // b's folder entry for the whole home folder, with an environment, holds a's app data.
+    let e = vault_env(
+        "[[folder]]\npath = \"~\"\nowner = \"b\"\nenv = \"production\"\n",
+        &[
+            ("#home", "project = \"~\""),
+            ("#prod", "env = \"production\""),
+        ],
+    );
+    assert_eq!(
+        region_in(&e, "a", SCRATCH_A),
+        "a-own",
+        "neither the project's nor its environment's"
+    );
+    assert_eq!(
+        region_in(&e, "b", "elsewhere"),
+        "#home",
+        "the project's value where it applies"
+    );
+}
+
+#[test]
+fn a_seats_scratch_workspace_in_a_closed_production_folder_gets_the_default_environment() {
+    let e = vault_env(
+        "[[folder]]\npath = \"~/Library\"\nowner = \"none\"\nenv = \"production\"\n",
+        &[
+            ("#prod", "env = \"production\""),
+            ("#dev", "env = \"development\""),
+        ],
+    );
+    assert_eq!(
+        region_in(&e, "a", SCRATCH_A),
+        "#dev",
+        "the default environment, not the folder's"
+    );
+
+    let e = vault_env(
+        "[[folder]]\npath = \"~/Library\"\nowner = \"none\"\nenv = \"production\"\n",
+        &[("#lib", "project = \"~/Library\"")],
+    );
+    assert_eq!(
+        region_in(&e, "a", SCRATCH_A),
+        "a-own",
+        "not the closed folder's"
+    );
+}
+
+#[test]
+fn a_folder_entry_that_decides_inside_a_seats_scratch_workspaces_keeps_its_vault_values() {
+    let inner = "Library/Application Support/Claude-a/scratch-workspaces/acct";
+    let e = vault_env(
+        &format!("[[folder]]\npath = \"~/{inner}\"\nowner = \"a\"\nenv = \"production\"\n"),
+        &[
+            ("#inner", &format!("project = \"~/{inner}\"")),
+            ("#prod", "env = \"production\""),
+        ],
+    );
+    assert_eq!(
+        region_in(&e, "a", SCRATCH_A),
+        "#inner",
+        "the entry's project"
+    );
+
+    let e = vault_env(
+        &format!("[[folder]]\npath = \"~/{inner}\"\nowner = \"a\"\nenv = \"production\"\n"),
+        &[("#prod", "env = \"production\"")],
+    );
+    assert_eq!(
+        region_in(&e, "a", SCRATCH_A),
+        "#prod",
+        "the entry's environment"
+    );
+
+    // An entry exactly at the seat's scratch-workspaces decides too.
+    let at = "Library/Application Support/Claude-a/scratch-workspaces";
+    let e = vault_env(
+        &format!("[[folder]]\npath = \"~/{at}\"\nowner = \"a\"\nenv = \"production\"\n"),
+        &[("#prod", "env = \"production\"")],
+    );
+    assert_eq!(
+        region_in(&e, "a", SCRATCH_A),
+        "#prod",
+        "the entry at the scratch folder"
+    );
+}
+
+#[test]
+fn a_seats_own_scoped_values_still_apply_in_its_scratch_workspace() {
+    let e = vault_env(
+        "[[folder]]\npath = \"~\"\nowner = \"b\"\nenv = \"production\"\n",
+        &[
+            ("#seata", "seat = \"a\"\nenv = \"development\""),
+            ("#seatb", "seat = \"b\""),
+        ],
+    );
+    assert_eq!(region_in(&e, "a", SCRATCH_A), "#seata");
+    assert_eq!(region_in(&e, "a", "proj-a"), "#seata", "as in its projects");
+}
+
+#[test]
+fn vault_pull_in_a_seats_scratch_workspace_refuses_and_writes_nothing() {
+    let e = vault_env(
+        "[[folder]]\npath = \"~\"\nowner = \"b\"\n",
+        &[("#home", "project = \"~\"")],
+    );
+    fs::create_dir_all(e.home.join(SCRATCH_A)).unwrap();
+    let out = e.seat(SCRATCH_A, &["vault", "pull"]).output().unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("isn't in a configured project"),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        !text(&out).contains("seat link"),
+        "it can't be linked: the app makes a new one each time"
+    );
+    assert!(
+        !e.home.join(".env.local").exists(),
+        "nothing in the project around it"
+    );
+    assert!(!e.home.join(SCRATCH_A).join(".env.local").exists());
+
+    let dir = e.home.join(SCRATCH_A).display().to_string();
+    let out = e.seat("", &["vault", "pull", &dir]).output().unwrap();
+    assert!(
+        !out.status.success(),
+        "named rather than the current folder: {}",
+        text(&out)
+    );
+    assert!(!e.home.join(".env.local").exists());
+}
+
+#[test]
+fn a_linked_worktree_in_a_seats_scratch_workspace_gets_no_values_of_its_main_checkouts_project() {
+    let e = vault_env("", &[("#projb", "project = \"~/proj-b\"")]);
+    let wt = format!("{SCRATCH_A}/wt");
+    fs::create_dir_all(e.home.join("proj-b/.git/worktrees/wt")).unwrap();
+    fs::create_dir_all(e.home.join(&wt)).unwrap();
+    fs::write(
+        e.home.join(&wt).join(".git"),
+        format!(
+            "gitdir: {}\n",
+            e.home.join("proj-b/.git/worktrees/wt").display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(region_in(&e, "a", &wt), "a-own");
+    assert_eq!(
+        region_in(&e, "b", "proj-b"),
+        "#projb",
+        "the project's own sessions still get it"
+    );
+
+    // Outside every folder and every scratch workspace, a linked worktree still counts as its main checkout's project.
+    fs::create_dir_all(e.home.join("loose/wt")).unwrap();
+    fs::write(
+        e.home.join("loose/wt/.git"),
+        format!(
+            "gitdir: {}\n",
+            e.home.join("proj-b/.git/worktrees/wt").display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(region_in(&e, "b", "loose/wt"), "#projb");
+}
+
 impl Env {
     fn hook_with_dir(&self, kind: &str, seat: &str, dir: &str) -> Output {
         use std::io::Write;

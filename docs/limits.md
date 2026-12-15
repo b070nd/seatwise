@@ -41,7 +41,8 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   Code seat uses that app data folder: two seats sharing it get nothing implicitly, and a folder entry decides. Only
   what is inside `<app data>/scratch-workspaces` counts: not that folder itself, not a look-alike such as
   `scratch-workspaces-demo`, not a `scratch-workspaces` deeper down. A linked git worktree made inside it is the seat's
-  too, wherever its main checkout is. Not yet seen in a live session.
+  too, wherever its main checkout is. For the vault such a workspace is outside every project: the default
+  environment, no project's values, and `seat vault pull` refuses there. Not yet seen in a live session.
 
 ## Limits (what is enforced and what isn't)
 

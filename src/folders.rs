@@ -117,15 +117,30 @@ pub fn worktree_main(path: &Path) -> Option<PathBuf> {
 /// for the seat: an entry inside it, or at it, decides instead; one around it does not. It also comes before the main
 /// checkout of a linked worktree made inside it.
 pub fn owner_of<'a>(cfg: &'a Config, path: &Path) -> Option<Owner<'a>> {
+    match resolve(cfg, path)? {
+        Decider::Scratch(seat) => Some(Owner::Seat(&seat.name)),
+        Decider::Folder(f) => Some(f.owner()),
+    }
+}
+
+/// What decides about a path: a seat's scratch workspaces or a configured folder.
+enum Decider<'a> {
+    Scratch(&'a crate::config::Seat),
+    Folder(&'a crate::config::Folder),
+}
+
+/// What decides about an already-normalized path, by the rules [`owner_of`] gives; the guard and the vault both ask
+/// here.
+fn resolve<'a>(cfg: &'a Config, path: &Path) -> Option<Decider<'a>> {
     let folder = folder_in(cfg, path);
     if let Some((anchor, seat)) = scratch_seat(cfg, path)
         && folder.is_none_or(|(depth, _)| depth < anchor)
     {
-        return Some(Owner::Seat(&seat.name));
+        return Some(Decider::Scratch(seat));
     }
     match folder {
-        Some((_, f)) => Some(f.owner()),
-        None => in_main_checkout(cfg, path).map(|f| f.owner()),
+        Some((_, f)) => Some(Decider::Folder(f)),
+        None => in_main_checkout(cfg, path).map(Decider::Folder),
     }
 }
 
@@ -149,12 +164,14 @@ fn scratch_seat<'a>(cfg: &'a Config, path: &Path) -> Option<(usize, &'a crate::c
     holders.next().is_none().then_some(first)
 }
 
-/// The configured folder an already-normalized path is in (the innermost), or else the one its linked worktree's main
-/// checkout is in. Folder entries only: unlike [`owner_of`], a seat's scratch workspaces don't count.
+/// The configured folder that decides about an already-normalized path, as [`owner_of`] finds it: the innermost one it
+/// is in, or else the one its linked worktree's main checkout is in. `None` where a seat's scratch workspaces decide:
+/// they are no project.
 pub fn folder_of<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Folder> {
-    folder_in(cfg, path)
-        .map(|(_, f)| f)
-        .or_else(|| in_main_checkout(cfg, path))
+    match resolve(cfg, path)? {
+        Decider::Scratch(_) => None,
+        Decider::Folder(f) => Some(f),
+    }
 }
 
 /// The configured folder the main checkout of the linked worktree `path` is in.
