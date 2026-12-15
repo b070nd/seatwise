@@ -33,10 +33,15 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   there, or open a new one.
 - **The desktop app's sessions** may point `XDG_CONFIG_HOME` into their scratch workspace; seatwise ignores such
   folders and keeps using `~/.config/seatwise`.
-- **A desktop session started without a folder** works in a scratch workspace the app makes inside the seat's own app
-  data (`~/Library/Application Support/Claude-<seat>/…/scratch-workspaces/…`), a new one each time. It counts as that
-  seat's folder, so the guard lets that seat work there and keeps the other seats out; nothing to link. Only when
-  exactly one Claude Code seat uses that app data folder. Not yet seen in a live session.
+- **A desktop session started without a folder** works in a scratch workspace the app makes in `scratch-workspaces`
+  directly in the seat's own app data (`~/Library/Application Support/Claude-<seat>/scratch-workspaces/…`), a new one
+  each time. Everything inside that folder counts as the seat's, as if it were a folder entry: the guard lets that seat
+  work there and keeps the other seats out; nothing to link. A folder entry inside it, or at it, decides instead, the
+  innermost one winning as usual; an entry around it (a closed `~/Library`, say) does not. Only when exactly one Claude
+  Code seat uses that app data folder: two seats sharing it get nothing implicitly, and a folder entry decides. Only
+  what is inside `<app data>/scratch-workspaces` counts: not that folder itself, not a look-alike such as
+  `scratch-workspaces-demo`, not a `scratch-workspaces` deeper down. A linked git worktree made inside it is the seat's
+  too, wherever its main checkout is. Not yet seen in a live session.
 
 ## Limits (what is enforced and what isn't)
 
