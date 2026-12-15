@@ -1195,6 +1195,85 @@ fn a_desktop_session_without_a_folder_works_in_its_own_seats_scratch_workspace()
     );
 }
 
+/// Seat a's desktop app data at `data_a` (its own `Claude-a` when `None`), `extra` added to the config, and seat b
+/// signed into its pinned org, so that only folders decide whether b may work somewhere.
+fn desktop_env(data_a: Option<&str>, extra: &str) -> Env {
+    let e = setup();
+    fs::write(
+        e.home.join(".seat-b/.claude.json"),
+        r#"{"oauthAccount":{"organizationUuid":"org-b","organizationName":"Org b"}}"#,
+    )
+    .unwrap();
+    let mut cfg = read(&e.config);
+    if let Some(dir) = data_a {
+        cfg = cfg.replacen(
+            "org_uuid = \"org-a\"\n",
+            &format!(
+                "org_uuid = \"org-a\"\n        [seat.desktop]\n        user_data_dir = \"{dir}\"\n"
+            ),
+            1,
+        );
+    }
+    fs::write(&e.config, cfg + extra).unwrap();
+    e
+}
+
+/// The prompt hook's exit code for `seat` working in `dir` (made first): 0 allowed, 2 refused.
+fn works_in(e: &Env, seat: &str, dir: &str) -> Option<i32> {
+    fs::create_dir_all(e.home.join(dir)).unwrap();
+    e.hook_with_dir("prompt", seat, dir).status.code()
+}
+
+const APP_DATA: &str = "Library/Application Support";
+
+#[test]
+fn only_the_scratch_workspaces_folder_at_the_top_of_a_seats_app_data_is_its_own() {
+    let e = desktop_env(None, "");
+    assert_eq!(works_in(&e, "b", "proj-b"), Some(0), "b may work at all");
+    for dir in [
+        "Cache/scratch-workspaces-x",
+        "IndexedDB/scratch-workspace",
+        "scratch-workspaces-demo",
+        // The folder that holds every scratch workspace is no session's own.
+        "scratch-workspaces",
+    ] {
+        assert_eq!(
+            works_in(&e, "a", &format!("{APP_DATA}/Claude-a/{dir}")),
+            Some(2),
+            "{dir} is no session's scratch workspace"
+        );
+    }
+}
+
+#[test]
+fn a_seat_whose_app_data_is_the_home_folder_cant_take_another_seats_project() {
+    // Odd, but nothing refuses it: seat a's desktop data folder is the home folder, which holds b's project.
+    let e = desktop_env(Some("~"), "");
+    let dir = "proj-b/scratch-workspaces-demo";
+    assert_eq!(works_in(&e, "b", dir), Some(0), "b's own project");
+    assert_eq!(works_in(&e, "a", dir), Some(2), "not a's");
+}
+
+#[test]
+fn a_scratch_workspace_in_app_data_two_seats_share_is_neither_seats_without_a_folder_entry() {
+    // Seat a's desktop runs on b's app data folder (b has no [seat.desktop], so nothing refuses it).
+    let shared = format!("~/{APP_DATA}/Claude-b");
+    let dir = format!("{APP_DATA}/Claude-b/scratch-workspaces/acct/org/scratch-2026-12-15-a1b2c3");
+    let e = desktop_env(Some(&shared), "");
+    assert_eq!(works_in(&e, "a", &dir), Some(2), "a can't be told from b");
+    assert_eq!(works_in(&e, "b", &dir), Some(2), "b can't be told from a");
+
+    // A folder entry decides it then.
+    let e = desktop_env(
+        Some(&shared),
+        &format!(
+            "\n[[folder]]\npath = \"~/{APP_DATA}/Claude-b/scratch-workspaces\"\nowner = \"b\"\n"
+        ),
+    );
+    assert_eq!(works_in(&e, "b", &dir), Some(0), "the folder's owner");
+    assert_eq!(works_in(&e, "a", &dir), Some(2), "not the folder's owner");
+}
+
 impl Env {
     fn hook_with_dir(&self, kind: &str, seat: &str, dir: &str) -> Output {
         use std::io::Write;
