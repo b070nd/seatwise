@@ -12046,6 +12046,148 @@ impl FakeKuayle {
     }
 }
 
+/// A team whose task store is Kuayle at `https://127.0.0.1:{port}`, its token in the vault.
+#[cfg(unix)]
+fn https_kuayle_env(port: u16, token: &str) -> Env {
+    let e = team_env();
+    let cfg = read(&e.config);
+    fs::write(
+        &e.config,
+        format!(
+            "[tasks]\nstore = \"kuayle\"\nurl = \"https://127.0.0.1:{port}\"\nworkspace = \"w\"\nteam = \"SW\"\ntoken = \"KUAYLE_TOKEN\"\n{cfg}\n[vault.KUAYLE_TOKEN]\n"
+        ),
+    )
+    .unwrap();
+    {
+        use std::io::Write;
+        let mut child = e
+            .seat("", &["vault", "set", "KUAYLE_TOKEN"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{token}").unwrap();
+        ok(&child.wait_with_output().unwrap());
+    }
+    e
+}
+
+#[cfg(unix)]
+#[test]
+fn an_https_task_store_gets_a_tls_handshake_and_never_the_token_in_the_clear() {
+    // Whatever crypto library ureq brings, an https URL starts with a TLS handshake: a peer that isn't a TLS server sees
+    // a ClientHello and nothing else, and seatwise says it can't reach the store instead of crashing.
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut head = [0u8; 5];
+        s.read_exact(&mut head).unwrap();
+        let mut rest = vec![0u8; usize::from(u16::from_be_bytes([head[3], head[4]]))];
+        s.read_exact(&mut rest).unwrap();
+        [head.to_vec(), rest].concat()
+        // Dropping the socket and the listener hangs up on the handshake and refuses any retry.
+    });
+    let token = "kuayle_pat_never_in_the_clear";
+    let e = https_kuayle_env(port, token);
+
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "build it", "body": "make"}),
+    );
+    assert!(err, "{said}");
+    assert!(
+        said.contains(&format!("https://127.0.0.1:{port} can't be reached")),
+        "{said}"
+    );
+    assert!(
+        !said.contains(token) && !said.contains("panicked"),
+        "{said}"
+    );
+
+    let hello = peer.join().unwrap();
+    assert_eq!(hello[0], 0x16, "not a TLS handshake record: {hello:02x?}");
+    assert_eq!(hello[1], 0x03, "not TLS: {hello:02x?}");
+    assert_eq!(hello[5], 0x01, "not a ClientHello: {hello:02x?}");
+    for secret in [token.as_bytes(), b"Authorization", b"Bearer"] {
+        assert!(
+            !hello.windows(secret.len()).any(|w| w == secret),
+            "the handshake carried {}",
+            String::from_utf8_lossy(secret)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_https_task_store_with_an_untrusted_certificate_is_refused_before_the_token_is_sent() {
+    // A real TLS server whose certificate is right for 127.0.0.1 and valid until 9999, but signed by nobody a client
+    // trusts. Only the trust is wrong, so the client must refuse it for that reason, and never send the request.
+    // tests/data/untrusted-127.0.0.1.pem holds that certificate and its key; the key protects nothing.
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use std::io::Read;
+    let pem: &[u8] = include_bytes!("data/untrusted-127.0.0.1.pem");
+    let certs = CertificateDer::pem_slice_iter(pem)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_slice(pem).unwrap();
+    let config = std::sync::Arc::new(
+        rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap(),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut conn = rustls::ServerConnection::new(config).unwrap();
+        while conn.is_handshaking() {
+            if let Err(e) = conn.complete_io(&mut s) {
+                return Err(e.to_string());
+            }
+        }
+        // The client accepted the certificate: keep what it sends, to show what leaked.
+        let mut plain = Vec::new();
+        let _ = conn.complete_io(&mut s);
+        let _ = conn.reader().read_to_end(&mut plain);
+        Ok(String::from_utf8_lossy(&plain).into_owned())
+    });
+    let token = "kuayle_pat_never_past_a_bad_certificate";
+    let e = https_kuayle_env(port, token);
+
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "build it", "body": "make"}),
+    );
+    assert!(err, "{said}");
+    // The reason is the issuer, not the name, the dates or the connection.
+    assert!(
+        said.contains(&format!(
+            "https://127.0.0.1:{port} can't be reached: io: invalid peer certificate: UnknownIssuer"
+        )),
+        "{said}"
+    );
+    assert!(
+        !said.contains(token) && !said.contains("panicked"),
+        "{said}"
+    );
+
+    // The client hangs up during the handshake, so not a byte of the request reaches the server.
+    if let Ok(plain) = server.join().unwrap() {
+        panic!("the client trusted an unknown certificate and sent: {plain}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn with_kuayle_configured_tasks_are_its_issues() {
