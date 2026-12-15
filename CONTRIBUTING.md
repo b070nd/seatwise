@@ -20,6 +20,13 @@ origin's main, `.` the checkout (`--help` lists how; `scripts/install.sh` does t
 working tree with changes or a tag that doesn't match `Cargo.toml`.
 
 CI runs the same checks on Linux, macOS and Windows, plus `cargo audit` and `cargo package`.
+A pull request that changes `Cargo.toml`, `Cargo.lock` or the release workflows also runs `release-preflight`: it
+builds and packs the release binaries for all six release targets with the release's own workflow
+(`.github/workflows/build-release.yml`), checks each archive with `scripts/check-release-archive.sh`, starts the ones
+the runner can execute, and publishes nothing. It can be started by hand from the Actions tab too.
+Windows x64 builds in CI and releases use one pinned NASM (`.github/actions/setup-nasm`: the version and the
+installer's SHA-256 are in that file), checked before it runs, and may not fall back to prebuilt assembly. The preflight
+also runs `cargo install` on Windows x64 without any NASM, as a user would.
 
 Tests never touch your real setup. Every location seatwise uses can be moved with an environment variable
 (`SEATWISE_CONFIG`, `SEATWISE_DATA`, `SEATWISE_HOME`, see `src/paths.rs`), and the integration tests in `tests/cli.rs`
@@ -79,7 +86,7 @@ tested with. The merge button would add the maintainer's own identity to every m
 1. Move the Unreleased entries in CHANGELOG.md under a new `## [x.y.z] - YYYY-MM-DD` heading and set `version` in
    `Cargo.toml` to the same number.
 2. Merge that, then tag the commit `vx.y.z` and push the tag. The release workflow checks that the tag, `Cargo.toml` and
-   the changelog agree, builds binaries for Linux, macOS and Windows (x86_64 and arm64), and publishes them with
-   checksums, build provenance and the changelog section as notes.
+   the changelog agree, builds binaries for Linux, macOS and Windows (x86_64 and arm64) with the same workflow as the preflight, checks
+   each archive, and publishes them with checksums, build provenance and the changelog section as notes.
 3. Publish the same commit to crates.io: with the tag checked out and a clean working tree, run
    `cargo publish --locked`. A published version can't be replaced, only yanked, so check the release first.

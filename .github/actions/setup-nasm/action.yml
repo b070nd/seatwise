@@ -1,0 +1,34 @@
+name: setup-nasm
+description: >-
+  Install one pinned NASM for Windows x64 builds, from the Chocolatey package that embeds the upstream installer. The
+  installer is checked against a pinned SHA-256 before it runs, and the build is told not to fall back to aws-lc-sys's
+  prebuilt assembly objects, so a missing or wrong NASM fails the build instead of going unnoticed.
+runs:
+  using: composite
+  steps:
+    - name: NASM, pinned and checked
+      shell: pwsh
+      env:
+        # Chocolatey package 3.2.0 embeds nasm-3.02-installer-x64.exe. NASM publishes no checksums; this is the
+        # installer's SHA-256 as recorded in winget's manifest NASM.NASM 3.02, and in the package's VERIFICATION.txt.
+        NASM_PACKAGE_VERSION: "3.2.0"
+        NASM_VERSION: "3.02"
+        NASM_INSTALLER_SHA256: 0DDB40310861EB29F4D649FEB9466779982A2D251C0DB2B9CF0D21CF591171F3
+      # Writes only constants to GITHUB_PATH and GITHUB_ENV (NASM's install folder, AWS_LC_SYS_PREBUILT_NASM=0).
+      run: | # zizmor: ignore[github-env]
+        $ErrorActionPreference = 'Stop'
+        # Unpack the package without running its install script, so the installer is checked before it runs.
+        choco install nasm --version="$env:NASM_PACKAGE_VERSION" --yes --no-progress --skip-automation-scripts
+        if ($LASTEXITCODE -ne 0) { throw "choco install nasm $env:NASM_PACKAGE_VERSION failed" }
+        $installer = Join-Path $env:ChocolateyInstall "lib\nasm\tools\nasm-$env:NASM_VERSION-installer-x64.exe"
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash
+        if ($hash -ne $env:NASM_INSTALLER_SHA256) { throw "$installer has SHA-256 $hash, expected $env:NASM_INSTALLER_SHA256" }
+        $p = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "the NASM installer exited with $($p.ExitCode)" }
+        $dir = Join-Path $env:ProgramFiles 'NASM'
+        $said = & (Join-Path $dir 'nasm.exe') -v
+        if ($said -notmatch "^NASM version $([regex]::Escape($env:NASM_VERSION)) ") { throw "installed NASM says: $said" }
+        Write-Output "$said, from $dir"
+        # First on PATH, ahead of any NASM the runner image brings.
+        Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
+        Add-Content -LiteralPath $env:GITHUB_ENV -Value 'AWS_LC_SYS_PREBUILT_NASM=0'
