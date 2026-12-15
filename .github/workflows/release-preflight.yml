@@ -1,0 +1,31 @@
+name: release-preflight
+# Builds, packs and checks the release binaries for every release target, exactly as a release would, without
+# publishing anything: so a dependency or build change that breaks one target shows on its pull request, not on the day
+# of a release. It runs on pull requests that change what goes into a release build (Dependabot's included: it needs no
+# secrets) and by hand. It is not a required check; scripts/merge-pr.sh still refuses a pull request while it is
+# running or failed.
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - rust-toolchain
+      - rust-toolchain.toml
+      - .cargo/**
+      - .github/workflows/build-release.yml
+      - .github/workflows/release-preflight.yml
+      - .github/workflows/release.yml
+      - scripts/check-release-archive.sh
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-preflight-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    uses: ./.github/workflows/build-release.yml
+    with:
+      version: preflight
+      retention-days: "3"
