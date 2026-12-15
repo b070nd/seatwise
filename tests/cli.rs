@@ -12116,6 +12116,7 @@ fn an_https_task_store_gets_a_tls_handshake_and_never_the_token_in_the_clear() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn with_kuayle_configured_tasks_are_its_issues() {
     let kuayle = FakeKuayle::start();
