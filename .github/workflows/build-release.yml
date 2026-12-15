@@ -23,14 +23,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # run: the runner can execute what it builds, so the archive's `seat` is started too.
+        # native: the runner can execute what it builds, so the archive's `seat` is started too.
         include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, run: true }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, run: true }
-          - { target: x86_64-apple-darwin, os: macos-15, run: false }
-          - { target: aarch64-apple-darwin, os: macos-15, run: true }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest, run: true }
-          - { target: aarch64-pc-windows-msvc, os: windows-latest, run: false }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, native: "yes" }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, native: "yes" }
+          - { target: x86_64-apple-darwin, os: macos-15, native: "no" }
+          - { target: aarch64-apple-darwin, os: macos-15, native: "yes" }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, native: "yes" }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, native: "no" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -72,16 +72,20 @@ jobs:
       - name: Check the archive
         shell: bash
         env:
-          RUN: ${{ matrix.run && '--run' || '' }}
+          NATIVE: ${{ matrix.native }}
         run: |
           archive=$(ls dist/seatwise-*)
-          scripts/check-release-archive.sh "$archive" "$TARGET" ${RUN:+"$RUN"}
+          case "$NATIVE" in
+            yes) scripts/check-release-archive.sh "$archive" "$TARGET" --run; started="yes, --version" ;;
+            no) scripts/check-release-archive.sh "$archive" "$TARGET"; started="no: cross-compiled, not run" ;;
+            *) echo "matrix.native must be yes or no, not '$NATIVE'"; exit 1 ;;
+          esac
           bin=seat; case "$TARGET" in *windows*) bin=seat.exe;; esac
           {
             echo "### $TARGET"
             echo "| build | binary | archive | started |"
             echo "|---|---|---|---|"
-            echo "| ${BUILD_SECONDS}s | $(wc -c < "target/$TARGET/release/$bin" | tr -d ' ') bytes | $(wc -c < "$archive" | tr -d ' ') bytes | ${RUN:+yes, --version}${RUN:-no: cross-compiled, not run} |"
+            echo "| ${BUILD_SECONDS}s | $(wc -c < "target/$TARGET/release/$bin" | tr -d ' ') bytes | $(wc -c < "$archive" | tr -d ' ') bytes | $started |"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
