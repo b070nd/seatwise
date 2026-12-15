@@ -1206,6 +1206,10 @@ fn desktop_env(data_a: Option<&str>, extra: &str) -> Env {
     .unwrap();
     let mut cfg = read(&e.config);
     if let Some(dir) = data_a {
+        assert!(
+            cfg.contains("org_uuid = \"org-a\"\n"),
+            "the fixture changed"
+        );
         cfg = cfg.replacen(
             "org_uuid = \"org-a\"\n",
             &format!(
@@ -1233,6 +1237,8 @@ fn only_the_scratch_workspaces_folder_at_the_top_of_a_seats_app_data_is_its_own(
     for dir in [
         "Cache/scratch-workspaces-x",
         "IndexedDB/scratch-workspace",
+        // The exact name, but not directly in the app data.
+        "Cache/scratch-workspaces/x",
         "scratch-workspaces-demo",
         // The folder that holds every scratch workspace is no session's own.
         "scratch-workspaces",
@@ -1249,9 +1255,13 @@ fn only_the_scratch_workspaces_folder_at_the_top_of_a_seats_app_data_is_its_own(
 fn a_seat_whose_app_data_is_the_home_folder_cant_take_another_seats_project() {
     // Odd, but nothing refuses it: seat a's desktop data folder is the home folder, which holds b's project.
     let e = desktop_env(Some("~"), "");
-    let dir = "proj-b/scratch-workspaces-demo";
-    assert_eq!(works_in(&e, "b", dir), Some(0), "b's own project");
-    assert_eq!(works_in(&e, "a", dir), Some(2), "not a's");
+    for dir in [
+        "proj-b/scratch-workspaces-demo",
+        "proj-b/scratch-workspaces/x",
+    ] {
+        assert_eq!(works_in(&e, "b", dir), Some(0), "{dir} is b's own project");
+        assert_eq!(works_in(&e, "a", dir), Some(2), "{dir} is not a's");
+    }
 }
 
 #[test]

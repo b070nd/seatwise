@@ -38,9 +38,10 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   each time. Everything inside that folder counts as the seat's, as if it were a folder entry: the guard lets that seat
   work there and keeps the other seats out; nothing to link. A folder entry inside it, or at it, decides instead, the
   innermost one winning as usual; an entry around it (a closed `~/Library`, say) does not. Only when exactly one Claude
-  Code seat uses that app data folder: two seats sharing it get nothing implicitly, and a folder entry decides. Other
-  folders whose names start with `scratch-workspace`, elsewhere in the app data, count for nothing. Not yet seen in a
-  live session.
+  Code seat uses that app data folder: two seats sharing it get nothing implicitly, and a folder entry decides. Only
+  what is inside `<app data>/scratch-workspaces` counts: not that folder itself, not a look-alike such as
+  `scratch-workspaces-demo`, not a `scratch-workspaces` deeper down. A linked git worktree made inside it is the seat's
+  too, wherever its main checkout is. Not yet seen in a live session.
 
 ## Limits (what is enforced and what isn't)
 

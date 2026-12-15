@@ -114,7 +114,8 @@ pub fn worktree_main(path: &Path) -> Option<PathBuf> {
 /// holds it: the app makes a new one for every such session, so it can't be linked. Only a folder inside
 /// `scratch-workspaces` directly in the app data folder counts, where the app documents it, and only when exactly one
 /// Claude Code seat uses that app data folder. That `scratch-workspaces` folder then counts as one more folder entry
-/// for the seat: an entry inside it, or at it, decides instead; one around it does not.
+/// for the seat: an entry inside it, or at it, decides instead; one around it does not. It also comes before the main
+/// checkout of a linked worktree made inside it.
 pub fn owner_of<'a>(cfg: &'a Config, path: &Path) -> Option<Owner<'a>> {
     let folder = folder_in(cfg, path);
     if let Some((anchor, seat)) = scratch_seat(cfg, path)
@@ -149,13 +150,14 @@ fn scratch_seat<'a>(cfg: &'a Config, path: &Path) -> Option<(usize, &'a crate::c
 }
 
 /// The configured folder an already-normalized path is in (the innermost), or else the one its linked worktree's main
-/// checkout is in.
+/// checkout is in. Folder entries only: unlike [`owner_of`], a seat's scratch workspaces don't count.
 pub fn folder_of<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Folder> {
     folder_in(cfg, path)
         .map(|(_, f)| f)
         .or_else(|| in_main_checkout(cfg, path))
 }
 
+/// The configured folder the main checkout of the linked worktree `path` is in.
 fn in_main_checkout<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Folder> {
     let main = worktree_main(path)?;
     folder_in(cfg, &normalize(&main, &paths::home())).map(|(_, f)| f)
