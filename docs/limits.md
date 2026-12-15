@@ -54,15 +54,14 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   (not yet seen in a live session); its `/.vol/<device>/<inode>` spelling and a hard link to a file in it aren't
   recognised. macOS and Windows ignore case here, so on a case-sensitive volume two folders whose names differ only in
   case count as one. On Linux case counts, on a mount that ignores it too.
-- A linked git worktree (`git worktree add`) also answers to its repository: a seat doesn't start in it or touch it
-  when the repository's git directory is another seat's or closed to every seat, whatever folder the worktree is in, a
+- A linked git worktree (`git worktree add`) also answers to its repository: a seat doesn't start in it or touch it when
+  the repository's git directory is another seat's or closed to every seat, whatever folder the worktree is in, a
   scratch workspace included. Shared repositories and ones assigned to nobody stay as the folder says. A `.git` file
-  that can't be read or names no git directory, a `.git` that is a pipe, a socket or a device (never opened), and a
-  folder that can't be searched for one, are refused (`strict`) or asked about (`warn`). Not yet seen in a live
-  session. A worktree is judged by the repository path its `.git` file
-  names, even if that repository has since moved. Only the nearest `.git` counts, and only a linked worktree's: a
-  submodule or another repository inside a worktree, a `.git` file that points straight at another repository, and
-  what git reads on its own, aren't followed.
+  that can't be read or names no git directory, a `.git` that is a pipe, a socket or a device (not read), and a
+  folder that can't be searched for one, are refused (`strict`) or asked about (`warn`). Not yet seen in a live session.
+  A worktree is judged by the repository path its `.git` file names, even if that repository has since moved. Only the
+  nearest `.git` counts, and only a linked worktree's: a submodule or another repository inside a worktree, a `.git`
+  file that points straight at another repository, and what git reads on its own, aren't followed.
 - Shell commands (Bash, PowerShell) are scanned for absolute and home-relative paths. Relative paths written plainly,
   such as `../other`, and `cd` are followed too (not yet seen in a live session). Paths built at runtime, wildcards,
   and what a script or another program opens are not caught.

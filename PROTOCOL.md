@@ -123,6 +123,9 @@ Open as of 2026-12-05. Remove a line only with the fix and its test.
   computers can both claim it.
 - A session's claim takes the parent of its team tool server for the agent. Not yet seen in a live Claude Code or
   Codex session, the desktop app included.
+- `folders::git_link` checks that a `.git` is a plain file before reading it, but a `.git` swapped for a named pipe
+  between that check and the read still holds the hook until Claude Code's hook timeout. Closing it needs a
+  non-blocking open, which std doesn't offer without a platform flag.
 - `seat tui` refuses the desktop update when its process descends from a desktop app instance (a panel inside the
   app, which the update quits). Not yet seen from a live panel of the app.
 - The desktop app gets the seat's guard hooks and shared files before it opens, as `seat run` does. Not yet seen in a

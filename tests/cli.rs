@@ -166,6 +166,18 @@ impl Env {
     }
 
     fn hook(&self, kind: &str, seat: &str, input: serde_json::Value) -> Output {
+        self.hook_or_hang(kind, seat, input, std::time::Duration::MAX)
+            .expect("no time limit")
+    }
+
+    /// `seat hook`, killed if it hasn't finished within `limit` (then `None`).
+    fn hook_or_hang(
+        &self,
+        kind: &str,
+        seat: &str,
+        input: serde_json::Value,
+        limit: std::time::Duration,
+    ) -> Option<Output> {
         use std::io::Write;
         let mut child = self
             .seat("", &["hook", kind, seat])
@@ -180,7 +192,16 @@ impl Env {
             .unwrap()
             .write_all(input.to_string().as_bytes())
             .unwrap();
-        child.wait_with_output().unwrap()
+        let start = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > limit {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Some(child.wait_with_output().unwrap())
     }
 }
 
@@ -1499,14 +1520,18 @@ fn worktree_of(e: &Env, main: &str, wt: &str) {
     git(&main, &["worktree", "add", "-q", &p(&e.home.join(wt))]);
 }
 
-/// The tool hook for `seat` editing `file` from `cwd`.
-fn edit_hook(e: &Env, seat: &str, cwd: &str, file: &str) -> Output {
-    let input = serde_json::json!({
+/// The tool hook's input for editing `file` from `cwd`.
+fn edit_input(e: &Env, cwd: &str, file: &str) -> serde_json::Value {
+    serde_json::json!({
         "tool_name": "Edit",
         "tool_input": { "file_path": p(&e.home.join(file)) },
         "cwd": p(&e.home.join(cwd)),
-    });
-    e.hook("tool", seat, input)
+    })
+}
+
+/// The tool hook for `seat` editing `file` from `cwd`.
+fn edit_hook(e: &Env, seat: &str, cwd: &str, file: &str) -> Output {
+    e.hook("tool", seat, edit_input(e, cwd, file))
 }
 
 /// The tool hook's exit code for `seat` editing `file` from `cwd`: 0 allowed, 2 refused.
@@ -1741,40 +1766,6 @@ fn a_worktree_of_a_bare_repository_belongs_with_the_bare_repository() {
     );
 }
 
-/// The tool hook for `seat` editing `file`, killed if it hasn't finished within ten seconds (then `None`).
-#[cfg(unix)]
-fn edit_hook_within(e: &Env, seat: &str, file: &str) -> Option<Output> {
-    use std::io::Write;
-    let input = serde_json::json!({
-        "tool_name": "Edit",
-        "tool_input": { "file_path": p(&e.home.join(file)) },
-        "cwd": p(&e.home.join("proj-a")),
-    });
-    let mut child = e
-        .seat("", &["hook", "tool", seat])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.to_string().as_bytes())
-        .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
-        if std::time::Instant::now() > deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            return None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    Some(child.wait_with_output().unwrap())
-}
-
 #[test]
 fn a_git_file_with_an_empty_gitdir_is_unknown_evidence() {
     for gitdir in ["gitdir:\n", "gitdir:   \n", "gitdir:"] {
@@ -1823,11 +1814,44 @@ fn a_git_entry_that_is_not_a_regular_file_is_unknown_and_never_read() {
     let fifo = e.home.join("proj-a/pipe/.git");
     let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success());
-    let out = edit_hook_within(&e, "a", "proj-a/pipe/x.rs").expect("the hook hung on a named pipe");
+    let hook = |e: &Env, file: &str| {
+        let input = edit_input(e, "proj-a", file);
+        e.hook_or_hang("tool", "a", input, std::time::Duration::from_secs(10))
+            .expect("the hook hung on a named pipe")
+    };
+    let out = hook(&e, "proj-a/pipe/x.rs");
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
     assert!(text(&out).contains("can't be told"), "{}", text(&out));
 
-    // A link to a real .git file or folder is followed as before.
+    // A link to a pipe is a pipe.
+    fs::create_dir_all(e.home.join("proj-a/to-pipe")).unwrap();
+    std::os::unix::fs::symlink(&fifo, e.home.join("proj-a/to-pipe/.git")).unwrap();
+    let out = hook(&e, "proj-a/to-pipe/x.rs");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+
+    // Under warn it is asked about, and doesn't hang either.
+    let e = setup_with(r#"enforcement = "warn""#);
+    fs::create_dir_all(e.home.join("proj-a/pipe")).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(e.home.join("proj-a/pipe/.git"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = hook(&e, "proj-a/pipe/x.rs");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(
+        text(&out).contains(r#""permissionDecision":"ask""#),
+        "{}",
+        text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_link_to_a_real_git_file_or_folder_is_followed_as_before() {
+    let e = desktop_env(None, "");
     worktree_of(&e, "proj-a/repo", "proj-a/wt-own");
     worktree_of(&e, "proj-b/repo", "proj-a/wt-b");
     for wt in ["proj-a/wt-own", "proj-a/wt-b"] {
