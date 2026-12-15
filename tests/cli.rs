@@ -7619,7 +7619,6 @@ fn team_quickstart_demo_needs_no_logins_and_touches_nothing() {
 }
 
 /// A git command in a test repo, untouched by this machine's git config.
-#[cfg(unix)]
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
