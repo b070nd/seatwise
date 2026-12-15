@@ -1610,6 +1610,7 @@ version = "0.21.1"
 dependencies = [
  "anyhow",
  "arboard",
+ "aws-lc-rs",
  "clap",
  "clap_complete",
  "dirs",
