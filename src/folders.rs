@@ -118,27 +118,29 @@ pub fn worktree_main(path: &Path) -> Option<PathBuf> {
 /// checkout of a linked worktree made inside it.
 pub fn owner_of<'a>(cfg: &'a Config, path: &Path) -> Option<Owner<'a>> {
     match resolve(cfg, path)? {
-        Holder::Scratch(seat) => Some(Owner::Seat(&seat.name)),
-        Holder::Folder(f) => Some(f.owner()),
+        Decider::Scratch(seat) => Some(Owner::Seat(&seat.name)),
+        Decider::Folder(f) => Some(f.owner()),
     }
 }
 
-/// What decides about a path: a seat's scratch workspaces or a configured folder. See [`owner_of`].
-enum Holder<'a> {
+/// What decides about a path: a seat's scratch workspaces or a configured folder.
+enum Decider<'a> {
     Scratch(&'a crate::config::Seat),
     Folder(&'a crate::config::Folder),
 }
 
-fn resolve<'a>(cfg: &'a Config, path: &Path) -> Option<Holder<'a>> {
+/// What decides about an already-normalized path, by the rules [`owner_of`] gives; the guard and the vault both ask
+/// here.
+fn resolve<'a>(cfg: &'a Config, path: &Path) -> Option<Decider<'a>> {
     let folder = folder_in(cfg, path);
     if let Some((anchor, seat)) = scratch_seat(cfg, path)
         && folder.is_none_or(|(depth, _)| depth < anchor)
     {
-        return Some(Holder::Scratch(seat));
+        return Some(Decider::Scratch(seat));
     }
     match folder {
-        Some((_, f)) => Some(Holder::Folder(f)),
-        None => in_main_checkout(cfg, path).map(Holder::Folder),
+        Some((_, f)) => Some(Decider::Folder(f)),
+        None => in_main_checkout(cfg, path).map(Decider::Folder),
     }
 }
 
@@ -167,8 +169,8 @@ fn scratch_seat<'a>(cfg: &'a Config, path: &Path) -> Option<(usize, &'a crate::c
 /// they are no project.
 pub fn folder_of<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Folder> {
     match resolve(cfg, path)? {
-        Holder::Scratch(_) => None,
-        Holder::Folder(f) => Some(f),
+        Decider::Scratch(_) => None,
+        Decider::Folder(f) => Some(f),
     }
 }
 

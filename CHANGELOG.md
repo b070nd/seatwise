@@ -19,9 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A guarded seat refused every desktop app session started without a folder: the app runs those in a new scratch
   workspace in `scratch-workspaces` directly in the seat's own app data, which no folder entry covers. That folder now
   counts as the seat's, like a folder entry: closed to the other seats, and a folder entry inside it or at it still
-  decides. Only when exactly one Claude Code seat uses that app data (not yet seen in a live session). For the vault
-  such a workspace is outside every project, so a folder entry around it doesn't give it that project's values or
-  environment, and `seat vault pull` refuses there.
+  decides. Only when exactly one Claude Code seat uses that app data. For the vault such a workspace is outside every
+  project, so a folder entry around it doesn't give it that project's values or environment, and `seat vault pull`
+  refuses there (not yet seen in a live session).
 
 ## [0.21.0] - 2026-12-10
 

@@ -472,14 +472,21 @@ pub fn render_dotenv(pairs: &[(String, String)]) -> String {
 /// `seat vault pull`: the values a project's sessions get, as its `.env.local`. Placeholders only, unless `all`,
 /// which writes secrets in plain text and so needs git to ignore the file. Returns the file and how many it holds.
 pub fn pull(cfg: &Config, dir: &std::path::Path, all: bool) -> Result<(PathBuf, usize)> {
-    let folder = crate::folders::folder_of(cfg, &crate::folders::normalize(dir, &paths::home()))
-        .ok_or_else(|| {
-            UserError::new(format!(
-                "{} isn't in a configured project",
-                paths::contract(dir)
-            ))
-            .resolution("Link it first: seat link <seat> <path>")
-        })?;
+    let at = crate::folders::normalize(dir, &paths::home());
+    let folder = crate::folders::folder_of(cfg, &at).ok_or_else(|| {
+        let e = UserError::new(format!(
+            "{} isn't in a configured project",
+            paths::contract(dir)
+        ));
+        // A scratch workspace is no project, and the desktop app makes a new one for every session.
+        if crate::folders::owner_of(cfg, &at).is_some() {
+            e.resolution(
+                "Pull in a project's folder: a desktop scratch workspace has no project values",
+            )
+        } else {
+            e.resolution("Link it first: seat link <seat> <path>")
+        }
+    })?;
     let crate::config::Owner::Seat(seat) = folder.owner() else {
         bail!(UserError::new(format!(
             "project {} isn't one seat's, so it has no values of its own",
