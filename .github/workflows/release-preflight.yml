@@ -13,6 +13,7 @@ on:
       - rust-toolchain
       - rust-toolchain.toml
       - .cargo/**
+      - .github/actions/**
       - .github/workflows/build-release.yml
       - .github/workflows/release-preflight.yml
       - .github/workflows/release.yml
@@ -29,3 +30,30 @@ jobs:
     with:
       version: preflight
       retention-days: "3"
+
+  # A Windows x64 source install the way a user does it, without NASM: aws-lc-sys must manage with its prebuilt
+  # assembly objects (the prebuilt-nasm feature), since NASM is recommended there, not required.
+  source-install-windows:
+    name: cargo install (x86_64-pc-windows-msvc, no NASM)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install without NASM on PATH
+        shell: bash
+        run: |
+          keep=""
+          IFS=: read -ra dirs <<< "$PATH"
+          for d in "${dirs[@]}"; do
+            [ -e "$d/nasm.exe" ] || [ -e "$d/nasm" ] || keep="${keep:+$keep:}$d"
+          done
+          export PATH="$keep"
+          if command -v nasm; then echo "NASM is still on PATH"; exit 1; fi
+          cargo install --path . --locked --root "$RUNNER_TEMP/seat"
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          said="$("$RUNNER_TEMP/seat/bin/seat.exe" --version)"
+          [ "$said" = "seat $version" ] || { echo "seat --version said '$said'"; exit 1; }
+          echo "ok: installed without NASM: $said"

@@ -43,6 +43,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
+      - if: matrix.target == 'x86_64-pc-windows-msvc'
+        uses: ./.github/actions/setup-nasm
       - name: Build tools on the runner
         shell: bash
         run: |

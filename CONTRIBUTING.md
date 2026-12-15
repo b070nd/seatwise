@@ -24,6 +24,9 @@ A pull request that changes `Cargo.toml`, `Cargo.lock` or the release workflows 
 builds and packs the release binaries for all six release targets with the release's own workflow
 (`.github/workflows/build-release.yml`), checks each archive with `scripts/check-release-archive.sh`, starts the ones
 the runner can execute, and publishes nothing. It can be started by hand from the Actions tab too.
+Windows x64 builds in CI and releases use one pinned NASM (`.github/actions/setup-nasm`: the version and the
+installer's SHA-256 are in that file), checked before it runs, and may not fall back to prebuilt assembly. The preflight
+also runs `cargo install` on Windows x64 without any NASM, as a user would.
 
 Tests never touch your real setup. Every location seatwise uses can be moved with an environment variable
 (`SEATWISE_CONFIG`, `SEATWISE_DATA`, `SEATWISE_HOME`, see `src/paths.rs`), and the integration tests in `tests/cli.rs`
