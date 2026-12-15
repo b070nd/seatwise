@@ -12048,6 +12048,75 @@ impl FakeKuayle {
 
 #[cfg(unix)]
 #[test]
+fn an_https_task_store_gets_a_tls_handshake_and_never_the_token_in_the_clear() {
+    // Whatever crypto library ureq brings, an https URL starts with a TLS handshake: a peer that isn't a TLS server sees
+    // a ClientHello and nothing else, and seatwise says it can't reach the store instead of crashing.
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut head = [0u8; 5];
+        s.read_exact(&mut head).unwrap();
+        let mut rest = vec![0u8; usize::from(u16::from_be_bytes([head[3], head[4]]))];
+        s.read_exact(&mut rest).unwrap();
+        [head.to_vec(), rest].concat()
+        // Dropping the socket and the listener hangs up on the handshake and refuses any retry.
+    });
+    let e = team_env();
+    let cfg = read(&e.config);
+    fs::write(
+        &e.config,
+        format!(
+            "[tasks]\nstore = \"kuayle\"\nurl = \"https://127.0.0.1:{port}\"\nworkspace = \"w\"\nteam = \"SW\"\ntoken = \"KUAYLE_TOKEN\"\n{cfg}\n[vault.KUAYLE_TOKEN]\n"
+        ),
+    )
+    .unwrap();
+    let token = "kuayle_pat_never_in_the_clear";
+    {
+        use std::io::Write;
+        let mut child = e
+            .seat("", &["vault", "set", "KUAYLE_TOKEN"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{token}").unwrap();
+        ok(&child.wait_with_output().unwrap());
+    }
+
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "build it", "body": "make"}),
+    );
+    assert!(err, "{said}");
+    assert!(
+        said.contains(&format!("https://127.0.0.1:{port} can't be reached")),
+        "{said}"
+    );
+    assert!(
+        !said.contains(token) && !said.contains("panicked"),
+        "{said}"
+    );
+
+    let hello = peer.join().unwrap();
+    assert_eq!(hello[0], 0x16, "not a TLS handshake record: {hello:02x?}");
+    assert_eq!(hello[1], 0x03, "not TLS: {hello:02x?}");
+    assert_eq!(hello[5], 0x01, "not a ClientHello: {hello:02x?}");
+    for secret in [token.as_bytes(), b"Authorization", b"Bearer"] {
+        assert!(
+            !hello.windows(secret.len()).any(|w| w == secret),
+            "the handshake carried {}",
+            String::from_utf8_lossy(secret)
+        );
+    }
+}
+
+#[test]
 fn with_kuayle_configured_tasks_are_its_issues() {
     let kuayle = FakeKuayle::start();
     let e = team_env();
