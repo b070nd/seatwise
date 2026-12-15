@@ -1566,6 +1566,7 @@ dependencies = [
  "dunce",
  "notify-rust",
  "ratatui",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
