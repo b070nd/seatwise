@@ -89,10 +89,9 @@ pub fn key_string(p: &Path) -> String {
 /// which Claude Code and agent tools use for isolated threads). Reads `.git` files only; runs no git.
 pub fn worktree_main(path: &Path) -> Option<PathBuf> {
     match git_link(path) {
-        GitLink::Linked(common) => {
-            // `<main>/.git`, or a bare repository's own folder: the checkout is around it.
-            common.parent().map(Path::to_path_buf)
-        }
+        // The folder around the git directory: the main checkout (around `.git`), or the folder holding a bare
+        // repository.
+        GitLink::Linked(common) => common.parent().map(Path::to_path_buf),
         GitLink::None | GitLink::Unknown(_) => None,
     }
 }
@@ -105,7 +104,7 @@ pub enum GitLink {
     None,
     /// A linked worktree: the git directory of the repository it belongs to (`<main>/.git`, or a bare `repo.git`).
     Linked(PathBuf),
-    /// A `.git` file that can't be read or doesn't name a git directory.
+    /// A `.git` that can't be looked at or read, or a `.git` file that doesn't name a git directory.
     Unknown(PathBuf),
 }
 
@@ -113,11 +112,19 @@ pub enum GitLink {
 pub fn git_link(path: &Path) -> GitLink {
     for dir in path.ancestors() {
         let dot_git = dir.join(".git");
-        let Ok(meta) = std::fs::metadata(&dot_git) else {
-            if std::fs::symlink_metadata(&dot_git).is_ok() {
-                return GitLink::Unknown(dot_git); // a link to nowhere
+        let meta = match std::fs::metadata(&dot_git) {
+            Ok(meta) => meta,
+            // Not there (or the path runs through a file): look further up. A link to nowhere is there.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) && std::fs::symlink_metadata(&dot_git).is_err() =>
+            {
+                continue;
             }
-            continue;
+            // A folder that can't be searched: whether there is one can't be told.
+            Err(_) => return GitLink::Unknown(dot_git),
         };
         if meta.is_dir() {
             return GitLink::None; // a main checkout (or a plain clone)

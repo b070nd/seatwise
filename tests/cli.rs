@@ -1499,14 +1499,19 @@ fn worktree_of(e: &Env, main: &str, wt: &str) {
     git(&main, &["worktree", "add", "-q", &p(&e.home.join(wt))]);
 }
 
-/// The tool hook's exit code for `seat` editing `file` from `cwd`: 0 allowed, 2 refused.
-fn edits(e: &Env, seat: &str, cwd: &str, file: &str) -> Option<i32> {
+/// The tool hook for `seat` editing `file` from `cwd`.
+fn edit_hook(e: &Env, seat: &str, cwd: &str, file: &str) -> Output {
     let input = serde_json::json!({
         "tool_name": "Edit",
         "tool_input": { "file_path": p(&e.home.join(file)) },
         "cwd": p(&e.home.join(cwd)),
     });
-    e.hook("tool", seat, input).status.code()
+    e.hook("tool", seat, input)
+}
+
+/// The tool hook's exit code for `seat` editing `file` from `cwd`: 0 allowed, 2 refused.
+fn edits(e: &Env, seat: &str, cwd: &str, file: &str) -> Option<i32> {
+    edit_hook(e, seat, cwd, file).status.code()
 }
 
 #[test]
@@ -1586,24 +1591,60 @@ fn a_git_file_whose_repository_cant_be_told_is_refused_under_strict() {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         if unreadable {
             assert_eq!(code, Some(2), "a .git file that can't be read");
+        } else {
+            eprintln!("skipped: running as a user who reads any file");
         }
+
+        // A folder that can't be searched: whether a .git is in it can't be told.
+        let shut = e.home.join("proj-a/shut");
+        fs::create_dir_all(shut.join("x")).unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        let blind = fs::metadata(shut.join("x/.git"))
+            .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        let code = edits(&e, "a", "proj-a", "proj-a/shut/x/file.rs");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+        if blind {
+            assert_eq!(code, Some(2), "a folder that can't be searched");
+        }
+
+        // A .git that is a link to nowhere.
+        fs::create_dir_all(e.home.join("proj-a/dangling")).unwrap();
+        std::os::unix::fs::symlink(e.home.join("nowhere"), e.home.join("proj-a/dangling/.git"))
+            .unwrap();
+        assert_eq!(
+            works_in(&e, "a", "proj-a/dangling"),
+            Some(2),
+            "a link to nowhere"
+        );
     }
 }
 
 #[test]
-fn at_warn_a_worktree_of_another_seats_repository_is_asked_about() {
+fn at_warn_a_worktree_of_another_seats_repository_is_asked_about_and_off_lets_it_be() {
+    let asks = |out: &Output, what: &str| {
+        assert_eq!(out.status.code(), Some(0), "{}", text(out));
+        assert!(text(out).contains(what), "{}", text(out));
+    };
     let e = setup_with(r#"enforcement = "warn""#);
     worktree_of(&e, "proj-b/repo", "proj-a/wt");
-    let input = serde_json::json!({
-        "tool_name": "Edit",
-        "tool_input": { "file_path": p(&e.home.join("proj-a/wt/src.rs")) },
-        "cwd": p(&e.home.join("proj-a")),
-    });
-    let out = e.hook("tool", "a", input);
+    let out = edit_hook(&e, "a", "proj-a", "proj-a/wt/src.rs");
+    asks(&out, r#""permissionDecision":"ask""#);
+    asks(&out, "worktree of");
+    asks(&e.hook_with_dir("prompt", "a", "proj-a/wt"), "worktree of");
+    fs::create_dir_all(e.home.join("proj-a/odd")).unwrap();
+    fs::write(e.home.join("proj-a/odd/.git"), "not a git file\n").unwrap();
+    asks(
+        &e.hook_with_dir("prompt", "a", "proj-a/odd"),
+        "can't be told",
+    );
+
+    let e = setup_with("");
+    worktree_of(&e, "proj-b/repo", "proj-a/wt");
+    let out = edit_hook(&e, "a", "proj-a", "proj-a/wt/src.rs");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert!(
-        text(&out).contains(r#""permissionDecision":"ask""#) && text(&out).contains("worktree of"),
-        "{}",
+        !text(&out).contains("worktree of"),
+        "enforcement off: {}",
         text(&out)
     );
 }

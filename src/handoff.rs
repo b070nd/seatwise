@@ -8,7 +8,7 @@
 //! write there passes through the redactor first. `meta.json` and `status.json` also hold folder paths and the
 //! terminal's session id as they are; the id is never printed.
 
-use crate::config::{Agent, Config, Owner, Seat, Worktree};
+use crate::config::{Agent, Config, Enforcement, Owner, Seat, Worktree};
 use crate::error::{Code, UserError, refused};
 use crate::guard::{self, Barred, Unassigned};
 use crate::{folders, git, link, paths, runlog, store};
@@ -291,10 +291,28 @@ fn check_folder(cfg: &Config, seat: &Seat, dir: &Path) -> Result<()> {
             "{} is closed to every seat (owner \"none\")",
             paths::contract(dir)
         ))),
-        Err(b @ (Barred::Worktree { .. } | Barred::Unknown(_))) => {
-            Err(refused(b.on_access(seat, dir).message))
+        Err(Barred::Worktree { repo, owner }) => Err(refused(match owner {
+            Some(other) => format!(
+                "{} is a worktree of {}, which belongs to seat '{other}', not '{}'",
+                paths::contract(dir),
+                paths::contract(&repo),
+                seat.name
+            ),
+            None => format!(
+                "{} is a worktree of {}, which is closed to every seat",
+                paths::contract(dir),
+                paths::contract(&repo)
+            ),
+        })),
+        // Unknown, not someone else's: only a strict seat is held to it.
+        Err(Barred::Unknown(file)) if cfg.enforcement_of(seat) == Enforcement::Strict => {
+            Err(refused(format!(
+                "{} can't be read or names no git directory, so whose repository {} is in can't be told",
+                paths::contract(&file),
+                paths::contract(dir)
+            )))
         }
-        Ok(()) | Err(Barred::Unassigned) => Ok(()),
+        Ok(()) | Err(Barred::Unassigned) | Err(Barred::Unknown(_)) => Ok(()),
     }
 }
 

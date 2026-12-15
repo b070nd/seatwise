@@ -2,7 +2,7 @@
 //! Used by the launcher and by the two Claude Code hooks (`seat hook prompt|tool <seat>`).
 
 use crate::config::{Agent, Config, Enforcement, Owner, Seat};
-use crate::folders::{GitLink, normalize, owner_of};
+use crate::folders::{GitLink, git_link, normalize, owner_of};
 use crate::paths;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -107,7 +107,7 @@ pub enum Barred<'a> {
         repo: PathBuf,
         owner: Option<&'a str>,
     },
-    /// A `.git` file that can't be read, so whose repository it is can't be told.
+    /// A `.git` that can't be looked at or read, or names no git directory: whose repository it is can't be told.
     Unknown(PathBuf),
 }
 
@@ -120,7 +120,7 @@ pub fn may_work<'a>(
     unassigned: Unassigned,
 ) -> Result<(), Barred<'a>> {
     by_folder(cfg, seat, dir, unassigned)?;
-    match crate::folders::git_link(dir) {
+    match git_link(dir) {
         GitLink::None => Ok(()),
         GitLink::Unknown(file) => Err(Barred::Unknown(file)),
         GitLink::Linked(repo) => match owner_of(cfg, &repo) {
@@ -135,6 +135,7 @@ pub fn may_work<'a>(
     }
 }
 
+/// Whether the folder `dir` is in lets `seat` work there.
 fn by_folder<'a>(
     cfg: &'a Config,
     seat: &Seat,
@@ -213,7 +214,7 @@ impl Barred<'_> {
                 repo.display()
             )),
             Barred::Unknown(file) => Refusal::new(format!(
-                "{} can't be read, so whose repository {} is in can't be told.",
+                "{} can't be read or names no git directory, so whose repository {} is in can't be told.",
                 file.display(),
                 path.display()
             )),
