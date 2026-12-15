@@ -322,7 +322,8 @@ impl App {
             },
             // Any key that isn't a yes is a no; it does nothing else, so a question never lets a key reach the tab.
             Mode::Confirm { key, yes, .. } => match k.code {
-                KeyCode::Enter | KeyCode::Char('y' | 'Y') => self.go(yes),
+                // Not Enter: it also opens a row's first action, so two presses would ask and answer at once.
+                KeyCode::Char('y' | 'Y') => self.go(yes),
                 KeyCode::Char(c) if c == key => self.go(yes),
                 _ => self.msg = "not done".into(),
             },
