@@ -107,22 +107,30 @@ pub fn worktree_main(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Owner of an already-normalized path, or `None` if no configured folder contains it. A linked git worktree
-/// outside every configured folder belongs to whoever owns its main checkout.
+/// Owner of an already-normalized path, or `None` if no configured folder contains it: the innermost folder entry
+/// that contains it. A linked git worktree outside every configured folder belongs to whoever owns its main checkout.
 ///
 /// A scratch workspace the desktop app made for a session started without a folder belongs to the seat whose app data
-/// holds it, whatever the folder entries say: the app makes a new one for every such session, so it can't be linked,
-/// and it is the seat's own. Only a folder inside `scratch-workspaces` directly in the app data folder counts, where
-/// the app documents it, and only when exactly one Claude Code seat uses that app data folder.
+/// holds it: the app makes a new one for every such session, so it can't be linked. Only a folder inside
+/// `scratch-workspaces` directly in the app data folder counts, where the app documents it, and only when exactly one
+/// Claude Code seat uses that app data folder. That `scratch-workspaces` folder then counts as one more folder entry
+/// for the seat: an entry inside it, or at it, decides instead; one around it does not.
 pub fn owner_of<'a>(cfg: &'a Config, path: &Path) -> Option<Owner<'a>> {
-    if let Some(seat) = scratch_seat(cfg, path) {
+    let folder = folder_in(cfg, path);
+    if let Some((anchor, seat)) = scratch_seat(cfg, path)
+        && folder.is_none_or(|(depth, _)| depth < anchor)
+    {
         return Some(Owner::Seat(&seat.name));
     }
-    folder_of(cfg, path).map(|f| f.owner())
+    match folder {
+        Some((_, f)) => Some(f.owner()),
+        None => in_main_checkout(cfg, path).map(|f| f.owner()),
+    }
 }
 
-/// The seat whose desktop app data holds `path` in one of its scratch workspaces (`<app data>/scratch-workspaces/…`).
-fn scratch_seat<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Seat> {
+/// The seat whose desktop app data holds `path` in one of its scratch workspaces (`<app data>/scratch-workspaces/…`),
+/// with the depth of that `scratch-workspaces` folder.
+fn scratch_seat<'a>(cfg: &'a Config, path: &Path) -> Option<(usize, &'a crate::config::Seat)> {
     let target = key(path);
     let home = paths::home();
     let mut holders = cfg
@@ -134,21 +142,27 @@ fn scratch_seat<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::S
             let inner = target.strip_prefix(&data[..])?;
             // `key` has already folded the case where the file system ignores it. Something inside the folder, not the
             // folder that holds them all.
-            (inner.len() > 1 && inner[0] == "scratch-workspaces").then_some(s)
+            (inner.len() > 1 && inner[0] == "scratch-workspaces").then_some((data.len() + 1, s))
         });
     let first = holders.next()?;
     holders.next().is_none().then_some(first)
 }
 
-/// The configured folder an already-normalized path is in (the innermost), as [`owner_of`] finds it.
+/// The configured folder an already-normalized path is in (the innermost), or else the one its linked worktree's main
+/// checkout is in.
 pub fn folder_of<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Folder> {
-    folder_in(cfg, path).or_else(|| {
-        let main = worktree_main(path)?;
-        folder_in(cfg, &normalize(&main, &paths::home()))
-    })
+    folder_in(cfg, path)
+        .map(|(_, f)| f)
+        .or_else(|| in_main_checkout(cfg, path))
 }
 
-fn folder_in<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Folder> {
+fn in_main_checkout<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Folder> {
+    let main = worktree_main(path)?;
+    folder_in(cfg, &normalize(&main, &paths::home())).map(|(_, f)| f)
+}
+
+/// The innermost configured folder that contains `path`, with its depth.
+fn folder_in<'a>(cfg: &'a Config, path: &Path) -> Option<(usize, &'a crate::config::Folder)> {
     let target = key(path);
     let home = paths::home();
     cfg.folders
@@ -156,7 +170,7 @@ fn folder_in<'a>(cfg: &'a Config, path: &Path) -> Option<&'a crate::config::Fold
         .map(|f| (key(&normalize(&paths::expand(&f.path), &home)), f))
         .filter(|(folder, _)| target.starts_with(folder))
         .max_by_key(|(folder, _)| folder.len())
-        .map(|(_, f)| f)
+        .map(|(folder, f)| (folder.len(), f))
 }
 
 #[cfg(test)]

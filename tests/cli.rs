@@ -1274,6 +1274,79 @@ fn a_scratch_workspace_in_app_data_two_seats_share_is_neither_seats_without_a_fo
     assert_eq!(works_in(&e, "a", &dir), Some(2), "not the folder's owner");
 }
 
+#[test]
+fn a_folder_entry_inside_a_seats_scratch_workspaces_wins_over_the_seat() {
+    // Seat a's desktop data folder is the home folder, so ~/scratch-workspaces is its scratch anchor; folder entries
+    // deeper inside it are more specific and decide.
+    let e = desktop_env(
+        Some("~"),
+        "\n[[folder]]\npath = \"~/scratch-workspaces/proj\"\nowner = \"b\"\n\
+         [[folder]]\npath = \"~/scratch-workspaces/shut\"\nowner = \"none\"\n",
+    );
+    assert_eq!(
+        works_in(&e, "b", "scratch-workspaces/proj"),
+        Some(0),
+        "b's project"
+    );
+    assert_eq!(
+        works_in(&e, "a", "scratch-workspaces/proj"),
+        Some(2),
+        "not a's"
+    );
+    assert_eq!(
+        works_in(&e, "a", "scratch-workspaces/shut"),
+        Some(2),
+        "closed to every seat"
+    );
+    assert_eq!(
+        works_in(&e, "a", "scratch-workspaces/other"),
+        Some(0),
+        "the rest is a's scratch"
+    );
+}
+
+#[test]
+fn a_folder_entry_at_a_seats_scratch_workspaces_wins_and_one_around_it_does_not() {
+    let scratch =
+        format!("{APP_DATA}/Claude-a/scratch-workspaces/acct/org/scratch-2026-12-15-a1b2c3");
+    let entry = |path: &str, owner: &str| {
+        format!("\n[[folder]]\npath = \"~/{path}\"\nowner = \"{owner}\"\n")
+    };
+
+    let e = desktop_env(
+        None,
+        &entry(&format!("{APP_DATA}/Claude-a/scratch-workspaces"), "b"),
+    );
+    assert_eq!(works_in(&e, "b", &scratch), Some(0), "the entry's owner");
+    assert_eq!(
+        works_in(&e, "a", &scratch),
+        Some(2),
+        "the entry decides, not the app data"
+    );
+
+    let e = desktop_env(
+        None,
+        &entry(&format!("{APP_DATA}/Claude-a/scratch-workspaces"), "none"),
+    );
+    assert_eq!(
+        works_in(&e, "a", &scratch),
+        Some(2),
+        "closed at the scratch folder itself"
+    );
+
+    let e = desktop_env(None, &entry("Library", "none"));
+    assert_eq!(
+        works_in(&e, "a", &scratch),
+        Some(0),
+        "a closed folder around it leaves a's scratch to a"
+    );
+    assert_eq!(
+        works_in(&e, "a", &format!("{APP_DATA}/Claude-a/Cache")),
+        Some(2),
+        "but closes the rest"
+    );
+}
+
 impl Env {
     fn hook_with_dir(&self, kind: &str, seat: &str, dir: &str) -> Output {
         use std::io::Write;
