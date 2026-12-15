@@ -25,7 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A guarded seat could work in a linked git worktree of another seat's repository, or of a closed one, when the
   worktree sat in its own folder, a shared one or its scratch workspace. A worktree now also answers to its
   repository's git directory (bare repositories included): another seat's or a closed one is refused (`strict`) or
-  asked about (`warn`), and so is a `.git` file that can't be read (not yet seen in a live session).
+  asked about (`warn`), and so is a `.git` file that can't be read or names no git directory, an empty one included.
+  A `.git` that is a pipe, socket or device is never opened, so it can't hold up the hook (not yet seen in a live
+  session).
 
 ## [0.21.0] - 2026-12-10
 

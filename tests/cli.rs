@@ -1741,6 +1741,124 @@ fn a_worktree_of_a_bare_repository_belongs_with_the_bare_repository() {
     );
 }
 
+/// The tool hook for `seat` editing `file`, killed if it hasn't finished within ten seconds (then `None`).
+#[cfg(unix)]
+fn edit_hook_within(e: &Env, seat: &str, file: &str) -> Option<Output> {
+    use std::io::Write;
+    let input = serde_json::json!({
+        "tool_name": "Edit",
+        "tool_input": { "file_path": p(&e.home.join(file)) },
+        "cwd": p(&e.home.join("proj-a")),
+    });
+    let mut child = e
+        .seat("", &["hook", "tool", seat])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Some(child.wait_with_output().unwrap())
+}
+
+#[test]
+fn a_git_file_with_an_empty_gitdir_is_unknown_evidence() {
+    for gitdir in ["gitdir:\n", "gitdir:   \n", "gitdir:"] {
+        let e = desktop_env(None, "");
+        fs::create_dir_all(e.home.join("proj-a/empty")).unwrap();
+        fs::write(e.home.join("proj-a/empty/.git"), gitdir).unwrap();
+        assert_eq!(
+            works_in(&e, "a", "proj-a/empty"),
+            Some(2),
+            "strict start, {gitdir:?}"
+        );
+        assert_eq!(
+            edits(&e, "a", "proj-a", "proj-a/empty/x.rs"),
+            Some(2),
+            "strict edit, {gitdir:?}"
+        );
+    }
+    let e = setup_with(r#"enforcement = "warn""#);
+    fs::create_dir_all(e.home.join("proj-a/empty")).unwrap();
+    fs::write(e.home.join("proj-a/empty/.git"), "gitdir:\n").unwrap();
+    let out = edit_hook(&e, "a", "proj-a", "proj-a/empty/x.rs");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(
+        text(&out).contains(r#""permissionDecision":"ask""#)
+            && text(&out).contains("can't be told"),
+        "{}",
+        text(&out)
+    );
+    let e = setup_with("");
+    fs::create_dir_all(e.home.join("proj-a/empty")).unwrap();
+    fs::write(e.home.join("proj-a/empty/.git"), "gitdir:\n").unwrap();
+    let out = edit_hook(&e, "a", "proj-a", "proj-a/empty/x.rs");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(
+        !text(&out).contains("can't be told"),
+        "enforcement off: {}",
+        text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_entry_that_is_not_a_regular_file_is_unknown_and_never_read() {
+    let e = desktop_env(None, "");
+    fs::create_dir_all(e.home.join("proj-a/pipe")).unwrap();
+    let fifo = e.home.join("proj-a/pipe/.git");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let out = edit_hook_within(&e, "a", "proj-a/pipe/x.rs").expect("the hook hung on a named pipe");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("can't be told"), "{}", text(&out));
+
+    // A link to a real .git file or folder is followed as before.
+    worktree_of(&e, "proj-a/repo", "proj-a/wt-own");
+    worktree_of(&e, "proj-b/repo", "proj-a/wt-b");
+    for wt in ["proj-a/wt-own", "proj-a/wt-b"] {
+        let file = e.home.join(wt).join(".git");
+        let real = e.home.join(wt).join("gitfile");
+        fs::rename(&file, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+    }
+    assert_eq!(
+        edits(&e, "a", "proj-a", "proj-a/wt-own/x.rs"),
+        Some(0),
+        "linked to a's own worktree file"
+    );
+    assert_eq!(
+        edits(&e, "a", "proj-a", "proj-a/wt-b/x.rs"),
+        Some(2),
+        "linked to b's worktree file"
+    );
+    fs::create_dir_all(e.home.join("proj-a/linked")).unwrap();
+    std::os::unix::fs::symlink(
+        e.home.join("proj-a/repo/.git"),
+        e.home.join("proj-a/linked/.git"),
+    )
+    .unwrap();
+    assert_eq!(
+        edits(&e, "a", "proj-a", "proj-a/linked/x.rs"),
+        Some(0),
+        "linked to a .git folder"
+    );
+}
+
 #[test]
 fn vault_pull_in_a_seats_scratch_workspace_refuses_and_writes_nothing() {
     let e = vault_env(
