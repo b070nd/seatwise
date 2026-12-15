@@ -107,7 +107,7 @@ pub enum Barred<'a> {
         repo: PathBuf,
         owner: Option<&'a str>,
     },
-    /// A `.git` that can't be looked at or read, or names no git directory: whose repository it is can't be told.
+    /// The `.git` found was [`GitLink::Unknown`]: whose repository it is can't be told.
     Unknown(PathBuf),
 }
 

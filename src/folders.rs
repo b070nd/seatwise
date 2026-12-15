@@ -104,7 +104,8 @@ pub enum GitLink {
     None,
     /// A linked worktree: the git directory of the repository it belongs to (`<main>/.git`, or a bare `repo.git`).
     Linked(PathBuf),
-    /// A `.git` that can't be looked at or read, or a `.git` file that doesn't name a git directory.
+    /// A `.git` that can't be looked at or read, isn't a file or folder (a pipe, socket or device), or a `.git` file
+    /// that doesn't name a git directory.
     Unknown(PathBuf),
 }
 
@@ -129,10 +130,19 @@ pub fn git_link(path: &Path) -> GitLink {
         if meta.is_dir() {
             return GitLink::None; // a main checkout (or a plain clone)
         }
+        // A pipe, socket or device is never read: opening one can block.
+        if !meta.is_file() {
+            return GitLink::Unknown(dot_git);
+        }
         let Ok(text) = std::fs::read_to_string(&dot_git) else {
             return GitLink::Unknown(dot_git);
         };
-        let Some(gitdir) = text.trim().strip_prefix("gitdir:").map(str::trim) else {
+        let Some(gitdir) = text
+            .trim()
+            .strip_prefix("gitdir:")
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+        else {
             return GitLink::Unknown(dot_git);
         };
         let gitdir = normalize(Path::new(gitdir), dir);
