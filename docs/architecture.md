@@ -60,7 +60,7 @@ one file per command area.
 | `remove` | `seat remove`: what removing a seat touches, the config edit, and `--purge` (sign-out, then deleting its folders) |
 | `term`, `hybrid`, `skills`, `home` | The desktop app and terminal side by side, the installed skills, home repos |
 | `desktop`, `desktop::update` | `seat desktop`: one desktop app instance per seat (start, quit, restart, finding windows without a seat), and in `desktop/update.rs` the app's updater: what it has downloaded and installed, and `--update`, which takes the seats' instances through one update in turns, with a note of what it quit |
-| `update`, `duet` | `seat update`: what installed each `claude` on `PATH`, told by where it lies, its own update and the clean-up of what that leaves, then the seats, then `desktop::update`. `duet` only finds the Claude Duet app and whether it is open |
+| `update`, `duet` | `seat update`: what installed each `claude` on `PATH`, told by where it lies before anything is run, what speaks against updating it, its own update and the removal of its downloads, then `desktop::update`. It only looks at seats. `duet` only finds the Claude Duet app and whether it is open |
 | `share`, `sync` | Copying setup between seats, and settings snapshots |
 | `team`, `board` | Teams: roles, rules, addresses and the operations on them; the board (mail, tasks, heartbeats, pauses, requests) as one file per item in the data folder |
 | `blueprint` | Setting up a team in one go: templates (functional, divisional, hub, pipeline, Team Topologies, matrix, flat), the wizard, and a draft an agent writes from a description, parsed strictly and checked before it is staged as one intent |

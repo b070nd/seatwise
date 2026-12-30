@@ -55,11 +55,14 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
         }
         Cmd::Update { yes } => {
             let cfg = Config::load()?;
-            let failed = seatwise::update::update(&cfg, &exe, yes, &mut |line| outln!("{line}"));
-            for f in &failed {
-                errln!("seat: update: {f}");
-            }
-            Ok(i32::from(!failed.is_empty()))
+            let failed = seatwise::update::update(
+                &cfg,
+                &exe,
+                yes,
+                &mut |line| outln!("{line}"),
+                &mut |why| errln!("seat: update: {why}"),
+            );
+            Ok(i32::from(failed))
         }
         Cmd::Term {
             seat,

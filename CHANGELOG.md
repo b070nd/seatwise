@@ -10,9 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `seat update` updates the Claude software on this computer: the Claude Code CLI through Homebrew, npm or Anthropic's
-  installer, whichever put it there, then the seats and the desktop app. It removes the downloads that leaves and
-  touches no other package. Without `--yes` it only says what it would do (tested with stand-ins for the installers, not
-  yet seen with real ones).
+  installer, whichever put it there, and the desktop app. From Homebrew's cache it removes Claude Code's own downloads
+  and no other package's. It leaves alone, and says why: an install it doesn't recognize (which it doesn't start
+  either), a pinned cask, an npm that would skip the install script Claude Code needs (npm 12), and a shared install
+  whose seats follow different release channels. Seats and projects aren't changed; it says which seats have outdated
+  hooks or skills. Without `--yes` it only says what it would do (tested with stand-ins for the installers, not yet
+  seen with real ones).
 - `seat doctor` says that the guard doesn't cover Claude Duet, when it is installed and a seat is guarded.
 
 ## [0.21.1] - 2026-12-31
