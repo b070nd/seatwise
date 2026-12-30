@@ -48,6 +48,9 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
 7. **Under what other name does it arrive?** One folder has several spellings, a shell alias can take a command's
    place, and a login can sit in a settings file as well as in the login file. Compare what the thing is, and run the
    other spelling.
+8. **What does the other tool really do?** A stand-in in a test does what we believe the tool does. `brew cleanup
+   <cask>` also deletes other packages' downloads and its dry run doesn't say so; our fake `brew` didn't. Read the
+   tool's source or documentation, and let the stand-in do the unwelcome part too.
 
 ### How to look when nobody says where
 
@@ -128,7 +131,10 @@ Open as of 2026-12-05. Remove a line only with the fix and its test.
   non-blocking open, which std doesn't offer without a platform flag.
 - `seat tui` refuses the desktop update when its process descends from a desktop app instance (a panel inside the
   app, which the update quits). Not yet seen from a live panel of the app.
-- `seat update --yes` is tested with stand-ins for Homebrew, npm and the native installer, not with real ones.
+- `seat update --yes` is tested with stand-ins for Homebrew, npm and the native installer, not with real ones. Killed
+  halfway, it leaves whatever the installer leaves, and npm's temporary cache.
+- `seat skills install` and `seat doctor --fix` write over a skill of seatwise's name that the user edited, and remove
+  an old loose `seat-<skill>` by its name and first lines alone.
 - The desktop app gets the seat's guard hooks and shared files before it opens, as `seat run` does. Not yet seen in a
   live desktop session.
 

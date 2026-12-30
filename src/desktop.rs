@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 mod update;
+pub(crate) use update::newer;
 pub use update::{
     Local, Machine, Updater, bundle_version, last_install, relaunched_by_updater, shipit_dir,
     staged_version, update,

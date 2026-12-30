@@ -486,7 +486,7 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         .seats
         .iter()
         .any(|s| cfg.enforcement_of(s) != crate::config::Enforcement::Off);
-    if guarded && crate::duet::app().is_some() {
+    if guarded && !crate::duet::apps().is_empty() {
         out.push(finding(
             Level::Info,
             "Claude Duet is installed, and the guard doesn't cover it: it reads the folders added in its Settings > \

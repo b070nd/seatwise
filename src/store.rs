@@ -170,12 +170,17 @@ pub fn lock_away(path: &Path) -> Result<Lock> {
     lock(&dir.join(name))
 }
 
+/// The lock file of `path`. It stays once made, so while it is missing nobody holds the lock.
+pub fn lock_name(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
 fn lock_file(path: &Path) -> Result<(PathBuf, fs::File)> {
     // Next to the path as given: a linked config puts no lock file into the folder the link leads to.
     parent(path)?;
-    let mut name = path.as_os_str().to_owned();
-    name.push(".lock");
-    let name = PathBuf::from(name);
+    let name = lock_name(path);
     let file = fs::OpenOptions::new()
         .write(true)
         .create(true)

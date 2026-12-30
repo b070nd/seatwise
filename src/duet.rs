@@ -6,13 +6,18 @@ use std::path::{Path, PathBuf};
 
 const BUNDLE: &str = "Claude Duet.app";
 
-/// The installed app: in `/Applications`, or the home folder's own for someone who isn't an administrator. With
-/// `SEATWISE_DESKTOP_PS` set (the tests) only the home folder is looked at.
-pub fn app() -> Option<PathBuf> {
-    let mine = crate::paths::home().join("Applications").join(BUNDLE);
+/// The installed apps: in `/Applications`, or for someone who isn't an administrator in the home folder or its
+/// `Applications`. With `SEATWISE_DESKTOP_PS` set (the tests) only the home folder is looked at.
+pub fn apps() -> Vec<PathBuf> {
+    let home = crate::paths::home();
     let shared = (cfg!(target_os = "macos") && std::env::var_os("SEATWISE_DESKTOP_PS").is_none())
-        .then(|| Path::new("/Applications").join(BUNDLE));
-    shared.into_iter().chain([mine]).find(|p| p.is_dir())
+        .then(|| PathBuf::from("/Applications"));
+    shared
+        .into_iter()
+        .chain([home.join("Applications"), home])
+        .map(|dir| dir.join(BUNDLE))
+        .filter(|p| p.is_dir())
+        .collect()
 }
 
 /// Whether the app at `app` is open. A process list that can't be read is an error, not a no.

@@ -141,9 +141,9 @@ pub(crate) enum Cmd {
         )]
         timeout: u64,
     },
-    /// Update the Claude software on this computer: the Claude Code CLI through whatever installed it, the desktop app,
-    /// and what the seats and projects need after it. Removes only the downloads that leaves. Claude Duet updates
-    /// itself. Only says what it would do, unless --yes
+    /// Update the Claude software on this computer: the Claude Code CLI through whatever installed it, and the desktop
+    /// app. Removes only the downloads that leaves. Seats, projects and Claude Duet, which updates itself, are only
+    /// looked at. Only says what it would do, unless --yes
     Update {
         /// Do it
         #[arg(long)]

@@ -129,7 +129,7 @@ pub fn staged_version(dir: &Path, installed: Option<&str>) -> Option<String> {
 }
 
 /// Whether version `a` comes after `b`, number by number; versions that aren't dotted numbers only have to differ.
-fn newer(a: &str, b: &str) -> bool {
+pub(crate) fn newer(a: &str, b: &str) -> bool {
     let numbers = |v: &str| {
         v.split('.')
             .map(|n| n.parse::<u64>().ok())
@@ -330,10 +330,15 @@ pub fn update(
     say: &mut dyn FnMut(String),
 ) -> Result<()> {
     let record = machine.record();
-    // Held to the end: the record belongs to one update at a time.
-    let Some(_lock) = crate::store::try_lock(&record)? else {
-        say("another `seat desktop --update --yes` is running; let it finish".into());
-        return Ok(());
+    // Held to the end: the record belongs to one update at a time. A plan makes no lock file: without one, none runs.
+    let _lock = if yes || crate::store::lock_name(&record).exists() {
+        let Some(lock) = crate::store::try_lock(&record)? else {
+            say("another `seat desktop --update --yes` is running; let it finish".into());
+            return Ok(());
+        };
+        Some(lock)
+    } else {
+        None
     };
     let (seats, others) = by_seat(cfg, &machine.running()?);
     let down = left_closed(cfg, &record, &seats)?;
