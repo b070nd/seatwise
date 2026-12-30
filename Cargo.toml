@@ -35,6 +35,11 @@ toml = "1.2.2"
 toml_edit = "0.25.20"
 ureq = { version = "3.5.2", features = ["json"] }
 
+# aws-lc-sys (through ureq's TLS) assembles Windows x64 code with NASM. With prebuilt-nasm, a source build without NASM
+# uses the assembled objects aws-lc-sys ships instead; a NASM on PATH is still used first, and CI and releases require it.
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["prebuilt-nasm"] }
+
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Console"] }
 

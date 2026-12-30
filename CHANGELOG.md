@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- ureq 3.6.0, whose TLS uses aws-lc-rs instead of ring and offers post-quantum key exchange (X25519MLKEM768) to
+  Anthropic's usage endpoint and Kuayle. Building from source on Windows x64 uses NASM if it's on `PATH`, otherwise the
+  assembled objects aws-lc-sys ships (see Install in the README).
+
 ## [0.21.1] - 2026-12-13
 
 ### Fixed
