@@ -251,12 +251,14 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!("seatwise-npm-{}-{now}", std::process::id()));
-        let mut make = std::fs::DirBuilder::new();
+        let make = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let make = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut make = make;
             make.mode(0o700);
-        }
+            make
+        };
         // Fails for a folder that is there already: it isn't ours to use or remove.
         make.create(&dir)
             .with_context(|| format!("making {}", dir.display()))?;
