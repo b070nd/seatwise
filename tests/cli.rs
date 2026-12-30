@@ -13284,7 +13284,7 @@ fn update_through_npm_leaves_no_download_cache() {
 
 /// Claude Duet below the home folder, where the tests look for it instead of this machine's.
 fn duet(e: &Env) -> PathBuf {
-    let app = e.home.join("Applications/Claude Duet.app");
+    let app = e.home.join("Applications").join("Claude Duet.app");
     fs::create_dir_all(app.join("Contents")).unwrap();
     fs::write(
         app.join("Contents/Info.plist"),
