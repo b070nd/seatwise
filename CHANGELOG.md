@@ -28,6 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   one is refused (`strict`) or asked about (`warn`), and so is a `.git` file that can't be read or names no git
   directory, an empty one included. A `.git` that is a pipe, socket or device is no longer read, so it can't hold
   up the hook.
+- On Linux, another program on the same computer could cut off or crash `seat`'s connection for desktop notifications
+  (RUSTSEC-2026-0724, RUSTSEC-2026-0740, both in the `zbus` library). `zbus` is now 6.11.1.
 
 ## [0.21.0] - 2026-12-10
 
