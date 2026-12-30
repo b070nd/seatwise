@@ -316,17 +316,34 @@ fn skill_state(c: &Context) -> (Status, String) {
 }
 
 /// The first `1.2.3` in the agent's `--version`.
-fn version_in(text: &str) -> Option<&str> {
+pub(crate) fn version_in(text: &str) -> Option<&str> {
     text.split(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
         .map(|w| w.trim_matches('.'))
         .find(|w| w.split('.').count() == 3 && w.split('.').all(|n| !n.is_empty()))
 }
 
-/// What `--version` prints; `None` when it failed. Run without the seat's environment, so nothing is created for it.
+/// What `--version` prints; `None` when it failed.
 fn agent_version(c: &Context) -> anyhow::Result<Option<String>> {
-    let mut child = Command::new(launch::agent_binary(c.seat.agent)?)
+    printed_version(
+        &launch::agent_binary(c.seat.agent)?,
+        Some(c.seat),
+        VERSION_TIMEOUT,
+    )
+}
+
+/// What `program --version` prints within `limit`; `None` when it failed. Run on `seat`'s config folder but without the
+/// rest of its environment, so nothing is created for it.
+pub(crate) fn printed_version(
+    program: &Path,
+    seat: Option<&Seat>,
+    limit: Duration,
+) -> anyhow::Result<Option<String>> {
+    let mut cmd = Command::new(program);
+    if let Some(seat) = seat {
+        cmd.env(seat.agent.home_var(), seat.config_dir());
+    }
+    let mut child = cmd
         .arg("--version")
-        .env(c.seat.agent.home_var(), c.seat.config_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -342,7 +359,7 @@ fn agent_version(c: &Context) -> anyhow::Result<Option<String>> {
             }
         }
     });
-    let deadline = Instant::now() + VERSION_TIMEOUT;
+    let deadline = Instant::now() + limit;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -352,8 +369,8 @@ fn agent_version(c: &Context) -> anyhow::Result<Option<String>> {
             let _ = child.wait();
             anyhow::bail!(
                 "`{} --version` did not answer within {} s",
-                c.seat.agent.binary(),
-                VERSION_TIMEOUT.as_secs()
+                seat.map_or("claude", |s| s.agent.binary()),
+                limit.as_secs()
             );
         }
         std::thread::sleep(Duration::from_millis(5));

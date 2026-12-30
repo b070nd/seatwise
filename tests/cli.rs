@@ -13045,3 +13045,303 @@ fn with_kuayle_configured_tasks_are_its_issues() {
         text(&out)
     );
 }
+
+/// A Homebrew with Claude Code `version` from `cask`, as it lies on disk, and a download of it in the cache. The fake
+/// `brew` logs what it is asked, upgrades to 2.0.0 and removes the download on `cleanup` (not on a dry run). `program`
+/// is what the upgraded `claude` runs.
+#[cfg(unix)]
+fn homebrew(e: &Env, cask: &str, version: &str, program: &str) {
+    let prefix = e.home.join("brew");
+    let kept = prefix.join("Caskroom").join(cask).join(version);
+    fs::create_dir_all(&kept).unwrap();
+    fs::create_dir_all(prefix.join("bin")).unwrap();
+    fs::create_dir_all(prefix.join("cache")).unwrap();
+    fs::write(prefix.join("cache/claude-download"), "x").unwrap();
+    fs::write(prefix.join("cache/other-download"), "x").unwrap();
+    executable(
+        &kept.join("claude"),
+        format!("#!/bin/sh\necho '{version} (Claude Code)'\n"),
+    );
+    std::os::unix::fs::symlink(kept.join("claude"), prefix.join("bin/claude")).unwrap();
+    executable(
+        &prefix.join("new-claude"),
+        format!("#!/bin/sh\n{program}\n"),
+    );
+    executable(
+        &prefix.join("bin/brew"),
+        format!(
+            r#"#!/bin/sh
+P='{prefix}'
+echo "$* cleanup=$HOMEBREW_NO_INSTALL_CLEANUP autoupdate=$HOMEBREW_NO_AUTO_UPDATE" >> "$P/log"
+case "$*" in
+info*) echo '{{"casks":[{{"version":"2.0.0"}}]}}' ;;
+upgrade*)
+  mkdir -p "$P/Caskroom/{cask}/2.0.0"
+  mv "$P/new-claude" "$P/Caskroom/{cask}/2.0.0/claude"
+  ln -sf "$P/Caskroom/{cask}/2.0.0/claude" "$P/bin/claude"
+  rm -rf "$P/Caskroom/{cask}/{version}" ;;
+cleanup*--dry-run*) [ -e "$P/cache/claude-download" ] && echo "Would remove: $P/cache/claude-download (339.7MB)"; true ;;
+cleanup*) rm -f "$P/cache/claude-download" ;;
+esac
+"#,
+            prefix = prefix.display()
+        ),
+    );
+}
+
+/// `seat` with only `bin` (below the home folder) and the system's own folders on PATH, and no Claude Code override.
+#[cfg(unix)]
+fn with_path(e: &Env, bin: &str, args: &[&str]) -> Command {
+    let mut cmd = e.seat("", args);
+    cmd.env_remove("SEATWISE_CLAUDE").env(
+        "PATH",
+        format!("{}:/usr/bin:/bin", e.home.join(bin).display()),
+    );
+    cmd
+}
+
+#[cfg(unix)]
+#[test]
+fn update_only_says_what_it_would_do_without_yes() {
+    let e = setup_with("");
+    homebrew(
+        &e,
+        "claude-code@latest",
+        "1.0.0",
+        "echo '2.0.0 (Claude Code)'",
+    );
+    let t = ok(&with_path(&e, "brew/bin", &["update"]).output().unwrap());
+    assert!(
+        t.contains("1.0.0") && t.contains("2.0.0") && t.contains("Homebrew"),
+        "{t}"
+    );
+    assert!(
+        t.contains("claude-download (339.7MB)"),
+        "what would be removed: {t}"
+    );
+    assert!(
+        t.contains("nothing done") && t.contains("seat update --yes"),
+        "{t}"
+    );
+    let log = fs::read_to_string(e.home.join("brew/log")).unwrap();
+    assert!(!log.contains("upgrade"), "{log}");
+    for line in log.lines() {
+        assert!(
+            line.starts_with("info") || line.contains("--dry-run"),
+            "{log}"
+        );
+        assert!(
+            line.ends_with("autoupdate=1"),
+            "a plan doesn't refresh Homebrew: {log}"
+        );
+    }
+    assert!(e.home.join("brew/cache/claude-download").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn update_upgrades_claude_code_and_removes_only_what_that_left() {
+    let e = setup_with("");
+    homebrew(
+        &e,
+        "claude-code@latest",
+        "1.0.0",
+        "echo '2.0.0 (Claude Code)'",
+    );
+    let t = ok(&with_path(&e, "brew/bin", &["update", "--yes"])
+        .output()
+        .unwrap());
+    assert!(t.contains("updated from 1.0.0 to 2.0.0"), "{t}");
+    assert!(!e.home.join("brew/cache/claude-download").exists(), "{t}");
+    assert!(e.home.join("brew/cache/other-download").exists(), "{t}");
+    let log = fs::read_to_string(e.home.join("brew/log")).unwrap();
+    let upgrade = log.lines().find(|l| l.starts_with("upgrade")).unwrap();
+    assert!(
+        upgrade.starts_with("upgrade --cask claude-code@latest cleanup=1"),
+        "{log}"
+    );
+    let cleanup = log.lines().rfind(|l| l.starts_with("cleanup")).unwrap();
+    assert!(
+        cleanup.starts_with("cleanup --prune=all claude-code@latest"),
+        "names the cask: {log}"
+    );
+
+    // Again: nothing newer, and it says so.
+    let t = ok(&with_path(&e, "brew/bin", &["update"]).output().unwrap());
+    assert!(t.contains("up to date"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn update_keeps_the_downloads_when_the_new_version_does_not_start() {
+    let e = setup_with("");
+    homebrew(&e, "claude-code", "1.0.0", "exit 1");
+    let out = with_path(&e, "brew/bin", &["update", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("nothing was cleaned up"),
+        "{}",
+        text(&out)
+    );
+    assert!(e.home.join("brew/cache/claude-download").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn update_is_refused_from_a_session_and_leaves_an_unknown_install_alone() {
+    let e = setup_with("");
+    homebrew(&e, "claude-code", "1.0.0", "echo '2.0.0 (Claude Code)'");
+    let out = with_path(&e, "brew/bin", &["update", "--yes"])
+        .env("SEATWISE_SEAT", "a")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert!(!e.home.join("brew/log").exists());
+
+    // Neither Homebrew's, npm's nor the native installer's.
+    fs::create_dir_all(e.home.join("own")).unwrap();
+    executable(
+        &e.home.join("own/claude"),
+        "#!/bin/sh\necho \"$*\" >> \"$0.log\"\necho '1.0.0 (Claude Code)'\n",
+    );
+    let t = ok(&with_path(&e, "own", &["update", "--yes"]).output().unwrap());
+    assert!(t.contains("the way it was installed"), "{t}");
+    assert_eq!(
+        fs::read_to_string(e.home.join("own/claude.log")).unwrap(),
+        "--version\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn update_runs_the_native_installers_own_update_on_a_seats_config() {
+    let e = setup_with("");
+    let versions = e.home.join(".local/share/claude/versions");
+    fs::create_dir_all(&versions).unwrap();
+    fs::create_dir_all(e.home.join(".local/bin")).unwrap();
+    executable(
+        &versions.join("1.0.0"),
+        "#!/bin/sh\nD=$(dirname \"$0\")\nif [ \"$1\" = update ]; then echo \"$CLAUDE_CONFIG_DIR\" > \"$D/../ran\"; echo 2.0.0 > \"$D/../now\"; exit 0; fi\n\
+         echo \"$(cat \"$D/../now\" 2>/dev/null || echo 1.0.0) (Claude Code)\"\n",
+    );
+    // The link's own folder is `bin`, so the script finds its files through the real path.
+    let real = versions.join("1.0.0");
+    executable(
+        &e.home.join(".local/share/claude/versions/run"),
+        format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display()),
+    );
+    std::os::unix::fs::symlink(versions.join("run"), e.home.join(".local/bin/claude")).unwrap();
+    let t = ok(&with_path(&e, ".local/bin", &["update", "--yes"])
+        .output()
+        .unwrap());
+    assert!(t.contains("updated from 1.0.0 to 2.0.0"), "{t}");
+    // Without a seat's folder `claude update` would read, and make, ~/.claude.
+    let ran = fs::read_to_string(e.home.join(".local/share/claude/ran")).unwrap();
+    assert_eq!(ran.trim(), p(&e.home.join(".seat-a")));
+}
+
+#[cfg(unix)]
+#[test]
+fn update_through_npm_leaves_no_download_cache() {
+    let e = setup_with("");
+    let package = e
+        .home
+        .join("npm/lib/node_modules/@anthropic-ai/claude-code");
+    fs::create_dir_all(&package).unwrap();
+    fs::create_dir_all(e.home.join("npm/bin")).unwrap();
+    executable(
+        &package.join("cli"),
+        "#!/bin/sh\necho '1.0.0 (Claude Code)'\n",
+    );
+    std::os::unix::fs::symlink(package.join("cli"), e.home.join("npm/bin/claude")).unwrap();
+    executable(
+        &e.home.join("npm/bin/npm"),
+        format!(
+            "#!/bin/sh\necho \"$*\" > '{0}/npm.log'\nwhile [ \"$1\" != --cache ]; do shift; done\nmkdir -p \"$2/_cacache\"\n\
+             printf '#!/bin/sh\\necho 2.0.0\\n' > '{0}/npm/lib/node_modules/@anthropic-ai/claude-code/cli'\n",
+            e.home.display()
+        ),
+    );
+    let t = ok(&with_path(&e, "npm/bin", &["update", "--yes"])
+        .output()
+        .unwrap());
+    assert!(t.contains("updated from 1.0.0 to 2.0.0"), "{t}");
+    let log = fs::read_to_string(e.home.join("npm.log")).unwrap();
+    assert!(log.contains("@anthropic-ai/claude-code@latest"), "{log}");
+    assert!(
+        log.contains(&format!("--prefix {}", e.home.join("npm").display())),
+        "{log}"
+    );
+    let cache = log
+        .split_whitespace()
+        .skip_while(|w| *w != "--cache")
+        .nth(1)
+        .unwrap();
+    assert!(!Path::new(cache).exists(), "left behind: {cache}");
+}
+
+/// Claude Duet below the home folder, where the tests look for it instead of this machine's.
+fn duet(e: &Env) -> PathBuf {
+    let app = e.home.join("Applications/Claude Duet.app");
+    fs::create_dir_all(app.join("Contents")).unwrap();
+    fs::write(
+        app.join("Contents/Info.plist"),
+        "<dict><key>CFBundleShortVersionString</key><string>1.26</string></dict>",
+    )
+    .unwrap();
+    app
+}
+
+#[test]
+fn update_leaves_claude_duet_to_its_own_updater() {
+    let e = setup_with("");
+    let t = ok(&e.seat("", &["update"]).output().unwrap());
+    assert!(!t.contains("Duet"), "not installed: {t}");
+    let app = duet(&e);
+    let t = ok(&e.seat("", &["update"]).output().unwrap());
+    assert!(
+        t.contains("Claude Duet 1.26") && t.contains("updates itself"),
+        "{t}"
+    );
+    assert!(!t.contains("is open"), "{t}");
+    let ps = e.home.join("ps.txt");
+    fs::write(
+        &ps,
+        format!(
+            "9\tSun Nov 22 23:00:00 2026\t{}/Contents/MacOS/Claude Duet\t\n",
+            app.display()
+        ),
+    )
+    .unwrap();
+    let t = ok(&e
+        .seat("", &["update"])
+        .env("SEATWISE_DESKTOP_PS", &ps)
+        .output()
+        .unwrap());
+    assert!(t.contains("is open"), "{t}");
+    // A process list that can't be read says nothing about it.
+    let t = text(
+        &e.seat("", &["update"])
+            .env("SEATWISE_DESKTOP_PS", e.home.join("start"))
+            .output()
+            .unwrap(),
+    );
+    assert!(t.contains("whether it is open is unknown"), "{t}");
+}
+
+#[test]
+fn doctor_says_claude_duet_is_outside_the_guard_when_a_seat_is_guarded() {
+    let e = setup();
+    assert!(!text(&e.seat("", &["doctor"]).output().unwrap()).contains("Claude Duet"));
+    duet(&e);
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(
+        t.contains("Claude Duet") && t.contains("guard doesn't cover"),
+        "{t}"
+    );
+    let e = setup_with("");
+    duet(&e);
+    assert!(!text(&e.seat("", &["doctor"]).output().unwrap()).contains("Claude Duet"));
+}

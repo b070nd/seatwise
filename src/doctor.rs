@@ -482,6 +482,17 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             ));
         }
     }
+    let guarded = cfg
+        .seats
+        .iter()
+        .any(|s| cfg.enforcement_of(s) != crate::config::Enforcement::Off);
+    if guarded && crate::duet::app().is_some() {
+        out.push(finding(
+            Level::Info,
+            "Claude Duet is installed, and the guard doesn't cover it: it reads the folders added in its Settings > \
+             This Mac, whichever seat they belong to. `seat projects` lists the seats' folders",
+        ));
+    }
     let desktop = crate::desktop::findings(cfg, exe);
     out.extend(desktop.notes.into_iter().map(|m| finding(Level::Info, m)));
     for (n, m) in desktop.warnings.into_iter().enumerate() {
