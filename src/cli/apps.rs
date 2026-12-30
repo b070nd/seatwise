@@ -1,4 +1,4 @@
-//! The desktop apps and terminals: `desktop`, `term`, `hybrid`, `url`.
+//! The desktop apps and terminals: `desktop`, `update`, `term`, `hybrid`, `url`.
 
 use super::*;
 
@@ -52,6 +52,14 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 outln!("{l}");
             }
             Ok(0)
+        }
+        Cmd::Update { yes } => {
+            let cfg = Config::load()?;
+            let failed = seatwise::update::update(&cfg, &exe, yes, &mut |line| outln!("{line}"));
+            for f in &failed {
+                errln!("seat: update: {f}");
+            }
+            Ok(i32::from(!failed.is_empty()))
         }
         Cmd::Term {
             seat,

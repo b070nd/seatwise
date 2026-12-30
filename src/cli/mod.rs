@@ -111,6 +111,7 @@ fn change(cmd: &Cmd) -> Option<&'static str> {
             | VaultCmd::Grant { .. }
             | VaultCmd::Revoke { .. },
         ) => "changing the vault",
+        Cmd::Update { yes: true } => "updating the Claude software",
         Cmd::Tui => "changing settings",
         _ => return None,
     })
@@ -139,9 +140,11 @@ pub(crate) fn run(cmd: Cmd) -> Result<i32> {
         c @ (Cmd::Run { .. } | Cmd::Handoff(_) | Cmd::Session(_) | Cmd::Sessions { .. }) => {
             sessions::run(c, exe)
         }
-        c @ (Cmd::Desktop { .. } | Cmd::Term { .. } | Cmd::Hybrid { .. } | Cmd::Url { .. }) => {
-            apps::run(c, exe)
-        }
+        c @ (Cmd::Desktop { .. }
+        | Cmd::Update { .. }
+        | Cmd::Term { .. }
+        | Cmd::Hybrid { .. }
+        | Cmd::Url { .. }) => apps::run(c, exe),
         c @ (Cmd::Home(_)
         | Cmd::Skills(_)
         | Cmd::Init { .. }

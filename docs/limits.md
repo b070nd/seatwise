@@ -10,8 +10,8 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   session, `seat` refuses (exit 3) every command that changes seats, folders or the guard: `link`, `unlink`,
   `import`, `enable`, `disable`, `install-hooks`, `doctor --fix`, `init`, `add`, `remove`, `login`, `pin`,
   `home init`, `hybrid --link` and `--preset`, `share`, `skills install`, `desktop --own-folder` and
-  `--update --yes`, setting a `profile`, `compact` or `sandbox`, changing presets, folder groups, shell commands or
-  the vault, `shim`, `statusline install` and `uninstall`, `sync restore`, `sentinel install`, `uninstall`, `ignore`
+  `--update --yes`, `update --yes`, setting a `profile`, `compact` or `sandbox`, changing presets, folder groups,
+  shell commands or the vault, `shim`, `statusline install` and `uninstall`, `sync restore`, `sentinel install`, `uninstall`, `ignore`
   and `unignore`, `clean --apply` (pruning an allow list included), `session move` and `resume`, setting up, switching or taking
   down a team and deciding its requests, and `tui`. No setting hands them back. Commands that only read run, such as
   `seat list`, `owner` and `doctor`; `seat sessions` is the exception and is refused too. This holds with
@@ -94,6 +94,10 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 - Codex seats: its hooks can't ask, so where `warn` would ask, the call is blocked. A Codex hook that fails to run
   doesn't stop the call. The guard hasn't been seen working in a live Codex session.
 - A [sandbox](commands.md#sandboxes) limits what commands can write. It doesn't stop them reading other seats' files.
+- Claude Duet isn't covered. It is an app of its own that runs no hooks: it reads the folders added in its Settings >
+  This Mac, whichever seat they belong to, and with computer use on it can change files through the apps you allow.
+  `seat doctor` says so when it is installed and a seat is guarded. Which account it is signed in to, seatwise doesn't
+  look at.
 - The hooks guard agent sessions. They don't stop you, or other programs, from opening the folders.
 - For seats whose `link` is not `"system"`, `BROWSER` is set to the `seat` binary; keep it installed at a path without spaces.
 

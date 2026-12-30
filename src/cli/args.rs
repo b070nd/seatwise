@@ -141,6 +141,14 @@ pub(crate) enum Cmd {
         )]
         timeout: u64,
     },
+    /// Update the Claude software on this computer: the Claude Code CLI through whatever installed it, the desktop app,
+    /// and what the seats and projects need after it. Removes only the downloads that leaves. Claude Duet updates
+    /// itself. Only says what it would do, unless --yes
+    Update {
+        /// Do it
+        #[arg(long)]
+        yes: bool,
+    },
     /// Set up the command line for this project next to the desktop app (seat, folder, skills, preset), then
     /// open a terminal on the same seat and project
     Hybrid {

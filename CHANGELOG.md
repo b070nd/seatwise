@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `seat update` updates the Claude software on this computer: the Claude Code CLI through Homebrew, npm or Anthropic's
+  installer, whichever put it there, then the seats and the desktop app. It removes the downloads that leaves and
+  touches no other package. Without `--yes` it only says what it would do (tested with stand-ins for the installers, not
+  yet seen with real ones).
+- `seat doctor` says that the guard doesn't cover Claude Duet, when it is installed and a seat is guarded.
+
 ## [0.21.1] - 2026-12-31
 
 ### Fixed

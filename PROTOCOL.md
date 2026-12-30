@@ -128,6 +128,7 @@ Open as of 2026-12-05. Remove a line only with the fix and its test.
   non-blocking open, which std doesn't offer without a platform flag.
 - `seat tui` refuses the desktop update when its process descends from a desktop app instance (a panel inside the
   app, which the update quits). Not yet seen from a live panel of the app.
+- `seat update --yes` is tested with stand-ins for Homebrew, npm and the native installer, not with real ones.
 - The desktop app gets the seat's guard hooks and shared files before it opens, as `seat run` does. Not yet seen in a
   live desktop session.
 
