@@ -44,9 +44,11 @@ pub fn expand(s: &str) -> PathBuf {
 }
 
 /// [`expand`] for a folder that must be the same one wherever `seat` runs: a relative path is taken from the home
-/// folder, never from the current one.
+/// folder, never from the current one. Any other is returned as [`expand`] gives it: on Windows `/x` has no drive, and
+/// adding one would respell a folder whose login is found by its spelling.
 pub fn from_home(s: &str) -> PathBuf {
-    home().join(expand(s))
+    let p = expand(s);
+    if p.has_root() { p } else { home().join(p) }
 }
 
 /// The short form of a path for the config file: `~/...` under the home folder (with `/`), else as is.
@@ -124,6 +126,13 @@ pub fn session_scoped(p: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_relative_folder_is_taken_from_home() {
+        assert_eq!(from_home("a/b"), home().join("a/b"));
+        assert_eq!(from_home("~/a"), home().join("a"));
+        assert_eq!(from_home("/tmp/a").to_str(), Some("/tmp/a"));
+    }
 
     #[test]
     fn expands_home_forms() {
