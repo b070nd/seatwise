@@ -38,7 +38,7 @@ How every command reads its arguments:
 | Command | What it does |
 |---|---|
 | `seat init [--print] [--force]` | Finds the Claude Code config folders on this machine (a folder with `projects/` or a Claude Code or Codex state file; other tools' folders and `*-backup` are skipped) and proposes a config: one seat per folder, each one's account, and folders taken from each seat's transcripts and prompt history. Writes it when there's no config yet. `--print` only shows it; `--force` replaces an existing config, which is kept beside it as `config.toml.bak` (then `.bak.2`, ...) |
-| `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex] [--leftovers keep\|drop]` | Adds a seat. When an earlier seat of that name left secrets, team mail or handoffs, it says so and stops: `--leftovers keep` gives them to the new seat, `drop` deletes them, and when that fails no seat is added. Secrets another config on the same data folder set for its own seat of that name stay with that config. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. A relative `--config-dir` is taken from the current folder and written in full. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands, output styles and plugins; its login and plugin data stay behind, and what an adopted folder already has stays as it is and is named ([what that covers](security.md#mcp-servers-plugins-and-their-tokens)). It also installs the seatwise skills and the guard hooks, and prints the seat's shell commands (`claude-<name>`, one per alias) |
+| `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex] [--leftovers keep\|drop]` | Adds a seat. When an earlier seat of that name left secrets, team mail or handoffs, it says so and stops: `--leftovers keep` gives them to the new seat, `drop` deletes them, and when that fails no seat is added. It stops in the same way when seatwise has copies and records of the files in a folder that isn't there now, and refuses while the folder above it is missing too: that can be a drive that isn't connected. Secrets another config on the same data folder set for its own seat of that name stay with that config. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. It can't be inside another seat's, or around it. A relative `--config-dir` is taken from the current folder and written in full. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands, output styles and plugins; its login and plugin data stay behind, and what an adopted folder already has stays as it is and is named ([what that covers](security.md#mcp-servers-plugins-and-their-tokens)). It also installs the seatwise skills and the guard hooks, and prints the seat's shell commands (`claude-<name>`, one per alias) |
 | `seat login <seat> [--desktop]` | Runs `claude auth login` in the seat's environment, then pins the account if none is pinned yet, and offers the usage profile that fits the plan. `--desktop` then opens the seat's desktop app, which has a login of its own, to sign in there with the same account ([both on one account](desktop.md#one-account-for-the-app-and-the-command-line); macOS) |
 | `seat pin <seat>` | Records the org and email the seat is signed into, so a later login to the wrong one is caught |
 | `seat config-path` | Prints where the config file is |
@@ -280,7 +280,7 @@ refused.
 folder of its subagents and tool results, into the other seat's config folder, so `claude --resume` finds it there. It
 is a copy: the original stays, nothing at the destination is written over, and no login or setting is touched. The id
 (a UUID, the name of the `.jsonl` file under `<config folder>/projects/*/`) may be shortened as long as it names one
-session. The command to resume it, `seat session resume <session>`, and the folder it starts in are printed. The copy is
+session; while a seat's sessions can't be read, that can't be told, and it takes the whole id or `--from`. The command to resume it, `seat session resume <session>`, and the folder it starts in are printed. The copy is
 recorded in `operations.log` (`seat log --operations`) whether or not `log_operations` is on, with ids redacted like
 everything there, and in `sessions/moved.json` in the data folder, which `session resume` reads.
 
@@ -303,7 +303,8 @@ start sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`. Every other start keeps the q
 
 Only a session `session move` copied is resumed this way: any other is refused with the `seat run` line that resumes it
 where it is. One whose copy Claude Code has since deleted (`cleanupPeriodDays`) is refused too, and such entries are
-dropped from the record at the next move. A record that can't be read is named and left as it is, and `session move`
+dropped from the record at the next move. So is one that 0.21.1 or before moved, since that didn't record which folder
+it went to; it stays in the record. Configs on one data folder each resume only their own. A record that can't be read is named and left as it is, and `session move`
 then copies nothing until it is fixed or removed. Run it in your own terminal: from inside a session it is refused.
 
 ## Turn on isolation

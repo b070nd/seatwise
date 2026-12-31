@@ -73,6 +73,10 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
 14. **Did it fail, or did only the answer get lost?** A comment that Kuayle took was posted again, since its answer never
    came. Write down that you asked before you ask, and look before asking again.
 
+15. **Is it still what we wrote?** A server on record as wired by name was replaced after a person had put their own in
+   its place, and an update dropped what they had added to ours. Record the content, compare before replacing or
+   removing, and change only the fields that are ours.
+
 ### How to look when nobody says where
 
 Review diffs, and also, before a release or when asked to audit, sweep the whole codebase by assumption:
@@ -117,24 +121,24 @@ states, who moves it, and how it gets out of each one.
 | Handoff | open → working ⇄ idle → done or closed; stopped when the process is gone. Codex: open → done or stopped, recorded by the `seat run` waiting on it | `handoff` |
 | Guard | off, warn or strict | `config`, `guard` |
 | Hooks | missing, current, stale, or unknown while the settings file can't be read | `claude`, `settings` |
-| Team and connector wiring | current, missing, stale, extra or taken | `wiring` |
+| Team and connector wiring | current, missing, stale, extra, taken (the seat's own under that name, `seatwise` included) or headerless (Codex can't send the headers). Ours is what reads as recorded, or as only seatwise writes it; an update changes only our fields. A Codex start refuses while tools of another setup stay in the seat | `wiring` |
 | Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since (Codex too: what was written is on record). A record by a seat's name alone (0.21.1 and before) isn't used: what it wrote stays, and `seat sandbox <seat> off` says so | `sandbox`, `settings::own`, `kept` |
 | Pulled `.env.local` | none → being written (the name of the unfinished file on record) → as seatwise wrote it (digest on record, with or without secrets) → changed or foreign, which only `--force` replaces | `vault::pull` |
 | Vault grant | placeholder → stored → granted → wired | `vault`, `wiring` |
-| Stored secret | none → in the index → its config on record (seats' and scopes' only, each config under an account of its own; one without a config is from 0.21.1 or before and every config's) → stored → deleted, then out of the index. In the index and not stored is an error, never "none", and so is, for a config without one, a value of a config that is gone or not on record | `vault::store`, `vault::forget` |
+| Stored secret | none → in the index → its config on record (seats' and scopes' only, each config under an account of its own; one without a config is from 0.21.1 or before and every config's) → stored → deleted, then out of the index. In the index and not stored is an error, never "none", and so is, for a config without one, a value of a config that is gone or not on record, until `seat vault unset` records that this config has none (`without.json`) | `vault::store`, `vault::forget` |
 | Vault scope | none → made by the first value set for it → dropped, with its values in the config, when its seat is removed or its project unlinked | `vault`, `edit` |
 | Config settling | written → each seat brought in line by one list; a start (`seat run`, the desktop app) runs the same list and refuses a strict seat whose hooks can't be put back, or a seat without its sandbox | `intent::line_up` |
 | Preset | resolved → applied to a session, or merged into the project, on record (at a config change in a git project, else at a start there) → taken back at the next config change or start there, by the config that applied it, or any once that is gone. While it is there, another config's stays out of the project and goes to its sessions | `preset`, `launch`, `intent::settle`, `settings::own_in` |
 | Compact window | unset → enforced in the seat's settings, on record → taken back | `compact`, `settings::own` |
-| Settings snapshot | none → taken, for the seat's name and folder → drifted → restored or accepted → gone with `--purge`, or when a seat is made in a new folder of that place; never of a login | `sync`, `kept` |
-| Session move | listed → staged → recorded → in the other seat → resumed by `seat session resume`; the record is pruned at the next move once the seat or its copy is gone (damaged: nothing moves or resumes) | `session`, `start` |
+| Settings snapshot | none → taken, for the seat's name and folder → drifted → restored or accepted → gone with `--purge`, or when a seat is added there and a person says `--leftovers drop`; never of a login | `sync`, `kept` |
+| Session move | listed → staged → recorded → in the other seat → resumed by `seat session resume`; the record says the folder, each config resumes its own, and an entry is pruned at the next move once its copy is gone (damaged: nothing moves or resumes; one without a folder, from 0.21.1 or before, is kept and not used) | `session`, `start` |
 | Callback comments | edited → asked for → given | `comments` |
 | Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged; its secrets deleted, if this config set them → the other seats settled. Mail and handoffs of its name stay until `seat add` asks about them | `edit`, `remove`, `intent::transact_then` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install` writes over the third | `skills` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
 | Desktop login | no app data → not known → same or different, kept by the prompt hook of the app's sessions and compared with the command line's account of now; not known again once the data folder changes or is made anew, or when two seats have one; the sessions told of a difference are on record; removed with its seat | `desktop::login` |
-| Desktop update | staged → noted → all quit → one runs alone → updated → others restarted, note removed. Killed on the way: the note stays until `--update --yes` has started what is closed | `desktop::update` |
+| Desktop update | staged → noted → all quit → one runs alone → updated → others restarted, note removed. Killed on the way: the note (app data folder and config) stays until `--update --yes` with that config has started what is closed. What the updater wrote and can't be read is unknown, and nothing is quit | `desktop::update` |
 | Shim and shared copies | absent, current or out of date | `shim`, `share` |
 | Start check and sentinel | result cached or stamped → fresh → due | `check`, `sentinel` |
 | TUI | stacked input modes; a draft that differs from the file | `tui` |
@@ -198,6 +202,18 @@ Open as of 2026-12-31. Remove a line only with the fix and its test.
   (`CLAUDE_CODE_ACCOUNT_UUID` and others). The names were seen in a live desktop session, the comparison only in tests.
 - The desktop app gets the seat's guard hooks and shared files before it opens, as `seat run` does. Not yet seen in a
   live desktop session.
+
+- A hard link to a login file is known by its file on macOS and Linux only; on Windows, and when the login file it was
+  linked to has been replaced since, it is snapshotted if it is in `track`.
+- When the sentinel last checked is kept by a seat's name and the project, so configs on one data folder with a seat of
+  one name share it: a check for one puts off the other's.
+- A relative `SEATWISE_*` path that can't be resolved (the current folder is gone) stays relative without a word.
+- `seat vault pull --all` killed between recording the unfinished file's name and making it leaves the name on record. A
+  file somebody else then puts there under that very name (it is made for one pull) is deleted by the next one.
+- An issue is recognized by its text, for tasks from before issues named them, with punctuation left out of the
+  comparison.
+- When Claude Code refuses an updated MCP server definition, the old one is put back; if that fails too, the seat is left
+  without it until the next start or `seat team sync`.
 
 ### Next, not started
 

@@ -1048,6 +1048,11 @@ fn findings_with(
             }
         ));
     }
+    if let Some(why) = updater.and_then(|u| u.unknown.as_deref()) {
+        notes.push(format!(
+            "whether an update of the desktop app is downloaded can't be told: {why}"
+        ));
+    }
     if seats.len() > 1 {
         notes.push(format!(
             "{} seats' desktop apps run at once ({}). They share one updater cache \

@@ -163,6 +163,19 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         }
     }
 
+    for (inner, outer) in cfg.nested_setups() {
+        out.push(finding(
+            Level::Warn,
+            format!(
+                "seat '{}''s setup folder {} is inside the setup folder of seat '{}': a search through that one reaches \
+                 its files, which the guard can't always tell. Give each its own",
+                inner.name,
+                paths::contract(&inner.config_dir()),
+                outer.name
+            ),
+        ));
+    }
+
     let mut accounts: BTreeMap<(String, String), Vec<&str>> = BTreeMap::new();
     for seat in &cfg.seats {
         let n = &seat.name;
@@ -296,15 +309,19 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         }
         .into_iter()
         .filter_map(|(name, w)| match w {
-                crate::wiring::Wire::Current => None,
-                crate::wiring::Wire::Missing => Some(format!("'{name}' isn't wired")),
-                crate::wiring::Wire::Stale => Some(format!("'{name}' is wired with an older definition")),
-                crate::wiring::Wire::Extra => Some(format!("'{name}' is wired but no longer granted")),
-                crate::wiring::Wire::Taken => Some(format!(
-                    "'{name}' is the seat's own MCP server, so the vault connector of that name isn't wired"
-                )),
-            })
-            .collect();
+            crate::wiring::Wire::Current => None,
+            crate::wiring::Wire::Missing => Some(format!("'{name}' isn't wired")),
+            crate::wiring::Wire::Stale => {
+                Some(format!("'{name}' is wired with an older definition"))
+            }
+            crate::wiring::Wire::Extra => Some(format!("'{name}' is wired but no longer granted")),
+            crate::wiring::Wire::Taken => Some(format!(
+                "'{name}' is the seat's own MCP server, so {}",
+                crate::wiring::left_out(&name)
+            )),
+            crate::wiring::Wire::Headerless => Some(crate::wiring::headerless_note(&name)),
+        })
+        .collect();
         if !wiring.is_empty() {
             out.push(Finding {
                 level: Level::Warn,

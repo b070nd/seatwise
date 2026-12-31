@@ -375,7 +375,9 @@ values = { "#k7m2" = "eu-central-1" }
   the shared secrets. A seat's or scope's own secret belongs to the config it was set with: another one doesn't read,
   replace or delete it, and can have its own. After you move a config file, set such secrets again. Those set by 0.21.1
   and before have no config on record, so every config has them until it sets its own; `seat vault unset` says when one
-  is used again. A project takes the `apply = "project"` preset of one config; another one's goes to the sessions
+  is used again. When the config that set a seat's own secret is gone, it could be this one, moved, so the secret isn't
+  passed over: set it again, or say with `seat vault unset <name> --seat <seat>` that this config has none of its own.
+  That deletes nothing. A project takes the `apply = "project"` preset of one config; another one's goes to the sessions
   `seat run` starts.
 
 ## Limits of teams
@@ -388,4 +390,8 @@ values = { "#k7m2" = "eu-central-1" }
   each seat's own tools may touch.
 - **A secret given to a connector is in that connector's process.** One with `export` is in the session's environment.
   Grant secrets only to seats that need them.
-- **Codex URL connectors can't take secret headers.** Codex has no header helper. Use a command connector.
+- **Codex URL connectors can't take secret headers.** Codex has no header helper, so such a connector isn't wired there
+  and `seat doctor` names it. Use a command connector.
+- **An MCP server of your own under a name seatwise wants stays**, `seatwise` included, and the seat then goes without
+  that connector or the team tools; `seat doctor` names it. What you add to a server seatwise wired stays when it is
+  updated.

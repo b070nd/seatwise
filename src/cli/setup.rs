@@ -191,18 +191,6 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             // Only the name ties these to a seat, and an earlier one may have been another account's.
             let left = seatwise::remove::leftovers(&name)?;
             let taken = Config::load().is_ok_and(|c| c.seat_named(&name).is_ok());
-            if !left.is_empty() && !taken && leftovers.is_none() {
-                bail!(
-                    seatwise::error::UserError::new(format!(
-                        "an earlier seat '{name}' left {}, which a new seat of that name would get",
-                        left.text()
-                    ))
-                    .resolution(
-                        "Take another name, or say what happens to them: --leftovers keep, or --leftovers drop \
-                         (deletes them)"
-                    )
-                );
-            }
             // Before the config is written: settling the seats creates the folder and its settings.
             let folder = paths::from_home(&dir);
             let existed = folder.is_dir();
@@ -214,6 +202,50 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                         paths::contract(&folder)
                     ))
                     .resolution("Make it a folder that can be read, or name another one: --config-dir")
+                );
+            }
+            // What is kept about a folder that isn't there isn't about the one to be made, unless a person says so. It
+            // may be back later: on a drive, or a mount whose empty folder is there.
+            let probe = Seat {
+                name: name.clone(),
+                config_dir: dir.clone(),
+                ..Seat::default()
+            };
+            let copies = !existed && !taken && seatwise::kept::any(&probe);
+            if copies && !folder.parent().is_some_and(|p| p.is_dir()) {
+                bail!(
+                    seatwise::error::UserError::new(format!(
+                        "an earlier seat '{name}' had its folder at {}, and that may be on a drive that isn't there: \
+                         seatwise keeps copies and records of its files",
+                        paths::contract(&folder)
+                    ))
+                    .resolution(
+                        "Connect the drive and run it again; or make the folder above it yourself, and say what \
+                         happens to them (--leftovers)"
+                    )
+                );
+            }
+            let mut of_earlier: Vec<String> = Some(left.text())
+                .filter(|t| !t.is_empty())
+                .into_iter()
+                .collect();
+            if copies {
+                of_earlier.push(format!(
+                    "copies and records of the files in {}, which isn't there now",
+                    paths::contract(&folder)
+                ));
+            }
+            let of_earlier = of_earlier.join(", ");
+            if !of_earlier.is_empty() && !taken && leftovers.is_none() {
+                bail!(
+                    seatwise::error::UserError::new(format!(
+                        "an earlier seat '{name}' left {}, which a new seat of that name would get",
+                        of_earlier
+                    ))
+                    .resolution(
+                        "Take another name, or say what happens to them: --leftovers keep, or --leftovers drop \
+                         (deletes them). If the folder is on a drive that isn't connected, connect it first"
+                    )
                 );
             }
             let had_settings = folder.join("settings.json").symlink_metadata().is_ok();
@@ -233,7 +265,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 }
                 // Once the seat is known to be one that can be added, and before it is there: it must never start
                 // with what should be gone.
-                if !left.is_empty() && leftovers.as_deref() == Some("drop") {
+                if !of_earlier.is_empty() && leftovers.as_deref() == Some("drop") {
                     if seatwise::remove::leftovers(&name)? != left {
                         bail!(
                             seatwise::error::UserError::new(format!(
@@ -242,32 +274,16 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                             .resolution("Run it again")
                         );
                     }
-                    left.drop_all().context(
-                        "nothing was added: what the earlier seat left couldn't all be deleted",
-                    )?;
+                    left.drop_all()
+                        .and_then(|()| match copies {
+                            true => seatwise::kept::forget(&probe),
+                            false => Ok(()),
+                        })
+                        .context(
+                            "nothing was added: what the earlier seat left couldn't all be deleted",
+                        )?;
                     dropped = true;
-                    outln!("deleted from the earlier seat '{name}': {}", left.text());
-                }
-                // What is kept about a folder that isn't there any more isn't about the one to be made. With its
-                // parent gone too, it may be on a drive that isn't there.
-                if !existed
-                    && let Some(seat) = cfg.seat(&name)
-                    && seatwise::kept::any(seat)
-                {
-                    if !folder.parent().is_some_and(|p| p.is_dir()) {
-                        bail!(
-                            seatwise::error::UserError::new(format!(
-                                "an earlier seat '{name}' had its folder at {}, and that may be on a drive that isn't \
-                                 there: seatwise keeps copies and records of its files",
-                                paths::contract(&folder)
-                            ))
-                            .resolution(
-                                "Connect the drive and run it again; or make the folder above it yourself, and those \
-                                 copies and records are deleted"
-                            )
-                        );
-                    }
-                    seatwise::kept::forget(seat)?;
+                    outln!("deleted from the earlier seat '{name}': {of_earlier}");
                 }
                 Ok((cfg, source))
             };
@@ -295,8 +311,8 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             if let Some(e) = &unsettled {
                 errln!("seat: {e:#}");
             }
-            if !left.is_empty() && leftovers.as_deref() != Some("drop") {
-                outln!("kept from the earlier seat '{name}': {}", left.text());
+            if !of_earlier.is_empty() && leftovers.as_deref() != Some("drop") {
+                outln!("kept from the earlier seat '{name}': {of_earlier}");
             }
             let seat = cfg.seat(&name).expect("just added");
             std::fs::create_dir_all(seat.config_dir())?;

@@ -145,7 +145,7 @@ seat still uses the usual folder, and `seat desktop <seat>` refuses to call a Do
 - **App updates need turns.** All instances share one updater cache
   (`~/Library/Caches/com.anthropic.claudefordesktop.ShipIt`), so an update fails while several run, and `seat doctor`
   says so, with the version that waits. `seat desktop --update` first looks whether the updater has a newer version
-  downloaded (the bundle `ShipItState.plist` names in that cache, newer than the installed app); if none waits, it says so and does nothing, unless
+  downloaded (the bundle `ShipItState.plist` names in that cache, newer than the installed app); if none waits, or what the updater wrote can't be read, it says so and does nothing, unless
   `--anyway` (when the instances keep breaking each other's downloads, one alone can fetch it). Otherwise it shows the
   plan; with `--yes`, from your own terminal, it quits every seat's window, starts the first one alone, waits up to 10
   minutes (`--timeout`) for the version on disk to change (accept "Relaunch to update" if the app offers it), restarts
@@ -154,7 +154,8 @@ seat still uses the usual folder, and `seat desktop <seat>` refuses to call a Do
   exits with 1; so it does when the first seat couldn't be put back on its seat. Before it quits the first window it notes which seats ran, until they
   run again. Killed on the way (Ctrl-C, a closed terminal, a restart), it leaves that note: `seat doctor` and
   `seat desktop --update` name the seats left closed, and `seat desktop --update --yes` starts those and stops there;
-  run it once more to update. While one update runs, a second one says so and does nothing.
+  run it once more to update. Seats of another config on the same data folder are named and left to that config, and
+  so is what a note of 0.21.1 names, which doesn't say which app it was. While one update runs, a second one says so and does nothing.
 - **The updater relaunches the app without a seat.** After it installs an update, the updater starts the app again
   with launchd's environment, so on no seat: a window whose Code sessions use `~/.claude`. `seat desktop --update`
   quits that window itself during its own run: only one without a seat, on the app's usual data folder or the updating

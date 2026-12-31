@@ -19,20 +19,30 @@ fn login_name(file: &str) -> bool {
     LOGINS.iter().any(|l| l.eq_ignore_ascii_case(file))
 }
 
+/// Whether two paths lead to one file, under whatever names. Windows has no such test in the standard library.
+fn one_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        id(a).is_some() && id(a) == id(b)
+    }
+    #[cfg(not(unix))]
+    {
+        let real = |p: &Path| fs::canonicalize(p).ok();
+        real(a).is_some() && real(a) == real(b)
+    }
+}
+
 /// Whether the seat's `file` holds a login: by its name, by a link that leads to one, or because the login file leads
-/// to it.
+/// to it or is the same one.
 fn is_login(seat: &Seat, file: &str) -> bool {
     if login_name(file) {
         return true;
     }
     let dir = seat.config_dir();
     let mut at = dir.join(file);
-    let real = fs::canonicalize(&at).ok();
-    if real.is_some()
-        && LOGINS
-            .iter()
-            .any(|l| fs::canonicalize(dir.join(l)).ok() == real)
-    {
+    if LOGINS.iter().any(|l| one_file(&at, &dir.join(l))) {
         return true;
     }
     // Link by link, as the last one may lead to a login that isn't there now.

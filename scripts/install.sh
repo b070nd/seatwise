@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build seatwise from source and install it as `seat` (into ~/.cargo/bin, as `cargo install` does), then refresh the
-# seats' skills.
+# Build seatwise from source and install it as `seat` (into ~/.cargo/bin, as `cargo install` does). It changes no seat:
+# `seat doctor --fix` updates the skills nobody edited.
 #
 #   scripts/install.sh            the latest release (the highest vX.Y.Z tag on origin)
 #   scripts/install.sh 0.16.1     that release (v0.16.1 works too)
@@ -72,9 +72,10 @@ before="$(command -v seat >/dev/null && seat --version 2>/dev/null || echo 'not 
 cargo install --locked --force --path "$src"
 
 hash -r
-echo "installed: $(seat --version) (was: $before)"
-if seat skills install; then
-    echo "skills refreshed for every seat"
-else
-    echo "warning: \`seat skills install\` failed; run it yourself" >&2
+first="$(command -v seat || true)"
+now="$([ -n "$first" ] && "$first" --version 2>/dev/null || echo 'nothing')"
+echo "installed: seat $version (was: $before)"
+if [ "$now" != "seat $version" ]; then
+    echo "warning: \`seat\` on your PATH is ${first:-not there} ($now), not the $version just installed" >&2
 fi
+echo "next: \`seat doctor --fix\` updates the seats' skills and leaves those you edited; \`seat skills install\` replaces them all"

@@ -370,6 +370,7 @@ fn the_running_tab_shows_the_desktop_apps_updates_and_windows_without_a_seat() {
     a.snap.updater = Some(desktop::Updater {
         installed: Some("1.0".into()),
         staged: Some("2.0".into()),
+        unknown: None,
         last_install: Some("2026-12-04 07:46:02".into()),
     });
     a.snap.generation += 1;
@@ -435,6 +436,7 @@ fn a_waiting_update_with_several_windows_up_reads_as_one_sentence() {
     a.snap.updater = Some(desktop::Updater {
         installed: Some("1.0".into()),
         staged: Some("2.0".into()),
+        unknown: None,
         last_install: None,
     });
     a.snap.generation += 1;
@@ -1143,6 +1145,7 @@ fn the_app_row_says_what_the_updater_has_downloaded_not_that_it_is_the_latest() 
     a.snap.updater = Some(desktop::Updater {
         installed: Some("1.0".into()),
         staged: None,
+        unknown: None,
         last_install: None,
     });
     a.snap.generation += 1;
@@ -1163,6 +1166,7 @@ fn an_update_asks_first_then_runs_in_the_background_with_a_throbber() {
     a.snap.updater = Some(desktop::Updater {
         installed: Some("1.0".into()),
         staged: Some("2.0".into()),
+        unknown: None,
         last_install: None,
     });
     a.snap.generation += 1;
@@ -1216,6 +1220,7 @@ fn an_update_is_refused_from_inside_the_app_it_would_quit_or_when_that_is_unknow
     a.snap.updater = Some(desktop::Updater {
         installed: Some("1.0".into()),
         staged: Some("2.0".into()),
+        unknown: None,
         last_install: None,
     });
     a.ancestors = Some(vec![900, 42, 1]);
@@ -1238,6 +1243,7 @@ fn the_update_command_is_copied_with_a_button() {
     a.snap.updater = Some(desktop::Updater {
         installed: Some("1.0".into()),
         staged: Some("2.0".into()),
+        unknown: None,
         last_install: None,
     });
     a.snap.generation += 1;

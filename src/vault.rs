@@ -329,7 +329,7 @@ pub fn held_by(e: &Entry, name: &str) -> Result<Vec<String>> {
     Ok(match e.kind {
         Kind::Placeholder => e.values.keys().cloned().collect(),
         Kind::Secret => {
-            let (idx, owners) = (index()?, owners()?);
+            let (idx, owners, without) = (index()?, owners()?, without()?);
             let holders: std::collections::BTreeSet<&str> = idx
                 .iter()
                 .filter_map(|a| parts(a))
@@ -338,7 +338,7 @@ pub fn held_by(e: &Entry, name: &str) -> Result<Vec<String>> {
                 .collect();
             holders
                 .into_iter()
-                .filter(|h| matches!(slot(name, Some(h), &idx, &owners), Slot::Here(a) if idx.contains(&a)))
+                .filter(|h| matches!(slot(name, Some(h), &idx, &owners, &without), Slot::Here(a) if idx.contains(&a)))
                 .map(String::from)
                 .collect()
         }
@@ -757,6 +757,16 @@ fn owners() -> Result<Owners> {
     Ok(store::read_json(&owners_file())?.unwrap_or_default())
 }
 
+/// The accounts of configs that said they have no value of their own (`seat vault unset`), though one that a config
+/// that is gone set could be theirs.
+fn without_file() -> PathBuf {
+    vault_dir().join("without.json")
+}
+
+fn without() -> Result<Vec<String>> {
+    Ok(store::read_json(&without_file())?.unwrap_or_default())
+}
+
 /// The name and the holder in an account, and what stands for the config that set the value: nothing up to 0.21.1.
 fn parts(account: &str) -> Option<(&str, &str, Option<&str>)> {
     let (name, rest) = account.split_once('@')?;
@@ -790,7 +800,13 @@ fn own_account(name: &str, holder: Option<&str>) -> String {
 }
 
 /// This config's own value first; else one from before values were kept by config, which every config has.
-fn slot(name: &str, holder: Option<&str>, idx: &[String], owners: &Owners) -> Slot {
+fn slot(
+    name: &str,
+    holder: Option<&str>,
+    idx: &[String],
+    owners: &Owners,
+    without: &[String],
+) -> Slot {
     let own = own_account(name, holder);
     if holder.is_none() || idx.contains(&own) {
         return Slot::Here(own);
@@ -799,7 +815,7 @@ fn slot(name: &str, holder: Option<&str>, idx: &[String], owners: &Owners) -> Sl
     let of_others = format!("{plain}@");
     let lost = idx
         .iter()
-        .filter(|a| a.starts_with(&of_others))
+        .filter(|a| a.starts_with(&of_others) && !without.contains(&own))
         .map(|a| owners.get(a).map(|o| &o.config))
         .find(|c| c.is_none_or(|c| crate::kept::config(c) != crate::kept::Config::Another));
     match lost {
@@ -946,7 +962,7 @@ fn fetch(name: &str, seat: Option<&str>) -> Result<Option<String>> {
     let idx = index()?;
     let of = seat.map_or_else(|| "the shared".to_string(), |s| format!("{s}'s"));
     let flag = seat.map_or_else(String::new, |s| format!(" --seat {s}"));
-    let acct = match slot(name, seat, &idx, &owners()?) {
+    let acct = match slot(name, seat, &idx, &owners()?, &without()?) {
         Slot::Here(acct) => acct,
         // Not to be passed over for the shared value unsaid.
         Slot::Lost(config) => bail!(
@@ -958,7 +974,8 @@ fn fetch(name: &str, seat: Option<&str>) -> Result<Option<String>> {
                 None => format!("{of} value of {name} was set with a config that isn't on record"),
             })
             .resolution(format!(
-                "If that config is this one, moved, set the value again: seat vault set {name}{flag}"
+                "If that config is this one, moved, set the value again: seat vault set {name}{flag}. If not, say that \
+                 this one has none of its own: seat vault unset {name}{flag}"
             ))
         ),
     };
@@ -1014,6 +1031,10 @@ pub enum Forgot {
     Value,
     /// The value, and an older one, from before values were kept by config, is used again.
     ValueOverOlder,
+    /// The value from before values were kept by config: every config had it.
+    Everyones,
+    /// No value, but now it is on record that this config has none, and the one of a config that is gone isn't its own.
+    NoneHere,
 }
 
 impl Forgot {
@@ -1026,6 +1047,13 @@ impl Forgot {
                 "{name}: value removed; an older one, set with seatwise 0.21.1 or before, is used again (the same \
                  command once more removes that one, for every config on this data folder)"
             ),
+            Forgot::Everyones => format!(
+                "{name}: value removed, for every config on this data folder: it was set with seatwise 0.21.1 or before"
+            ),
+            Forgot::NoneHere => format!(
+                "{name}: nothing deleted. This config has no such value of its own, and from now on it uses what it \
+                 would without the one another config set"
+            ),
         }
     }
 }
@@ -1035,8 +1063,21 @@ pub fn forget(name: &str, holder: Option<&str>) -> Result<Forgot> {
     let _held = store::lock(&index_file())?;
     let idx = index()?;
     let (own, plain) = (own_account(name, holder), account(name, holder));
+    let had = idx.contains(&own);
+    // What this config finds once its own is gone. A value that may be its own under an old name isn't passed over for
+    // an older one unsaid: asked for none, it has none, and that is on record first.
+    let rest: Vec<String> = idx.iter().filter(|a| **a != own).cloned().collect();
+    let mut without = without()?;
+    let lost = matches!(
+        slot(name, holder, &rest, &owners()?, &without),
+        Slot::Lost(_)
+    );
+    if lost {
+        without.push(own.clone());
+        store::write_json(&without_file(), &without)?;
+    }
     let older = own != plain && idx.contains(&plain);
-    if idx.contains(&own) {
+    if had {
         drop_value(&own, idx)?;
         return Ok(if older {
             Forgot::ValueOverOlder
@@ -1044,9 +1085,12 @@ pub fn forget(name: &str, holder: Option<&str>) -> Result<Forgot> {
             Forgot::Value
         });
     }
+    if lost {
+        return Ok(Forgot::NoneHere);
+    }
     if older {
         drop_value(&plain, idx)?;
-        return Ok(Forgot::Value);
+        return Ok(Forgot::Everyones);
     }
     Ok(Forgot::Nothing)
 }
@@ -1212,10 +1256,10 @@ pub fn has(e: &Entry, name: &str, seat: Option<&str>) -> Has {
             }
         }
         Kind::Secret => {
-            let (Ok(idx), Ok(owners)) = (index(), owners()) else {
+            let (Ok(idx), Ok(owners), Ok(without)) = (index(), owners(), without()) else {
                 return Has::Unreadable;
             };
-            let slot = slot(name, seat, &idx, &owners);
+            let slot = slot(name, seat, &idx, &owners, &without);
             if matches!(slot, Slot::Lost(_)) {
                 return Has::Unreadable;
             }

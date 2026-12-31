@@ -166,6 +166,29 @@ impl ConfigFile {
                 )));
             }
         }
+        // What looks through one seat's folder would reach the other one's files.
+        let at = |d: &str| {
+            let home = crate::paths::home();
+            crate::folders::key(&crate::folders::normalize(
+                &crate::paths::from_home(d),
+                &home,
+            ))
+        };
+        let new = at(config_dir);
+        for t in self.tables("seat").iter() {
+            let text = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+            let there = at(text("config_dir"));
+            if new != there && (new.starts_with(&there) || there.starts_with(&new)) {
+                bail!(
+                    crate::error::UserError::new(format!(
+                        "{config_dir} and {}, the setup folder of seat '{}', are one inside the other",
+                        text("config_dir"),
+                        text("name")
+                    ))
+                    .resolution("Give the new seat a folder of its own: --config-dir")
+                );
+            }
+        }
         let mut t = Table::new();
         t["name"] = value(name);
         if !aliases.is_empty() {

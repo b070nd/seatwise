@@ -37,6 +37,10 @@ pub struct Arrived {
     pub id: String,
     pub from: String,
     pub to: String,
+    /// The config folder of the seat it went to: another config can have a seat of that name. Not in records of 0.21.1
+    /// and before, which are kept and not used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
     /// The folder the session started in.
     pub cwd: Option<PathBuf>,
     /// When it was copied, in seconds since 1970.
@@ -47,17 +51,25 @@ fn arrivals_file() -> PathBuf {
     paths::data_dir().join("sessions").join("moved.json")
 }
 
-/// The record of moved sessions, without those whose seat is gone or no longer has the transcript (Claude Code deletes
-/// it after `cleanupPeriodDays`). A record that can't be read is an error: who moved what is then unknown.
-fn arrivals(cfg: &Config) -> Result<Vec<Arrived>> {
+impl Arrived {
+    /// Whether it went to this seat, not to another config's of the same name.
+    fn is_in(&self, seat: &Seat) -> bool {
+        let at = crate::folders::key_string(&seat.config_dir());
+        seat.name == self.to
+            && self
+                .folder
+                .as_ref()
+                .is_some_and(|f| crate::folders::key_string(f) == at)
+    }
+}
+
+/// The record of moved sessions, every config's, without those whose folder no longer has the transcript (Claude Code
+/// deletes it after `cleanupPeriodDays`). A record that can't be read is an error: who moved what is then unknown.
+fn arrivals() -> Result<Vec<Arrived>> {
     let list: Vec<Arrived> = store::read_json(&arrivals_file())?.unwrap_or_default();
     Ok(list
         .into_iter()
-        .filter(|a| {
-            cfg.seats
-                .iter()
-                .any(|s| s.name == a.to && resumable(&s.config_dir(), &a.id))
-        })
+        .filter(|a| a.folder.as_ref().is_none_or(|f| resumable(f, &a.id)))
         .collect())
 }
 
@@ -65,9 +77,15 @@ fn arrivals(cfg: &Config) -> Result<Vec<Arrived>> {
 pub fn arrived(cfg: &Config, id: &str, seat: Option<&str>) -> Result<Arrived> {
     let seat = seat.map(|s| cfg.seat_named(s)).transpose()?;
     let all: Vec<Arrived> = store::read_json(&arrivals_file())?.unwrap_or_default();
+    let named = |a: &Arrived| a.id.starts_with(id) && seat.is_none_or(|s| s.name == a.to);
+    let recorded: Vec<(String, String)> = all
+        .iter()
+        .filter(|a| a.folder.is_none() && named(a))
+        .map(|a| (a.to.clone(), a.id.clone()))
+        .collect();
     let mut found: Vec<Arrived> = all
         .into_iter()
-        .filter(|a| a.id.starts_with(id) && seat.is_none_or(|s| s.name == a.to))
+        .filter(|a| named(a) && cfg.seats.iter().any(|s| a.is_in(s)))
         .collect();
     if found.iter().any(|a| a.id == id) {
         found.retain(|a| a.id == id);
@@ -92,11 +110,21 @@ pub fn arrived(cfg: &Config, id: &str, seat: Option<&str>) -> Result<Arrived> {
             .seats
             .iter()
             .filter(|s| s.agent == Agent::Claude && seat.is_none_or(|w| w.name == s.name))
-            .flat_map(|s| matching(s, id))
+            .flat_map(|s| matching(s, id).0)
             .map(|f| (f.seat.name.clone(), f.id))
             .collect();
-        there.sort();
-        let mut e = UserError::not_found(format!("session '{id}' was not moved by seatwise"));
+        // Where an old record says it went comes first: the original is still in the seat it came from.
+        let went =
+            |seat: &str, id: &str| recorded.iter().any(|(to, moved)| to == seat && moved == id);
+        there.sort_by_key(|(seat, id)| (!went(seat, id), seat.clone(), id.clone()));
+        let mut e = UserError::not_found(if recorded.is_empty() {
+            format!("session '{id}' was not moved by seatwise")
+        } else {
+            format!(
+                "session '{id}' was moved by an earlier seatwise, which didn't record into which folder: another \
+                 config can have a seat of that name"
+            )
+        });
         if let Some((seat, id)) = there.first() {
             e = e.resolution(format!(
                 "To resume it where it is: seat run {seat} -- --resume {id}"
@@ -189,19 +217,25 @@ fn is_session_id(s: &str) -> bool {
         })
 }
 
-/// The sessions of `seat` whose id starts with `id`.
-fn matching<'a>(seat: &'a Seat, id: &str) -> Vec<Found<'a>> {
-    let projects = seat.config_dir().join("projects");
+/// The sessions of `seat` whose id starts with `id`, and the folders that couldn't be looked into: they may hold more.
+fn matching<'a>(seat: &'a Seat, id: &str) -> (Vec<Found<'a>>, Vec<String>) {
     let mut found = Vec::new();
-    for project in std::fs::read_dir(projects).into_iter().flatten().flatten() {
+    let mut unread = Vec::new();
+    let mut entries = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .and_then(|d| d.collect::<std::io::Result<Vec<_>>>())
+            .unwrap_or_else(|e| {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    unread.push(format!("{} can't be read ({e})", paths::contract(dir)));
+                }
+                Vec::new()
+            })
+    };
+    for project in entries(&seat.config_dir().join("projects")) {
         if !project.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        for file in std::fs::read_dir(project.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
+        for file in entries(&project.path()) {
             let name = file.file_name();
             let stem = name.to_str().and_then(|n| n.strip_suffix(".jsonl"));
             if let Some(stem) = stem.filter(|s| s.starts_with(id) && is_session_id(s)) {
@@ -213,7 +247,7 @@ fn matching<'a>(seat: &'a Seat, id: &str) -> Vec<Found<'a>> {
             }
         }
     }
-    found
+    (found, unread)
 }
 
 /// Whether Claude Code in `config_dir` may still resume `session`: false only once its transcript is plainly gone
@@ -313,7 +347,9 @@ pub fn list(cfg: &Config, seat: Option<&str>) -> Result<(Vec<Listed>, Vec<String
             skipped.push(format!("seat '{}': {e}", seat.name));
             continue;
         }
-        for found in matching(seat, "") {
+        let (found, unread) = matching(seat, "");
+        skipped.extend(unread.iter().map(|u| format!("seat '{}': {u}", seat.name)));
+        for found in found {
             let Ok(project) = std::fs::canonicalize(projects.join(&found.project)) else {
                 continue;
             };
@@ -344,13 +380,28 @@ pub fn list(cfg: &Config, seat: Option<&str>) -> Result<(Vec<Listed>, Vec<String
 
 /// The one session `id` names, in `from` or in any seat but `to`.
 fn find<'a>(cfg: &'a Config, id: &str, from: Option<&'a Seat>, to: &Seat) -> Result<Found<'a>> {
-    let mut found: Vec<Found> = cfg
+    let mut found: Vec<Found> = Vec::new();
+    let mut unread = Vec::new();
+    for s in cfg
         .seats
         .iter()
         .filter(|s| s.agent == Agent::Claude && s.name != to.name)
         .filter(|s| from.is_none_or(|f| f.name == s.name))
-        .flat_map(|s| matching(s, id))
-        .collect();
+    {
+        let (f, u) = matching(s, id);
+        found.extend(f);
+        unread.extend(u);
+    }
+    // The start of an id may fit one in there too. A whole one is that session, wherever its copies are.
+    if !unread.is_empty() && (found.is_empty() || !is_session_id(id)) {
+        bail!(
+            UserError::new(format!(
+                "which session '{id}' is can't be told: {}",
+                unread.join("; ")
+            ))
+            .resolution("Give the whole id, or the seat it is in with --from")
+        );
+    }
     // A whole id wins over the longer ones that start with it.
     if found.iter().any(|f| f.id == id) {
         found.retain(|f| f.id == id);
@@ -599,7 +650,7 @@ pub fn move_to(cfg: &Config, id: &str, from: Option<&str>, to: &str, force: bool
     // Everything is put together first, and the transcript, which makes the session resumable, comes last.
     let record = arrivals_file();
     // Read before anything is copied: a record that can't be read stops the move, so it isn't lost by a write.
-    arrivals(cfg)?;
+    arrivals()?;
     let staging = target.join(format!(".seatwise-{}-{}", found.id, std::process::id()));
     std::fs::create_dir(&staging).with_context(|| format!("creating {}", staging.display()))?;
     let result = (|| -> Result<(Worked, Vec<String>)> {
@@ -622,17 +673,18 @@ pub fn move_to(cfg: &Config, id: &str, from: Option<&str>, to: &str, force: bool
         let overridden = check(&worked)?;
         // Whatever can still fail comes before the first file is put in place, or takes it out again.
         let _lock = store::lock(&record)?;
-        let mut list = arrivals(cfg)?;
+        let mut list = arrivals()?;
         if !extras.is_empty() {
             std::fs::rename(&staged_beside, &target_beside)?;
         }
         // Recorded before the transcript is published: a move that is resumable is always on record.
         let before = list.clone();
-        list.retain(|a| !(a.id == found.id && a.to == to.name));
+        list.retain(|a| !(a.id == found.id && a.is_in(to)));
         list.push(Arrived {
             id: found.id.clone(),
             from: found.seat.name.clone(),
             to: to.name.clone(),
+            folder: Some(to.config_dir()),
             cwd: worked.started.clone(),
             at: SystemTime::now()
                 .duration_since(UNIX_EPOCH)

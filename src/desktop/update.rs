@@ -24,8 +24,8 @@ pub trait Machine {
     fn open(&mut self, seat: &Seat) -> Result<Vec<String>>;
     /// The version of the app bundle now on disk.
     fn version(&mut self, app: &Path) -> Option<String>;
-    /// The version of a downloaded update waiting to replace `app`, if one waits.
-    fn staged(&mut self, app: &Path) -> Option<String>;
+    /// The version of a downloaded update waiting to replace `app`, if one waits; an error when that can't be told.
+    fn staged(&mut self, app: &Path) -> Result<Option<String>>;
     /// When the updater last installed an update.
     fn installed_at(&mut self) -> Option<String>;
     /// Quit a window that runs without a seat.
@@ -62,7 +62,7 @@ impl Machine for Local<'_> {
         bundle_version(app)
     }
 
-    fn staged(&mut self, app: &Path) -> Option<String> {
+    fn staged(&mut self, app: &Path) -> Result<Option<String>> {
         staged_version(&shipit_dir(), bundle_version(app).as_deref())
     }
 
@@ -112,20 +112,39 @@ pub fn shipit_dir() -> PathBuf {
     )
 }
 
-/// The downloaded update bundle the updater would install, if it is still on disk.
-fn staged_bundle(dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dir.join("ShipItState.plist")).ok()?;
-    let state: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let url = state.get("updateBundleURL")?.as_str()?;
-    let path = PathBuf::from(url.strip_prefix("file://")?.replace("%20", " "));
-    path.join("Contents/Info.plist").is_file().then_some(path)
+/// The downloaded update bundle the updater would install, if it is still on disk. What the updater wrote and can't be
+/// read is an error: it may name one.
+fn staged_bundle(dir: &Path) -> Result<Option<PathBuf>> {
+    let file = dir.join("ShipItState.plist");
+    let unknown = || {
+        format!(
+            "what the app's updater wrote can't be read: {}",
+            file.display()
+        )
+    };
+    let Some(text) = crate::store::read_text(&file).with_context(unknown)? else {
+        return Ok(None);
+    };
+    let state: serde_json::Value = serde_json::from_str(&text).with_context(unknown)?;
+    let path = state["updateBundleURL"]
+        .as_str()
+        .and_then(|url| url.strip_prefix("file://"))
+        .map(|path| PathBuf::from(path.replace("%20", " ")))
+        .context("it names no update in a way seatwise knows")
+        .with_context(unknown)?;
+    // Installed or thrown away since.
+    Ok(crate::store::there(&path.join("Contents/Info.plist"))?.then_some(path))
 }
 
 /// The version of the downloaded update waiting to be installed: `None` when nothing waits, or what waits is not
 /// newer than the version `installed`.
-pub fn staged_version(dir: &Path, installed: Option<&str>) -> Option<String> {
-    let v = bundle_version(&staged_bundle(dir)?)?;
-    installed.is_none_or(|i| newer(&v, i)).then_some(v)
+pub fn staged_version(dir: &Path, installed: Option<&str>) -> Result<Option<String>> {
+    let Some(bundle) = staged_bundle(dir)? else {
+        return Ok(None);
+    };
+    let v = bundle_version(&bundle)
+        .with_context(|| format!("the version of {} can't be read", bundle.display()))?;
+    Ok(installed.is_none_or(|i| newer(&v, i)).then_some(v))
 }
 
 /// Whether version `a` comes after `b`, number by number; versions that aren't dotted numbers only have to differ.
@@ -191,6 +210,8 @@ pub struct Updater {
     pub installed: Option<String>,
     /// A downloaded update waiting to be installed.
     pub staged: Option<String>,
+    /// Why it can't be told whether one waits.
+    pub unknown: Option<String>,
     /// When the last update was installed.
     pub last_install: Option<String>,
 }
@@ -206,8 +227,13 @@ impl Updater {
         }
         let dir = shipit_dir();
         let installed = bundle_version(Path::new(DEFAULT_APP));
+        let (staged, unknown) = match staged_version(&dir, installed.as_deref()) {
+            Ok(v) => (v, None),
+            Err(e) => (None, Some(format!("{e:#}"))),
+        };
         Some(Updater {
-            staged: staged_version(&dir, installed.as_deref()),
+            staged,
+            unknown,
             last_install: last_install(&dir),
             installed,
         })
@@ -216,9 +242,10 @@ impl Updater {
     /// One line: the version, and whether an update waits.
     pub fn line(&self) -> String {
         let v = self.installed.as_deref().unwrap_or("?");
-        match &self.staged {
-            Some(s) => format!("version {v}; {s} is downloaded and waits to be installed"),
-            None => format!("version {v}; no update waiting"),
+        match (&self.staged, &self.unknown) {
+            (Some(s), _) => format!("version {v}; {s} is downloaded and waits to be installed"),
+            (None, Some(_)) => format!("version {v}; whether an update waits can't be told"),
+            (None, None) => format!("version {v}; no update waiting"),
         }
     }
 }
@@ -272,14 +299,111 @@ fn update_record() -> PathBuf {
     crate::paths::data_dir().join("desktop/update.json")
 }
 
-/// The seats an update noted in `record` and that don't run now.
-fn left_closed<'a>(cfg: &'a Config, record: &Path, up: &[&Seat]) -> Result<Vec<&'a Seat>> {
-    let noted: Vec<String> = crate::store::read_json(record)?.unwrap_or_default();
-    Ok(noted
-        .iter()
-        .filter_map(|name| cfg.seat(name))
-        .filter(|s| cfg.is_enabled(s) && !up.iter().any(|u| u.name == s.name))
-        .collect())
+/// An instance an update has quit, on record until it runs again. Several configs can use one data folder, each with a
+/// seat of the same name, so the app's data folder says which it is.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Noted {
+    /// Up to 0.21.1: the seat's name alone.
+    Name(String),
+    Instance {
+        name: String,
+        data: PathBuf,
+        /// The config of that seat.
+        config: String,
+    },
+}
+
+/// What an update that was interrupted left closed.
+#[derive(Default)]
+struct Left<'a> {
+    /// Seats of this config.
+    down: Vec<&'a Seat>,
+    /// Those of other configs, which only these can start.
+    theirs: Vec<Noted>,
+    /// Data folders of apps whose config isn't there any more: named once, for a person to open.
+    gone: Vec<PathBuf>,
+    /// Names from an old record.
+    names: Vec<String>,
+}
+
+/// The instances an update noted in `record` and that don't run now.
+fn left_closed<'a>(cfg: &'a Config, record: &Path, running: &[Instance]) -> Result<Left<'a>> {
+    let noted: Vec<Noted> = crate::store::read_json(record)?.unwrap_or_default();
+    let up = by_seat(cfg, running).0;
+    let is_up = |s: &Seat| up.iter().any(|u| u.name == s.name);
+    let mut left = Left::default();
+    for n in noted {
+        match &n {
+            Noted::Name(name) => {
+                if cfg
+                    .seat(name)
+                    .is_some_and(|s| cfg.is_enabled(s) && !is_up(s))
+                {
+                    left.names.push(name.clone());
+                }
+            }
+            Noted::Instance { data, config, .. } => {
+                let ours = cfg.seats.iter().find(|s| {
+                    s.agent == crate::config::Agent::Claude
+                        && same_dir(&data_dir_or_default(s), data)
+                });
+                if let Some(s) = ours {
+                    if cfg.is_enabled(s) && !is_up(s) {
+                        left.down.push(s);
+                    }
+                } else if !running
+                    .iter()
+                    .any(|i| same_dir(&i.data_dir_or_default(), data))
+                {
+                    match crate::kept::config(config) {
+                        crate::kept::Config::This => {}
+                        crate::kept::Config::Another => left.theirs.push(n),
+                        crate::kept::Config::Gone => left.gone.push(data.clone()),
+                    }
+                }
+            }
+        }
+    }
+    Ok(left)
+}
+
+impl Left<'_> {
+    /// What this config can't start, and who can.
+    fn not_ours(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .theirs
+            .iter()
+            .filter_map(|n| match n {
+                Noted::Name(_) => None,
+                Noted::Instance { name, config, .. } => Some(format!(
+                    "an earlier `seat desktop --update` was interrupted and left closed: '{name}' of the config {}. \
+                     `seat desktop --update --yes` with that config starts it",
+                    crate::paths::contract(Path::new(config))
+                )),
+            })
+            .collect();
+        if !self.gone.is_empty() {
+            let at: Vec<String> = self
+                .gone
+                .iter()
+                .map(|d| crate::paths::contract(d))
+                .collect();
+            out.push(format!(
+                "an earlier `seat desktop --update` was interrupted and left closed the desktop app on {}. The config \
+                 it was started with isn't there now, so open it yourself",
+                at.join(", ")
+            ));
+        }
+        if !self.names.is_empty() {
+            out.push(format!(
+                "an earlier `seat desktop --update` was interrupted and left closed: {}. It didn't record which app \
+                 that was, so start it yourself: seat desktop <seat>",
+                self.names.join(", ")
+            ));
+        }
+        out
+    }
 }
 
 fn interrupted(down: &[&Seat]) -> String {
@@ -287,6 +411,15 @@ fn interrupted(down: &[&Seat]) -> String {
         "an earlier `seat desktop --update` was interrupted and left closed: {}",
         names(down)
     )
+}
+
+/// This config's part is done: what is left is for others.
+fn settle(record: &Path, theirs: &[Noted]) -> Result<()> {
+    if theirs.is_empty() {
+        forget(record)
+    } else {
+        crate::store::write_json(record, &theirs)
+    }
 }
 
 fn forget(record: &Path) -> Result<()> {
@@ -307,13 +440,15 @@ pub(super) fn update_left_over(cfg: &Config, running: &[Instance]) -> Result<Opt
     let Some(_lock) = crate::store::try_lock(&record)? else {
         return Ok(None);
     };
-    let down = left_closed(cfg, &record, &by_seat(cfg, running).0)?;
-    Ok((!down.is_empty()).then(|| {
-        format!(
+    let left = left_closed(cfg, &record, running)?;
+    let mut said = left.not_ours();
+    if !left.down.is_empty() {
+        said.push(format!(
             "{}. `seat desktop --update --yes` starts what it closed",
-            interrupted(&down)
-        )
-    }))
+            interrupted(&left.down)
+        ));
+    }
+    Ok((!said.is_empty()).then(|| said.join("; ")))
 }
 
 /// `seat desktop --update`: every seat instance shares one updater cache, and updates fail while several run. So quit
@@ -340,8 +475,11 @@ pub fn update(
     } else {
         None
     };
-    let (seats, others) = by_seat(cfg, &machine.running()?);
-    let down = left_closed(cfg, &record, &seats)?;
+    let running = machine.running()?;
+    let (seats, others) = by_seat(cfg, &running);
+    let left = left_closed(cfg, &record, &running)?;
+    left.not_ours().into_iter().for_each(&mut *say);
+    let Left { down, theirs, .. } = left;
     if !down.is_empty() {
         say(interrupted(&down));
         if !yes {
@@ -356,12 +494,12 @@ pub fn update(
             );
         }
         start_all(machine, &down, say)?;
-        forget(&record)?;
+        settle(&record, &theirs)?;
         say("started again; run `seat desktop --update` once more to update".into());
         return Ok(());
     }
     if yes {
-        forget(&record)?;
+        settle(&record, &theirs)?;
     }
     let Some((&leader, rest)) = seats.split_first() else {
         let app = cfg
@@ -369,7 +507,7 @@ pub fn update(
             .iter()
             .find(|s| s.agent == crate::config::Agent::Claude)
             .map_or_else(|| PathBuf::from(DEFAULT_APP), app);
-        if let Some(v) = machine.staged(&app) {
+        if let Some(v) = machine.staged(&app)? {
             say(format!(
                 "no seat's desktop app is running; version {v} is downloaded and the app installs it when it next \
                  quits: start one seat with `seat desktop <seat>`, alone, and quit it once"
@@ -394,7 +532,16 @@ pub fn update(
         bail!("can't read the version of {}", app.display());
     };
     let minutes = timeout.as_secs() / 60;
-    let staged = machine.staged(&app);
+    let staged = match machine.staged(&app) {
+        Err(e) if anyway => {
+            say(format!("whether an update is downloaded can't be told: {e:#}"));
+            None
+        }
+        r => r.context(
+            "whether an update is downloaded can't be told, so nothing was quit (`--anyway` lets one seat run alone to \
+             fetch one)",
+        )?,
+    };
     match &staged {
         Some(v) => say(format!("version {v} is downloaded and waits to replace {before}")),
         None if anyway => say(
@@ -436,14 +583,19 @@ pub fn update(
         );
     }
     // Before the first window goes: from here on, being killed must not lose what to start again.
-    let noted: Vec<&str> = seats.iter().map(|s| s.name.as_str()).collect();
+    let ours = seats.iter().map(|s| Noted::Instance {
+        name: s.name.clone(),
+        data: data_dir_or_default(s),
+        config: crate::kept::this_config(),
+    });
+    let noted: Vec<Noted> = theirs.iter().cloned().chain(ours).collect();
     crate::store::write_json(&record, &noted)?;
     for (n, s) in seats.iter().enumerate() {
         match machine.quit(s) {
             Ok(lines) => lines.into_iter().for_each(&mut *say),
             Err(e) => {
                 start_all(machine, &seats[..n], say)?;
-                forget(&record)?;
+                settle(&record, &theirs)?;
                 return Err(e.context(
                     "nothing was updated; the instances already quit were started again",
                 ));
@@ -523,7 +675,7 @@ pub fn update(
     let started = start_all(machine, &again, say);
     // What isn't done yet stays on record: the next `--update --yes` starts what it finds closed.
     if started.is_ok() && off_its_seat.is_none() {
-        forget(&record)?;
+        settle(&record, &theirs)?;
     }
     quit_relaunched(machine, say);
     // None ran before (they stop `--yes` above). One that isn't shown to be the relaunch may be someone's own.
@@ -716,8 +868,8 @@ mod tests {
             )
         }
 
-        fn staged(&mut self, _: &Path) -> Option<String> {
-            self.staged.clone()
+        fn staged(&mut self, _: &Path) -> Result<Option<String>> {
+            Ok(self.staged.clone())
         }
 
         fn quit_window(&mut self, i: &Instance) -> Result<Vec<String>> {
@@ -963,7 +1115,7 @@ mod tests {
     #[test]
     fn the_waiting_update_is_read_from_the_updaters_state() {
         let t = tempfile::tempdir().unwrap();
-        assert_eq!(staged_version(t.path(), Some("1.0")), None);
+        assert_eq!(staged_version(t.path(), Some("1.0")).unwrap(), None);
         let app = bundle(t.path(), "2.0");
         let url = format!("file://{}/", app.display()).replace(' ', "%20");
         std::fs::write(
@@ -973,16 +1125,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            staged_version(t.path(), Some("1.0")).as_deref(),
+            staged_version(t.path(), Some("1.0")).unwrap().as_deref(),
             Some("2.0")
         );
         // Already installed, or older than what is: nothing waits.
-        assert_eq!(staged_version(t.path(), Some("2.0")), None);
-        assert_eq!(staged_version(t.path(), Some("2.0.1")), None);
-        assert_eq!(staged_version(t.path(), Some("10.0")), None);
+        assert_eq!(staged_version(t.path(), Some("2.0")).unwrap(), None);
+        assert_eq!(staged_version(t.path(), Some("2.0.1")).unwrap(), None);
+        assert_eq!(staged_version(t.path(), Some("10.0")).unwrap(), None);
         // The updater removed the bundle after installing it.
         std::fs::remove_dir_all(t.path().join("update.X Y")).unwrap();
-        assert_eq!(staged_version(t.path(), Some("1.0")), None);
+        assert_eq!(staged_version(t.path(), Some("1.0")).unwrap(), None);
     }
 
     #[test]
@@ -1050,6 +1202,7 @@ mod tests {
         let updater = Updater {
             installed: Some("1.0".into()),
             staged: Some("2.0".into()),
+            unknown: None,
             last_install: Some("2026-12-04 07:46:02".into()),
         };
         let f = findings_with(

@@ -453,11 +453,14 @@ fn check_closed(cfg: &Config, seat: &Seat, path: &Path) -> Result<(), Refusal> {
             return closed("holds a seat's login, which no session reads or changes.".into());
         }
     }
-    if !holds(seat.config_dir())
-        && let Some(s) = cfg
-            .seats
-            .iter()
-            .find(|s| s.name != seat.name && holds(s.config_dir()))
+    // One seat's folder can be inside another's: the innermost says whose it is.
+    let depth = |s: &Seat| crate::folders::key(&normalize(&s.config_dir(), &paths::home())).len();
+    if let Some(s) = cfg
+        .seats
+        .iter()
+        .filter(|s| holds(s.config_dir()))
+        .max_by_key(|s| depth(s))
+        .filter(|s| s.name != seat.name)
     {
         return closed(format!(
             "is in seat '{}''s setup folder; the '{}' seat can't access it.",

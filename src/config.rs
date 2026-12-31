@@ -1005,6 +1005,23 @@ impl Config {
         self.version.unwrap_or(1)
     }
 
+    /// Seats whose setup folder is inside another seat's (inner, outer).
+    pub fn nested_setups(&self) -> Vec<(&Seat, &Seat)> {
+        let key = |s: &Seat| {
+            crate::folders::key(&crate::folders::normalize(&s.config_dir(), &paths::home()))
+        };
+        let mut out = Vec::new();
+        for inner in &self.seats {
+            for outer in &self.seats {
+                let (i, o) = (key(inner), key(outer));
+                if i.len() > o.len() && i.starts_with(&o) {
+                    out.push((inner, outer));
+                }
+            }
+        }
+        out
+    }
+
     pub fn validate(&self) -> Result<()> {
         if let Some(c) = &self.compact {
             crate::compact::parse(&c.as_text())?;

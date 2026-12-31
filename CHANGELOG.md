@@ -49,9 +49,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A secret that is on record but missing from the keychain (or the vault's file) is an error. The shared value was used
   in its place without a word.
 - With Kuayle, the token also needs `comments:read`, to see whether a result got through when the answer didn't.
+- `scripts/install.sh` (and `build.sh`) no longer replaces the seats' skills. `seat doctor --fix` updates those you didn't
+  edit. The script warns when the `seat` on your `PATH` isn't the one it just installed.
+- `seat add` refuses a config folder inside another seat's, or around it. `seat doctor` names such seats.
+- `seat add` stops when it has copies and records of the files in a folder that isn't there now, until you say
+  `--leftovers keep` or `drop`. They went without being asked about.
+- A session moved with 0.21.1 or before isn't resumed by `seat session resume`: its record doesn't say which folder it
+  went to. The refusal has the `seat run` line that resumes it.
 
 ### Fixed
 
+- A guarded seat could read the files of a seat whose config folder is inside its own.
+- `seat team sync`, or a start, replaced or removed an MCP server you had put in place of one of seatwise's, or that was
+  called `seatwise`. It now stays, and is named.
+- An update of a wired MCP server dropped what you had added to it: variables, tool lists, and for Codex that it was off.
+- A Codex seat started with tool servers of another seatwise setup in it when Codex couldn't change them. It now refuses.
+- A connector whose address needs headers was wired into Codex without them. It isn't wired now, and `seat doctor` says so.
+- `seat vault unset` could delete the older secret every config has when a newer one's config was gone. It now deletes
+  nothing then, and records that this config has none of its own. That also ends the error a config got that had always
+  used the shared value.
+- `seat add --leftovers drop` deleted what an earlier seat left before it found that the seat's drive isn't there.
+- `seat desktop --update` started the seats of one config for an update that another config's run had left half done.
+- `seat desktop --update` said there was nothing to update when it couldn't read what the app's updater had downloaded.
+- `seat session move` dropped the moved sessions of another config from the record, and `seat session resume` could take
+  them for this one's.
+- The start of a session id was taken for the only match when a seat's sessions couldn't be read.
+- A hard link to a login file was snapshotted when it was in `track` (macOS and Linux).
 - A seat got the snapshots of another seat of its name (one removed before, or one of another config on the same data
   folder): a file that was missing came back as the other seat's.
 - `seat sync restore` could put the history of `my-notes.md` into `notes.md`, and called a history it couldn't read

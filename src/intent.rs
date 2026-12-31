@@ -705,7 +705,20 @@ fn line_up(
         // The team tools and the vault connectors granted to the seat; a failure is said, a start goes on.
         match crate::wiring::ensure(cfg, seat, exe) {
             Ok(notes) => notes.into_iter().for_each(&mut *say),
-            Err(e) if starting => say(format!("team wiring not updated: {e:#}")),
+            Err(e) if starting => {
+                // Tools that aren't there or are old are no reason to stop; ones that work with another setup's mail,
+                // tasks and secrets are.
+                let theirs = crate::wiring::of_another_setup(seat).unwrap_or_default();
+                if !theirs.is_empty() {
+                    let names: Vec<String> = theirs.iter().map(|n| format!("'{n}'")).collect();
+                    return Err(e.context(format!(
+                        "seat '{name}': its tool server(s) {} work with another seatwise config or data folder and \
+                         couldn't be changed, so not started",
+                        names.join(", ")
+                    )));
+                }
+                say(format!("team wiring not updated: {e:#}"));
+            }
             Err(e) => failed.push(format!("seat '{name}': team wiring not updated: {e:#}")),
         }
     }
