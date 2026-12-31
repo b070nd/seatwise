@@ -362,7 +362,7 @@ fn write_files(
     let was: BTreeMap<String, String> = crate::store::read_json(record)?.unwrap_or_default();
     // Files that are gone (a removed seat's) need no record.
     let mut written = was.clone();
-    written.retain(|path, _| Path::new(path).exists());
+    written.retain(|path, _| !matches!(Path::new(path).try_exists(), Ok(false)));
     let mut kept = Vec::new();
     for (path, text) in files {
         let key = path.display().to_string();
@@ -424,12 +424,17 @@ fn install_with(
     // Plugins of earlier versions: uninstall, disable, delete.
     let installed = read_json(&installed_file(seat))?.to_string();
     for (id, old) in retired(seat, &settings, &installed) {
+        let dir = marketplace_dir(seat).join("plugins").join(old);
+        // What is in there now isn't known to be seatwise's alone. Kept whole, installed and enabled as it was.
+        if edited == Edited::Keep && dir.symlink_metadata().is_ok() {
+            done.kept.push(dir);
+            continue;
+        }
         if installed.contains(&format!("\"{id}\""))
             && let Err(e) = claude(seat, &["plugin".into(), "uninstall".into(), id.clone()])
         {
             notes.push(format!("{e:#}"));
         }
-        let dir = marketplace_dir(seat).join("plugins").join(old);
         if dir.exists() {
             std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
         }

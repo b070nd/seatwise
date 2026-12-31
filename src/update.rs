@@ -339,16 +339,22 @@ fn channel(cfg: &Config) -> Result<std::result::Result<Channel, String>> {
     for seat in cli_seats(cfg) {
         let file = settings::file(seat);
         let s = settings::read(&file)?;
-        let text = |key: &str| match &s[key] {
-            serde_json::Value::Null => Ok(None),
-            serde_json::Value::String(v) => Ok(Some(v.clone())),
-            _ => bail!("{}: {key} is not text", paths::contract(&file)),
+        // What Claude Code documents for the key; it isn't asked to make something of anything else.
+        let text = |key: &str, what: &str, good: fn(&str) -> bool| match s.get(key) {
+            None => Ok(None),
+            Some(serde_json::Value::String(v)) if good(v) => Ok(Some(v.clone())),
+            Some(_) => bail!("{}: {key} is not {what}", paths::contract(&file)),
         };
         asked.push((
             seat.name.as_str(),
             Channel {
-                name: text("autoUpdatesChannel")?.unwrap_or_else(|| "latest".into()),
-                least: text("minimumVersion")?,
+                name: text("autoUpdatesChannel", "\"latest\" or \"stable\"", |v| {
+                    matches!(v, "latest" | "stable")
+                })?
+                .unwrap_or_else(|| "latest".into()),
+                least: text("minimumVersion", "a version number", |v| {
+                    check::version_in(v) == Some(v)
+                })?,
             },
         ));
     }

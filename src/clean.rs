@@ -118,7 +118,7 @@ struct Kept {
     /// The config as written, to find folders it names. `None` when it can't be read: then nothing is known about
     /// what it names.
     config_text: Option<String>,
-    /// A seat's folder given relative to wherever `seat` runs: nothing can then safely be called unused.
+    /// A seat's folder is given as a relative path: nothing can then safely be called unused.
     relative: bool,
 }
 
@@ -131,7 +131,7 @@ impl Kept {
             .flat_map(|s| [Some(s.config_dir()), desktop::data_dir(s)])
             .flatten()
             .collect();
-        let relative = seats.iter().any(|p| p.is_relative());
+        let relative = cfg.seats.iter().any(Seat::has_relative_folder);
         let variables = Agent::ALL
             .iter()
             .filter_map(|a| std::env::var_os(a.home_var()))
@@ -388,7 +388,7 @@ fn sessions_stay(cfg: &Config, seat: &Seat) -> Option<&'static str> {
     let at = real(&projects);
     if seat.is_default_location() || defaults.iter().any(|d| overlap(&real(&dir), d)) {
         Some("~/.claude is never touched")
-    } else if dir.is_relative()
+    } else if seat.has_relative_folder()
         || projects.is_symlink()
         || defaults.iter().any(|d| overlap(&at, d))
         || cfg

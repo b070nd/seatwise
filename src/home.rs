@@ -201,7 +201,11 @@ pub fn apply_skills(seat: &Seat) -> Result<Vec<String>> {
     if seat.agent != Agent::Claude || !home.join("skills").is_dir() {
         return Ok(vec![]);
     }
-    let n = crate::share::copy_tree(&home.join("skills"), &seat.config_dir().join("skills"))?;
+    let n = crate::share::copy_to_seat(
+        seat,
+        &home.join("skills"),
+        &seat.config_dir().join("skills"),
+    )?;
     Ok(if n > 0 {
         vec![format!(
             "updated {n} skill file(s) from the home repo of seat '{}'",

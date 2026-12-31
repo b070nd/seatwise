@@ -43,6 +43,12 @@ pub fn expand(s: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// [`expand`] for a folder that must be the same one wherever `seat` runs: a relative path is taken from the home
+/// folder, never from the current one.
+pub fn from_home(s: &str) -> PathBuf {
+    home().join(expand(s))
+}
+
 /// The short form of a path for the config file: `~/...` under the home folder (with `/`), else as is.
 pub fn contract(p: &std::path::Path) -> String {
     let home = home();

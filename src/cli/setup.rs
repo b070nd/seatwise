@@ -179,7 +179,18 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 "codex" => seatwise::config::Agent::Codex,
                 a => bail!("unknown agent '{a}' (claude or codex)"),
             };
-            let dir = config_dir.unwrap_or_else(|| format!("~/{}-{name}", agent.default_dir()));
+            let dir = match config_dir {
+                // Typed, a relative folder is meant from here; in the config it must be the same from everywhere.
+                Some(d) if paths::expand(&d).is_relative() => paths::contract(
+                    &seatwise::folders::normalize(&paths::expand(&d), &std::env::current_dir()?),
+                ),
+                Some(d) => d,
+                None => format!("~/{}-{name}", agent.default_dir()),
+            };
+            // Before the config is written: settling the seats creates the folder and its settings.
+            let folder = paths::from_home(&dir);
+            let existed = folder.is_dir();
+            let had_settings = folder.join("settings.json").symlink_metadata().is_ok();
             let (cfg, source) = write_config(|file| {
                 file.add_seat(&name, &dir, &aliases)?;
                 if agent != seatwise::config::Agent::Claude {
@@ -193,7 +204,6 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 Ok((cfg, source))
             })?;
             let seat = cfg.seat(&name).expect("just added");
-            let existed = seat.config_dir().is_dir();
             std::fs::create_dir_all(seat.config_dir())?;
             outln!(
                 "seat '{name}' added ({} {})",
@@ -201,13 +211,19 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 seat.config_dir().display()
             );
             if let Some(src) = source {
-                let copied = share::copy_setup(&src, seat)?;
+                let copied = share::copy_setup(&src, seat, had_settings)?;
                 outln!("copied from '{}': {}", src.name, copied.items.join(", "));
                 if !copied.left_out.is_empty() {
                     outln!(
                         "left with '{}' (its login or plugin data): {}",
                         src.name,
                         copied.left_out.join(", ")
+                    );
+                }
+                if !copied.kept.is_empty() {
+                    outln!(
+                        "already there, so left as they are: {}",
+                        copied.kept.join(", ")
                     );
                 }
             }
@@ -248,30 +264,38 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             for line in plan.lines(purge) {
                 outln!("{line}");
             }
+            if !dry_run {
+                by_a_person("removing a seat")?;
+            }
+            if purge {
+                seatwise::remove::check_purge(&plan, &cfg)?;
+            }
             if dry_run {
                 return Ok(0);
             }
-            by_a_person("removing a seat")?;
-            if purge {
-                seatwise::remove::check_purge(&plan)?;
-            }
-            let busy = seatwise::remove::in_use(&cfg, &seat).map_err(|e| {
-                seatwise::error::UserError::new(format!(
-                    "can't tell whether seat '{}' is in use: {e:#}",
-                    seat.name
-                ))
-                .resolution("Quit the sessions that can't be read, or remove it once they and the process list can be")
-            })?;
-            if !busy.is_empty() {
-                bail!(
+            let not_in_use = |cfg: &Config| -> Result<()> {
+                let busy = seatwise::remove::in_use(cfg, &seat).map_err(|e| {
                     seatwise::error::UserError::new(format!(
-                        "seat '{}' is in use: {}",
-                        seat.name,
-                        busy.join(", ")
+                        "can't tell whether seat '{}' is in use: {e:#}",
+                        seat.name
                     ))
-                    .resolution("Quit them, then remove it")
-                );
-            }
+                    .resolution(
+                        "Quit the sessions that can't be read, or remove it once they and the process list can be",
+                    )
+                })?;
+                if !busy.is_empty() {
+                    bail!(
+                        seatwise::error::UserError::new(format!(
+                            "seat '{}' is in use: {}",
+                            seat.name,
+                            busy.join(", ")
+                        ))
+                        .resolution("Quit them, then remove it")
+                    );
+                }
+                Ok(())
+            };
+            not_in_use(&cfg)?;
             if !yes {
                 if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
                     bail!(
@@ -289,20 +313,40 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     return Ok(0);
                 }
             }
-            let after = write_config(|file| {
-                plan.apply(file)?;
-                file.config()
-            })?;
-            outln!("seat '{}' removed", seat.name);
-            if !purge || plan.default_location {
-                for note in seatwise::remove::detach(&after, &seat, &exe) {
-                    outln!("{note}");
-                }
-            }
-            if purge {
-                for note in seatwise::remove::purge(&plan, &seat)? {
-                    outln!("{note}");
-                }
+            let ((), settled) = seatwise::intent::transact_then(
+                &seatwise::intent::Ctx {
+                    exe: &exe,
+                    config: &paths::config_file(),
+                },
+                |file| {
+                    // The question may have waited long. From here on, `save` refuses a config that changed.
+                    let now = file.config()?;
+                    plan.still_holds(&now)?;
+                    if !yes {
+                        not_in_use(&now)?;
+                    }
+                    if purge {
+                        seatwise::remove::check_purge(&plan, &now)?;
+                    }
+                    plan.apply(file)
+                },
+                |after| {
+                    outln!("seat '{}' removed", seat.name);
+                    if !purge || plan.default_location {
+                        for note in seatwise::remove::detach(after, &seat, &exe) {
+                            outln!("{note}");
+                        }
+                    }
+                    if purge {
+                        for note in seatwise::remove::purge(&plan, &seat, after)? {
+                            outln!("{note}");
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+            for note in settled.ok()? {
+                outln!("{note}");
             }
             if !plan.commands.is_empty() {
                 outln!("its commands are gone from new shells ({})", reload_hint());

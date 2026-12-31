@@ -105,7 +105,10 @@ What seatwise copies or writes, read from its code:
   out of the settings `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `forceLoginMethod`, `forceLoginOrgUUID`
   and the `env` entries that sign a session in (an agent's `*_KEY`, `*_TOKEN`, `*_SECRET` or account variables,
   `ANTHROPIC_CUSTOM_HEADERS`, AWS credentials), and `plugins/data`. It names what it left. A settings file that isn't a
-  JSON object isn't copied.
+  JSON object isn't copied. Into a folder that already holds something, only what is missing there is copied.
+- `share` refuses the files of either agent that hold a login, history or guard hooks (Claude Code's `.credentials.json`
+  and `settings.json`, Codex's `auth.json`, `config.toml` and `hooks.json`, and others), in any spelling, and a copy
+  that a link in the seat's folder would lead to one of them.
 - It does not look inside anything else: another secret in `env` (a `GITHUB_TOKEN`, say), in a hook command, a plugin's
   non-secret options or any copied file goes with the copy. So does whatever you put in the shared folder for `share`.
 

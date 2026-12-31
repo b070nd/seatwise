@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   which seats have outdated hooks or skills. Cleaning up is left to the installer. Without `--yes` it only says what it
   would do (tested with stand-ins for the installers, not yet seen with real ones).
 - `seat check --login` also asks Claude Code (`claude auth status`) whether the stored login still lasts and when it
-  ends at the latest. Claude Code may renew the login on the way, so it is never cut off.
+  ends at the latest. Claude Code may renew the login on the way, so it is never cut off and a session can't ask.
 - `seat doctor` says that the guard doesn't cover Claude Duet, when it is installed and a seat is guarded.
 
 ### Fixed
@@ -26,7 +26,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `seat doctor --fix`, `seat hybrid` and `seat add` no longer write over a skill you edited, nor remove an old loose
   `seat-<skill>`: they name what they left, and `seat skills install` replaces it. Skills installed by an earlier
   seatwise count as edited once they are outdated, because it kept no record of what it wrote.
-- `seat desktop --update --yes` exits with 1 when the downloaded version wasn't installed in time. It reported success.
+- `seat desktop --update --yes` exits with 1 when the downloaded version wasn't installed in time, when another version
+  came instead, or when the first seat couldn't be put back on its seat. It reported success.
+- `seat remove --purge` could delete what it doesn't name: another seat's folder, the home repo it says it keeps or a
+  project inside the seat's folder, and a folder outside your home reached through a link. It now goes by where folders
+  really are, and refuses. It also stops when the config changed while it asked.
+- `seat remove` left the guard hooks (or, with `--purge`, the folder) behind when another seat couldn't be brought in
+  line. It now finishes the removal and then reports the other seat.
+- `share` could write over a Codex seat's login (`auth.json`), `config.toml` and `hooks.json`, and on macOS and Windows
+  over a protected file spelled with other capitals, or through a link. **A config that shares one of these is now
+  refused:** take it out of `share`.
+- `seat add --from` wrote over settings, skills and other files of a folder it adopted. It now copies only what is
+  missing and names what it left.
+- `seat doctor --fix`, `seat hybrid` and `seat add` deleted the folder of the plugin seatwise 0.4 shipped, with anything
+  you had added to it. Now only `seat skills install` does.
+- A relative `config_dir` meant another folder in every folder `seat` ran in. It is now taken from your home folder, and
+  `seat add --config-dir` writes a relative one in full. If you have one that you used from elsewhere, write its full
+  path.
 
 ## [0.21.1] - 2026-12-31
 

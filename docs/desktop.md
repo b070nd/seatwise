@@ -150,7 +150,8 @@ seat still uses the usual folder, and `seat desktop <seat>` refuses to call a Do
   plan; with `--yes`, from your own terminal, it quits every seat's window, starts the first one alone, waits up to 10
   minutes (`--timeout`) for the version on disk to change (accept "Relaunch to update" if the app offers it), restarts
   that window on its seat and starts the others again. Quit windows that run without a seat first. If no new version
-  arrives, everything is started again anyway, and it exits with 1. Before it quits the first window it notes which seats ran, until they
+  arrives, or another version than the downloaded one (or a later one) does, everything is started again anyway, and it
+  exits with 1; so it does when the first seat couldn't be put back on its seat. Before it quits the first window it notes which seats ran, until they
   run again. Killed on the way (Ctrl-C, a closed terminal, a restart), it leaves that note: `seat doctor` and
   `seat desktop --update` name the seats left closed, and `seat desktop --update --yes` starts those and stops there;
   run it once more to update. While one update runs, a second one says so and does nothing.

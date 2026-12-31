@@ -111,6 +111,7 @@ fn change(cmd: &Cmd) -> Option<&'static str> {
             | VaultCmd::Grant { .. }
             | VaultCmd::Revoke { .. },
         ) => "changing the vault",
+        Cmd::Check { login: true, .. } => "asking Claude Code about a login, which can renew it,",
         Cmd::Update { yes: true } => "updating the Claude software",
         Cmd::Tui => "changing settings",
         _ => return None,

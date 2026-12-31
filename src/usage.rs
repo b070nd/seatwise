@@ -272,26 +272,56 @@ pub fn short_time(t: &str) -> String {
     }
 }
 
-/// Seconds since the Unix epoch for `2026-11-22T14:05:00Z` (fractions and `+hh:mm` offsets allowed).
+/// Seconds since the Unix epoch for `2026-11-22T14:05:00Z` (fractions and `+hh:mm` offsets allowed). `None` for
+/// anything else, a day or an hour that doesn't exist among it.
 pub(crate) fn epoch(t: &str) -> Option<i64> {
-    let num = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
-    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    let (h, mi, s) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let num = |t: &str, r: std::ops::Range<usize>| {
+        let digits = t.get(r)?;
+        let all = digits.bytes().all(|b| b.is_ascii_digit());
+        all.then(|| digits.parse::<i64>().ok()).flatten()
+    };
+    let marks = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if !marks
+        .iter()
+        .all(|&(at, m)| t.as_bytes().get(at) == Some(&m))
+    {
+        return None;
+    }
+    let (y, m, d) = (num(t, 0..4)?, num(t, 5..7)?, num(t, 8..10)?);
+    let (h, mi, s) = (num(t, 11..13)?, num(t, 14..16)?, num(t, 17..19)?);
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days_in_month = match m {
+        2 => 28 + i64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if !(1..=days_in_month).contains(&d) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
     // Howard Hinnant's civil-to-days.
     let y = y - i64::from(m <= 2);
     let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
     let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
     let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
-    let zone = t
-        .get(19..)?
-        .trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
-    let offset = match zone.get(..1) {
-        Some(sign @ ("+" | "-")) => {
-            let secs = zone.get(1..3)?.parse::<i64>().ok()? * 3600
-                + zone.get(4..6)?.parse::<i64>().ok()? * 60;
-            if sign == "+" { secs } else { -secs }
+    let mut zone = t.get(19..)?;
+    if let Some(fraction) = zone.strip_prefix('.') {
+        zone = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+        if zone.len() == fraction.len() {
+            return None;
         }
-        _ => 0,
+    }
+    let offset = match zone.as_bytes() {
+        b"Z" => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let (h, m) = (num(zone, 1..3)?, num(zone, 4..6)?);
+            if h > 23 || m > 59 {
+                return None;
+            }
+            let secs = h * 3600 + m * 60;
+            if *sign == b'+' { secs } else { -secs }
+        }
+        _ => return None,
     };
     Some(days * 86_400 + h * 3600 + mi * 60 + s - offset)
 }
@@ -397,6 +427,27 @@ mod tests {
     fn pace_projects_each_window_to_its_reset() {
         let now = epoch("2026-11-22T12:00:00Z").unwrap();
         assert_eq!(epoch("1970-01-02T00:00:00Z"), Some(86_400));
+        assert_eq!(
+            epoch("2028-02-29T00:00:00-00:30"),
+            epoch("2028-02-29T00:30:00Z")
+        );
+        assert!(epoch("2028-02-29T00:30:00Z").is_some());
+        for none in [
+            "2027-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-00-01T00:00:00Z",
+            "2026-11-31T00:00:00Z",
+            "2026-11-22T24:00:00Z",
+            "2026-11-22 12:00:00Z",
+            "2026-11-22T12:00:00",
+            "2026-11-22T12:00:00.Z",
+            "2026-11-22T12:00:00Zulu",
+            "2026-11-22T12:00:00+2:00",
+            "2026-11-22T+1:00:00Z",
+            "",
+        ] {
+            assert_eq!(epoch(none), None, "{none}");
+        }
         assert_eq!(epoch("2026-11-22T14:00:00.123456+02:00"), Some(now));
         let u = Usage::parse(&json!({
             // Half the 5 hours gone, 60% used: on the way to 120%.

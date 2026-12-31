@@ -4,9 +4,11 @@
 //! - `seat add --from`: a new seat starts with a copy of another seat's setup.
 
 use crate::config::{Config, Seat};
-use anyhow::{Context, Result};
+use crate::folders;
+use anyhow::{Context, Result, bail};
 use std::fs;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 /// Copy `src` (a file or folder) to `dst`, writing only files whose content differs. Returns how many were written.
 /// Files in `dst` that `src` doesn't have are left alone.
@@ -29,6 +31,59 @@ pub fn copy_tree(src: &Path, dst: &Path) -> Result<usize> {
     }
     crate::store::write(dst, data)?;
     Ok(1)
+}
+
+/// [`copy_tree`] into a seat's folder, refused when a link in there would take a file to the seat's login, history or
+/// guard hooks.
+pub fn copy_to_seat(seat: &Seat, src: &Path, dst: &Path) -> Result<usize> {
+    let place = |p: &Path| folders::key(&folders::normalize(p, &crate::paths::home()));
+    let own: Vec<_> = crate::config::NOT_SHAREABLE
+        .iter()
+        .map(|n| (n, place(&seat.config_dir().join(n))))
+        .collect();
+    let mut left = vec![(src.to_path_buf(), dst.to_path_buf())];
+    while let Some((src, dst)) = left.pop() {
+        if fs::symlink_metadata(&src).is_ok_and(|m| m.is_dir()) {
+            for entry in fs::read_dir(&src)? {
+                let name = entry?.file_name();
+                left.push((src.join(&name), dst.join(&name)));
+            }
+        } else {
+            let at = place(&dst);
+            if let Some((name, _)) = own.iter().find(|(_, p)| at.starts_with(p)) {
+                bail!(
+                    "{} leads to the seat's {name}, which is never written from elsewhere",
+                    dst.display()
+                );
+            }
+        }
+    }
+    copy_tree(src, dst)
+}
+
+/// Copy what of `src` isn't at `dst` yet. What is there and differs stays and goes into `kept`.
+fn copy_missing(src: &Path, dst: &Path, kept: &mut Vec<PathBuf>) -> Result<()> {
+    let is_dir = |p: &Path| fs::symlink_metadata(p).map(|m| m.is_dir());
+    let there = is_dir(dst);
+    if is_dir(src)? && !matches!(there, Ok(false)) {
+        for entry in fs::read_dir(src)? {
+            let name = entry?.file_name();
+            copy_missing(&src.join(&name), &dst.join(&name), kept)?;
+        }
+        return Ok(());
+    }
+    match there {
+        Err(e) if e.kind() == ErrorKind::NotFound => copy_tree(src, dst).map(|_| ()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", dst.display())),
+        Ok(_) => {
+            let same =
+                src.is_file() && fs::read(dst).is_ok_and(|d| fs::read(src).is_ok_and(|s| s == d));
+            if !same {
+                kept.push(dst.to_path_buf());
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Skills that tools leave in the agents' global folders (`~/.claude/skills`, `~/.agents/skills`): no seat reads them.
@@ -67,7 +122,7 @@ pub fn apply(cfg: &Config, seat: &Seat) -> Result<Vec<String>> {
             ));
             continue;
         }
-        let n = copy_tree(&src, &seat.config_dir().join(item))?;
+        let n = copy_to_seat(seat, &src, &seat.config_dir().join(item))?;
         if n > 0 {
             notes.push(format!(
                 "updated {n} file(s) of shared '{item}' for seat '{}'",
@@ -91,10 +146,12 @@ pub const SETUP_ITEMS: [&str; 7] = [
 
 /// Copy `from`'s setup into `to`'s config folder. Paths that point into `from`'s folder (plugin install
 /// paths, a status line script) are rewritten to `to`'s, and `from`'s guard hooks and seatwise status line are
-/// dropped. What belongs to `from`'s login or state stays behind and is named in [`Copied::left_out`].
-pub fn copy_setup(from: &Seat, to: &Seat) -> Result<Copied> {
+/// dropped. What belongs to `from`'s login or state stays behind and is named in [`Copied::left_out`]. An adopted
+/// folder keeps what it has ([`Copied::kept`]); `has_settings`: its settings.json is its own, not one just made.
+pub fn copy_setup(from: &Seat, to: &Seat, has_settings: bool) -> Result<Copied> {
     let (src, dst) = (from.config_dir(), to.config_dir());
     let mut done = Copied::default();
+    let mut kept = Vec::new();
     let rewrite = |text: &str| {
         let mut out = text.to_string();
         for (a, b) in path_spellings(&src).into_iter().zip(path_spellings(&dst)) {
@@ -110,12 +167,21 @@ pub fn copy_setup(from: &Seat, to: &Seat) -> Result<Copied> {
         match item {
             // Cleaned before it is written, so the login is never in the new folder, not even briefly.
             "settings.json" => {
+                if has_settings {
+                    kept.push(dst.join(item));
+                    continue;
+                }
                 if !copy_settings(&source, &dst.join(item), &rewrite, &mut done.left_out)? {
                     continue;
                 }
             }
             // `plugins/data` is what plugins saved for themselves while they ran.
             "plugins" => {
+                // Its records and files belong together, so two seats' aren't mixed.
+                if dst.join(item).symlink_metadata().is_ok() {
+                    kept.push(dst.join(item));
+                    continue;
+                }
                 for entry in fs::read_dir(&source)? {
                     let name = entry?.file_name();
                     if name == "data" {
@@ -126,12 +192,23 @@ pub fn copy_setup(from: &Seat, to: &Seat) -> Result<Copied> {
                 }
             }
             _ => {
-                copy_tree(&source, &dst.join(item))?;
+                copy_missing(&source, &dst.join(item), &mut kept)?;
             }
         }
         done.items.push(item.to_string());
     }
-    if let Ok(rd) = fs::read_dir(dst.join("plugins")) {
+    done.kept = kept
+        .iter()
+        .map(|p| {
+            let parts = p.strip_prefix(&dst).unwrap_or(p).iter();
+            let parts: Vec<_> = parts.map(|c| c.to_string_lossy()).collect();
+            parts.join("/")
+        })
+        .collect();
+    done.kept.sort();
+    if done.items.iter().any(|i| i == "plugins")
+        && let Ok(rd) = fs::read_dir(dst.join("plugins"))
+    {
         for e in rd.flatten() {
             let file = e.path();
             if file.extension().is_some_and(|x| x == "json")
@@ -150,6 +227,8 @@ pub fn copy_setup(from: &Seat, to: &Seat) -> Result<Copied> {
 pub struct Copied {
     pub items: Vec<String>,
     pub left_out: Vec<String>,
+    /// Already in the folder, and left as it is.
+    pub kept: Vec<String>,
 }
 
 /// Settings that sign a session in, or say which account it must be.
@@ -250,7 +329,7 @@ mod tests {
             "statusLine": { "type": "command", "command": "/bin/seat statusline --seat a --then 'bar'" }
         });
         fs::write(a.join("settings.json"), settings.to_string()).unwrap();
-        copy_setup(&seat("a", &a), &seat("b", &b)).unwrap();
+        copy_setup(&seat("a", &a), &seat("b", &b), false).unwrap();
         let copied: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(b.join("settings.json")).unwrap()).unwrap();
         assert_eq!(copied["statusLine"]["command"], "bar");
@@ -275,7 +354,7 @@ mod tests {
             serde_json::json!({ "p": { "installPath": a.join("plugins/cache/p") } }).to_string(),
         )
         .unwrap();
-        let copied = copy_setup(&seat("a", &a), &seat("b", &b)).unwrap();
+        let copied = copy_setup(&seat("a", &a), &seat("b", &b), false).unwrap();
         assert_eq!(copied.items, ["settings.json", "plugins"]);
         assert!(!b.join(".claude.json").exists(), "login is not copied");
         assert!(!b.join("projects").exists(), "history is not copied");

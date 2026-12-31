@@ -346,16 +346,25 @@ fn asked_login(seat: &Seat) -> (Status, String) {
         Err(e) => return unknown(format!("{e:#}")),
     };
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    // It exits with 1 without a login, and still answers.
-    match (v["authMethod"].as_str(), out.status.success()) {
-        (Some("none"), false) => {
+    // Claude Code 2.1.268 and later say whose answer it is; another folder's says nothing here, whatever it is.
+    match v.get("configDirectory") {
+        None => {}
+        Some(Value::String(dir)) if same_folder(Path::new(dir), &seat.config_dir()) => {}
+        Some(Value::String(_)) => {
+            return unknown("`claude auth status` answered for another config folder".into());
+        }
+        Some(_) => return unknown("`claude auth status` gave no answer to go by".into()),
+    }
+    // Documented: 0 when signed in, 1 when not. Any other pair is no answer.
+    match (v["authMethod"].as_str(), out.status.code()) {
+        (Some("none"), Some(1)) => {
             return (
                 Status::Fail,
                 format!("a login is stored, but Claude Code can't use it (`seat login {name}`)"),
             );
         }
-        (Some("claude.ai"), true) => {}
-        (Some(_), true) => {
+        (Some("claude.ai"), Some(0)) => {}
+        (Some("oauth_token" | "api_key" | "api_key_helper" | "third_party"), Some(0)) => {
             return (
                 Status::Warn,
                 "a login is stored, but Claude Code signs in another way (an API key, a token or another provider), \
@@ -364,12 +373,6 @@ fn asked_login(seat: &Seat) -> (Status, String) {
             );
         }
         _ => return unknown("`claude auth status` gave no answer to go by".into()),
-    }
-    // Claude Code 2.1.268 and later say whose answer it is.
-    if let Some(dir) = v["configDirectory"].as_str()
-        && !same_folder(Path::new(dir), &seat.config_dir())
-    {
-        return unknown("`claude auth status` answered for another config folder".into());
     }
     // The latest day it can end, in Claude Code 2.1.318 and later; it may be refused before.
     if v["loginExpiresAt"].is_null() {
@@ -621,7 +624,8 @@ pub fn options(cfg: &Config, seat: &Seat, dir: &Path) -> crate::config::CheckOpt
     o
 }
 
-/// `seat check`: every configured check of `seat` in `dir`, run now. `ask_login` also asks Claude Code about the login.
+/// `seat check`: every configured check of `seat` in `dir`, run now. `ask_login` also asks Claude Code about the login,
+/// configured or not.
 pub fn now_for(cfg: &Config, seat: &Seat, dir: &Path, exe: &Path, ask_login: bool) -> Vec<Line> {
     let c = Context {
         cfg,
@@ -631,7 +635,11 @@ pub fn now_for(cfg: &Config, seat: &Seat, dir: &Path, exe: &Path, ask_login: boo
         exe,
         ask_login,
     };
-    run(&c, &options(cfg, seat, dir).checks, None)
+    let mut checks = options(cfg, seat, dir).checks;
+    if ask_login && !checks.contains(&CheckKind::Login) {
+        checks.push(CheckKind::Login);
+    }
+    run(&c, &checks, None)
 }
 
 pub fn line(l: &Line) -> String {

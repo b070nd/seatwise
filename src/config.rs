@@ -189,8 +189,8 @@ impl Enforcement {
     }
 }
 
-/// Items `share` must never name: they hold a seat's login, history or guard hooks.
-pub const NOT_SHAREABLE: [&str; 8] = [
+/// Items `share` must never name, Claude Code's and Codex's: they hold a seat's login, history or guard hooks.
+pub const NOT_SHAREABLE: [&str; 11] = [
     ".claude.json",
     ".credentials.json",
     "settings.json",
@@ -199,7 +199,17 @@ pub const NOT_SHAREABLE: [&str; 8] = [
     "sessions",
     "history.jsonl",
     "todos",
+    "auth.json",
+    "config.toml",
+    "hooks.json",
 ];
+
+/// Whether `name`, in a seat's folder, is one of [`NOT_SHAREABLE`] in any spelling some file system takes for it:
+/// macOS and Windows ignore case, Windows also dots and spaces at the end.
+fn not_shareable(name: &str) -> bool {
+    let name = name.trim_end_matches(['.', ' ']);
+    NOT_SHAREABLE.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
 
 fn is_claude(a: &Agent) -> bool {
     *a == Agent::Claude
@@ -895,7 +905,17 @@ impl Default for Seat {
 
 impl Seat {
     pub fn config_dir(&self) -> PathBuf {
-        paths::expand(&self.config_dir)
+        paths::from_home(&self.config_dir)
+    }
+
+    /// Whether the config gives one of its folders as a relative path. It is taken from the home folder; seatwise up to
+    /// 0.21.1 took it from wherever `seat` ran, so older data can be elsewhere.
+    pub fn has_relative_folder(&self) -> bool {
+        let desktop = self.desktop.as_ref().and_then(|d| d.user_data_dir.as_ref());
+        [Some(&self.config_dir), desktop.filter(|d| *d != "default")]
+            .into_iter()
+            .flatten()
+            .any(|d| paths::expand(d).is_relative())
     }
 
     /// Claude's default location: started without `CLAUDE_CONFIG_DIR`, state file in the home folder.
@@ -904,7 +924,7 @@ impl Seat {
     }
 
     pub fn home(&self) -> Option<PathBuf> {
-        self.home.as_deref().map(paths::expand)
+        self.home.as_deref().map(paths::from_home)
     }
 
     /// Where the agent reads hooks from.
@@ -1083,7 +1103,7 @@ impl Config {
                         seat.name
                     );
                 }
-                if first.is_some_and(|f| NOT_SHAREABLE.contains(&f.as_str())) {
+                if first.is_some_and(|f| not_shareable(&f)) {
                     bail!(
                         "seat '{}': '{item}' can't be shared (it holds the seat's login, history or guard hooks)",
                         seat.name

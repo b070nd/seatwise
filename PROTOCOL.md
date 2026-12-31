@@ -53,8 +53,11 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
    tool's source or documentation, and let the stand-in do the unwelcome part too.
 
 9. **Does asking change something, and what if we stop it halfway?** `claude auth status` reads like a question, but it
-   can renew the login, and cut off then it signs the seat out. Our check gave it 3 seconds. Read the tool's changelog
+   can renew the login, and cut off then it can sign the seat out. Our check gave it 3 seconds. Read the tool's changelog
    before running it, and put a time limit only on what is safe to kill.
+10. **Who else writes or deletes this?** `seat doctor --fix` learned to keep edited skills; `seat add --from` and the
+   removal of an old plugin still went over them. Find every path to the same file, and for a deletion everything that
+   can lie inside the folder: other seats, repositories, links.
 
 ### How to look when nobody says where
 
@@ -108,7 +111,7 @@ states, who moves it, and how it gets out of each one.
 | Settings snapshot | taken → drifted → restored or accepted | `sync` |
 | Session move | listed → staged → recorded → in the other seat → resumed by `seat session resume`; the record is pruned at the next move once the seat or its copy is gone (damaged: nothing moves or resumes) | `session`, `start` |
 | Callback comments | edited → asked for → given | `comments` |
-| Seat | enabled or disabled; linked or not; planned → removed → purged | `edit`, `remove` |
+| Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged → the other seats settled | `edit`, `remove`, `intent::transact_then` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install` writes over the third | `skills` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
@@ -143,6 +146,10 @@ Open as of 2026-12-05. Remove a line only with the fix and its test.
   `claude auth status` documents it has not been seen.
 - The record of the skills seatwise wrote starts with the release after 0.21.1. An outdated skill from before counts as
   edited until `seat skills install` is run once.
+- `seat remove` killed right after the config is written leaves the seat's hooks (or with `--purge` its folder), and the
+  seat can't be named any more: `seat add <name> --config-dir <folder>` takes it back, to remove it again.
+- `seat team quickstart` looks for a Codex login in `auth.json` only; Codex can also keep it in the system's credential
+  store, and such a seat is called not signed in.
 - The desktop app gets the seat's guard hooks and shared files before it opens, as `seat run` does. Not yet seen in a
   live desktop session.
 

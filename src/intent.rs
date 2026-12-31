@@ -684,15 +684,7 @@ fn line_up(
             &mut failed,
         )?;
     }
-    if occasion != Occasion::Probe {
-        hooks(cfg, seat, exe, starting, say)?;
-        // The team tools and the vault connectors granted to the seat; a failure is said, a start goes on.
-        match crate::wiring::ensure(cfg, seat, exe) {
-            Ok(notes) => notes.into_iter().for_each(&mut *say),
-            Err(e) if starting => say(format!("team wiring not updated: {e:#}")),
-            Err(e) => failed.push(format!("seat '{name}': team wiring not updated: {e:#}")),
-        }
-    }
+    // Copies come before the guard hooks, so the hooks are checked as they will be.
     step(
         "shared files not copied",
         crate::share::apply(cfg, seat),
@@ -705,6 +697,15 @@ fn line_up(
         say,
         &mut failed,
     )?;
+    if occasion != Occasion::Probe {
+        hooks(cfg, seat, exe, starting, say)?;
+        // The team tools and the vault connectors granted to the seat; a failure is said, a start goes on.
+        match crate::wiring::ensure(cfg, seat, exe) {
+            Ok(notes) => notes.into_iter().for_each(&mut *say),
+            Err(e) if starting => say(format!("team wiring not updated: {e:#}")),
+            Err(e) => failed.push(format!("seat '{name}': team wiring not updated: {e:#}")),
+        }
+    }
     let file = seat.hooks_file().display().to_string();
     step(
         "compaction window not set",
@@ -854,11 +855,25 @@ pub fn transact<T>(
     ctx: &Ctx,
     change: impl FnOnce(&mut ConfigFile) -> Result<T>,
 ) -> Result<(T, Vec<String>)> {
+    let (value, settled) = transact_then(ctx, change, |_| Ok(()))?;
+    Ok((value, settled.ok()?))
+}
+
+/// [`transact`] with a follow-up that belongs to the change, run as soon as it is written: a seat that can't be
+/// brought in line afterwards doesn't stop it, and its own failure doesn't stop the seats.
+pub fn transact_then<T>(
+    ctx: &Ctx,
+    change: impl FnOnce(&mut ConfigFile) -> Result<T>,
+    then: impl FnOnce(&Config) -> Result<()>,
+) -> Result<(T, Settled)> {
     let mut file = ConfigFile::open_at(ctx.config)?;
     let value = change(&mut file)?;
     file.save()?;
-    let notes = settle(&file.config()?, ctx.exe).ok()?;
-    Ok((value, notes))
+    let cfg = file.config()?;
+    let done = then(&cfg);
+    let settled = settle(&cfg, ctx.exe);
+    done?;
+    Ok((value, settled))
 }
 
 /// The change an approved request asks for.

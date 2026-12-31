@@ -2607,11 +2607,10 @@ fn seat_check_says_what_claude_code_knows_of_a_login_only_when_asked() {
         let l = login(auth);
         assert!(l.starts_with("ok") && l.contains("doesn't say"), "{l}");
     }
-    // Another credential is in use, which says nothing of the stored login; a new kind is no login either.
+    // Another credential is in use, which says nothing of the stored login.
     for auth in [
         r#"{"authMethod":"api_key","loginExpiresAt":null}"#,
         r#"{"authMethod":"third_party"}"#,
-        r#"{"authMethod":"who@example.com"}"#,
     ] {
         let l = login(auth);
         assert!(l.starts_with("warn") && l.contains("another"), "{l}");
@@ -2626,6 +2625,7 @@ fn seat_check_says_what_claude_code_knows_of_a_login_only_when_asked() {
         r#"{"authMethod":"claude.ai","loginExpiresAt":4}"#,
         r#"{"authMethod":"claude.ai","configDirectory":"/somewhere/else"}"#,
         r#"{"authMethod":"claude.ai","note":"none: exits with 1"}"#,
+        r#"{"authMethod":"who@example.com"}"#,
     ] {
         let l = login(auth);
         assert!(
@@ -13499,6 +13499,10 @@ fn update_does_not_let_one_seats_release_channel_decide_for_the_others() {
     for wrong in [
         r#"{"autoUpdatesChannel":["stable"]}"#,
         r#"{"minimumVersion":2}"#,
+        r#"{"autoUpdatesChannel":null}"#,
+        r#"{"autoUpdatesChannel":""}"#,
+        r#"{"autoUpdatesChannel":"stabel"}"#,
+        r#"{"autoUpdatesChannel":"stable","minimumVersion":"soon"}"#,
     ] {
         fs::write(e.home.join(".seat-b/settings.json"), wrong).unwrap();
         let out = with_path(&e, ".local/bin", &["update", "--yes"])
@@ -13831,4 +13835,331 @@ fn doctor_says_claude_duet_is_outside_the_guard_when_a_seat_is_guarded() {
     let e = setup_with("");
     duet(&e);
     assert!(!text(&e.seat("", &["doctor"]).output().unwrap()).contains("Claude Duet"));
+}
+
+/// Put `to` in the place of `from` in the config.
+fn reconfigure(e: &Env, from: &str, to: &str) {
+    let c = fs::read_to_string(&e.config).unwrap();
+    assert!(c.contains(from), "{c}");
+    fs::write(&e.config, c.replacen(from, to, 1)).unwrap();
+}
+
+#[test]
+fn purge_is_refused_when_it_would_delete_what_stays() {
+    let purge = |e: &Env, seat: &str| {
+        let out = e
+            .seat("", &["remove", seat, "--purge", "--yes"])
+            .output()
+            .unwrap();
+        let t = text(&out);
+        assert!(!out.status.success(), "{t}");
+        let c = fs::read_to_string(&e.config).unwrap();
+        assert!(c.contains(&format!("name = \"{seat}\"")), "{c}");
+        t
+    };
+    let mine = |e: &Env, dir: &str| {
+        fs::create_dir_all(e.home.join(dir)).unwrap();
+        fs::write(e.home.join(dir).join("mine"), "x").unwrap();
+        e.home.join(dir).join("mine")
+    };
+
+    // Another seat's folder inside this one's.
+    let e = setup_with("");
+    let file = mine(&e, ".seat-a/second");
+    reconfigure(
+        &e,
+        "config_dir = \"~/.seat-b\"",
+        "config_dir = \"~/.seat-a/second\"",
+    );
+    let t = purge(&e, "a");
+    assert!(file.exists() && t.contains("seat 'b'"), "{t}");
+    // Said before the question too.
+    let out = e
+        .seat("", &["remove", "a", "--purge", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(text(&out).contains("seat 'b'"), "{}", text(&out));
+    // Without --purge nothing is deleted, so nothing stands in the way.
+    ok(&e.seat("", &["remove", "a", "--yes"]).output().unwrap());
+    assert!(file.exists());
+
+    // Its own home repo, which the plan says is kept, and a project.
+    let e = setup_with("");
+    let file = mine(&e, ".seat-a/repo");
+    reconfigure(
+        &e,
+        "org_uuid = \"org-a\"",
+        "org_uuid = \"org-a\"\n        home = \"~/.seat-a/repo\"",
+    );
+    let t = purge(&e, "a");
+    assert!(file.exists() && t.contains("home repo"), "{t}");
+    let e = setup_with("");
+    let file = mine(&e, ".seat-a/work");
+    reconfigure(&e, "path = \"~/proj-b\"", "path = \"~/.seat-a/work\"");
+    let t = purge(&e, "a");
+    assert!(file.exists() && t.contains("a folder in the config"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn purge_goes_by_where_a_folder_really_is() {
+    use std::os::unix::fs::symlink;
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir_all(outside.path().join("b")).unwrap();
+    fs::write(outside.path().join("b/mine"), "x").unwrap();
+    let e = setup_with("");
+    symlink(outside.path(), e.home.join("link")).unwrap();
+    fs::create_dir_all(e.home.join(".claude")).unwrap();
+    fs::write(e.home.join(".claude/mine"), "x").unwrap();
+    symlink(e.home.join(".claude"), e.home.join("alias")).unwrap();
+    symlink(&e.home, e.home.join("round")).unwrap();
+    let mut dir = "~/.seat-b".to_string();
+    for (to, why) in [
+        ("~/link/b", "outside your home folder"),
+        ("~/alias", "is a link"),
+        ("~/round/.claude", "default folder"),
+    ] {
+        reconfigure(
+            &e,
+            &format!("config_dir = \"{dir}\""),
+            &format!("config_dir = \"{to}\""),
+        );
+        dir = to.into();
+        let out = e
+            .seat("", &["remove", "b", "--purge", "--yes"])
+            .output()
+            .unwrap();
+        let t = text(&out);
+        assert!(!out.status.success() && t.contains(why), "{to}: {t}");
+    }
+    assert!(outside.path().join("b/mine").exists());
+    assert!(e.home.join(".claude/mine").exists());
+}
+
+#[test]
+fn a_seat_is_removed_cleanly_although_another_cant_be_settled() {
+    for purge in [false, true] {
+        let e = setup();
+        ok(&e.seat("", &["install-hooks", "b"]).output().unwrap());
+        // A folder stands where seat a's shared file goes.
+        fs::create_dir_all(e.home.join("shared")).unwrap();
+        fs::write(e.home.join("shared/x.md"), "x").unwrap();
+        fs::create_dir_all(e.home.join(".seat-a/x.md")).unwrap();
+        reconfigure(
+            &e,
+            "org_uuid = \"org-a\"",
+            "org_uuid = \"org-a\"\n        share = [\"x.md\"]",
+        );
+        let mut args = vec!["remove", "b", "--yes"];
+        if purge {
+            args.push("--purge");
+        }
+        let out = e.seat("", &args).output().unwrap();
+        let t = text(&out);
+        assert!(!out.status.success() && t.contains("seat 'a'"), "{t}");
+        assert!(t.contains("seat 'b' removed"), "{t}");
+        assert_eq!(e.home.join(".seat-b").exists(), !purge, "{t}");
+        if !purge {
+            let left = fs::read_to_string(e.home.join(".seat-b/settings.json")).unwrap();
+            assert!(!left.contains("hook prompt b"), "{left}");
+        }
+    }
+}
+
+#[test]
+fn logins_and_hooks_are_never_shared_however_they_are_spelled() {
+    for item in [
+        "auth.json",
+        "Auth.JSON",
+        "config.toml",
+        "hooks.json",
+        ".Credentials.json",
+        "Settings.json",
+        "settings.json.",
+        "Projects/x",
+    ] {
+        let e = setup_with("");
+        reconfigure(
+            &e,
+            "org_uuid = \"org-b\"",
+            &format!("org_uuid = \"org-b\"\n        share = [\"{item}\"]"),
+        );
+        let out = e.seat("", &["team", "sync"]).output().unwrap();
+        let t = text(&out);
+        assert!(
+            !out.status.success() && t.contains("can't be shared"),
+            "{item}: {t}"
+        );
+    }
+}
+
+/// A harmless name in the seat's folder can be a link to its login.
+#[cfg(unix)]
+#[test]
+fn a_shared_file_doesnt_reach_the_login_through_a_link() {
+    let e = setup_with("");
+    fs::create_dir_all(e.home.join("shared/skills/s")).unwrap();
+    fs::write(e.home.join("shared/skills/s/.credentials.json"), "SHARED").unwrap();
+    fs::create_dir_all(e.home.join(".seat-b/skills")).unwrap();
+    std::os::unix::fs::symlink(e.home.join(".seat-b"), e.home.join(".seat-b/skills/s")).unwrap();
+    reconfigure(
+        &e,
+        "org_uuid = \"org-b\"",
+        "org_uuid = \"org-b\"\n        share = [\"skills\"]",
+    );
+    let out = e.seat("", &["team", "sync"]).output().unwrap();
+    let login = fs::read_to_string(e.home.join(".seat-b/.credentials.json")).unwrap();
+    assert!(login.contains("claudeAiOauth"), "{}", text(&out));
+    assert!(text(&out).contains("leads to"), "{}", text(&out));
+}
+
+#[test]
+fn doctor_fix_keeps_the_folder_of_a_retired_plugin() {
+    let e = setup();
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    let old = e.home.join(".seat-a/seatwise-plugins/plugins/b070nd");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("my-notes.md"), "mine").unwrap();
+    let t = text(&e.seat("", &["doctor", "--fix"]).output().unwrap());
+    assert!(old.join("my-notes.md").exists(), "{t}");
+    assert!(t.contains("left alone") && t.contains("b070nd"), "{t}");
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    assert!(!old.exists(), "asked for");
+}
+
+#[test]
+fn add_from_writes_over_nothing_in_a_folder_it_adopts() {
+    let e = setup();
+    for (dir, what) in [(".seat-a", "template"), (".own", "mine")] {
+        let dir = e.home.join(dir);
+        fs::create_dir_all(dir.join("skills/s")).unwrap();
+        fs::create_dir_all(dir.join("plugins")).unwrap();
+        fs::write(dir.join("skills/s/SKILL.md"), what).unwrap();
+        fs::write(dir.join("plugins/known.json"), format!("\"{what}\"")).unwrap();
+        fs::write(
+            dir.join("settings.json"),
+            format!("{{\"model\":\"{what}\"}}"),
+        )
+        .unwrap();
+    }
+    fs::create_dir_all(e.home.join(".seat-a/skills/new")).unwrap();
+    fs::write(e.home.join(".seat-a/skills/new/SKILL.md"), "new").unwrap();
+    fs::write(e.home.join(".seat-a/plugins/extra.json"), "1").unwrap();
+    let t = ok(&e
+        .seat("", &["add", "d", "--from", "a", "--config-dir", "~/.own"])
+        .output()
+        .unwrap());
+    let own = |f: &str| fs::read_to_string(e.home.join(".own").join(f)).unwrap();
+    assert_eq!(own("skills/s/SKILL.md"), "mine", "{t}");
+    assert_eq!(own("skills/new/SKILL.md"), "new", "{t}");
+    assert!(own("settings.json").contains("\"mine\""), "{t}");
+    assert_eq!(own("plugins/known.json"), "\"mine\"", "{t}");
+    assert!(!e.home.join(".own/plugins/extra.json").exists(), "{t}");
+    let kept = t.lines().find(|l| l.contains("already there")).unwrap();
+    for name in ["settings.json", "skills/s/SKILL.md", "plugins"] {
+        assert!(kept.contains(name), "{kept}");
+    }
+}
+
+#[test]
+fn asking_about_a_login_is_a_persons_and_never_dropped() {
+    // The routine checks leave the login out; asked for by name, it is looked at all the same.
+    let e = setup_with("[check]\nchecks = [\"identity\"]\n");
+    let t = text(&e.seat("", &["check", "a", "--login"]).output().unwrap());
+    assert_eq!(t.matches(" login ").count(), 1, "{t}");
+    let t = text(&e.seat("", &["check", "a"]).output().unwrap());
+    assert!(!t.contains(" login "), "{t}");
+    // It can renew the login, so a session doesn't do it.
+    let session = |args: &[&str]| {
+        let out = e.seat("", args).env("CLAUDECODE", "1").output().unwrap();
+        (out.status.code(), text(&out))
+    };
+    let (code, t) = session(&["check", "a", "--login"]);
+    assert!(code == Some(3) && t.contains("by a person"), "{t}");
+    let (_, t) = session(&["check", "a"]);
+    assert!(t.contains("identity"), "{t}");
+}
+
+/// Claude Code documents 0 for signed in, 1 for not; anything else, or an answer at odds with it, says nothing.
+#[cfg(unix)]
+#[test]
+fn only_a_documented_answer_about_a_login_counts() {
+    let e = setup();
+    let agent = e.home.join("agent.sh");
+    let login = |answer: &str, code: i32| {
+        executable(
+            &agent,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = auth ] || {{ echo 2.1.358; exit 0; }}\necho '{answer}'\nexit {code}\n"
+            ),
+        );
+        let t = text(
+            &e.seat("proj-a", &["check", "a", "--login"])
+                .env("SEATWISE_CLAUDE", &agent)
+                .output()
+                .unwrap(),
+        );
+        t.lines()
+            .find(|l| l.contains(" login "))
+            .unwrap()
+            .to_string()
+    };
+    assert!(login(r#"{"authMethod":"none"}"#, 1).starts_with("fail"));
+    for (answer, code) in [
+        (r#"{"authMethod":"none","configDirectory":"/else"}"#, 1),
+        (r#"{"authMethod":"none"}"#, 2),
+        (r#"{"authMethod":"none"}"#, 0),
+        (r#"{"authMethod":"something_new"}"#, 0),
+        (r#"{"authMethod":"api_key"}"#, 1),
+        (r#"{"authMethod":"claude.ai","configDirectory":7}"#, 0),
+        (
+            r#"{"authMethod":"claude.ai","loginExpiresAt":"2999-13-02T03:04:05Z"}"#,
+            0,
+        ),
+        (
+            r#"{"authMethod":"claude.ai","loginExpiresAt":"2999-02-30T03:04:05Z"}"#,
+            0,
+        ),
+        (
+            r#"{"authMethod":"claude.ai","loginExpiresAt":"2999-01-02T03:04:05 noon"}"#,
+            0,
+        ),
+    ] {
+        let l = login(answer, code);
+        assert!(
+            l.starts_with("warn") && l.contains("unknown"),
+            "{answer} {code}: {l}"
+        );
+    }
+}
+
+/// A seat is the same folder wherever `seat` is started, and the agent is told where in full.
+#[cfg(unix)]
+#[test]
+fn a_relative_config_folder_doesnt_depend_on_where_seat_runs() {
+    let e = setup_with("");
+    let agent = e.home.join("agent.sh");
+    executable(
+        &agent,
+        "#!/bin/sh\n[ \"$1\" = auth ] || { echo 2.1.358; exit 0; }\nprintf '{\"authMethod\":\"claude.ai\",\"configDirectory\":\"%s\"}\\n' \"$(cd \"$CLAUDE_CONFIG_DIR\" && pwd)\"\n",
+    );
+    reconfigure(&e, "\"~/.seat-a\"", "\".seat-a\"");
+    for dir in ["", "proj-a"] {
+        let t = text(
+            &e.seat(dir, &["check", "a", "--login"])
+                .env("SEATWISE_CLAUDE", &agent)
+                .output()
+                .unwrap(),
+        );
+        assert!(t.contains("signed in;"), "from '{dir}': {t}");
+    }
+    assert!(!e.home.join(".seat-a/.seat-a").exists());
+    // Typed, it means the folder it was typed in.
+    ok(&e
+        .seat("start", &["add", "r", "--config-dir", "accounts/r"])
+        .output()
+        .unwrap());
+    let c = fs::read_to_string(&e.config).unwrap();
+    assert!(c.contains("\"~/start/accounts/r\""), "{c}");
+    assert!(e.home.join("start/accounts/r").is_dir());
 }

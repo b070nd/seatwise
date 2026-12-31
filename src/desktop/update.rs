@@ -462,19 +462,25 @@ pub fn update(
          relaunch to update, accept",
         leader.name
     ));
-    let mut updated = None;
+    // The version seen last, once it isn't `before`; done when it is the one that was downloaded, or a later one.
+    let mut changed: Option<String> = None;
+    let arrived = |now: &str| staged.as_deref().is_none_or(|v| now == v || newer(now, v));
     for _ in 0..timeout.as_secs().div_ceil(POLL.as_secs()) {
         machine.wait(POLL);
         // Unreadable while the updater swaps the bundle: look again.
-        if let Some(v) = machine.version(&app).filter(|v| *v != before) {
-            updated = Some(v);
-            break;
+        if let Some(v) = machine.version(&app) {
+            changed = (v != before).then_some(v);
+            if changed.as_deref().is_some_and(arrived) {
+                break;
+            }
         }
     }
     let mut again = rest.to_vec();
-    match &updated {
+    let mut off_its_seat = None;
+    match &changed {
         Some(v) => {
-            say(format!("updated from {before} to {v}"));
+            let what = if arrived(v) { "updated" } else { "changed" };
+            say(format!("{what} from {before} to {v}"));
             // The updater relaunches the app without the seat's environment.
             machine.wait(SETTLE);
             match machine.quit(leader) {
@@ -482,10 +488,7 @@ pub fn update(
                     lines.into_iter().for_each(&mut *say);
                     again.insert(0, leader);
                 }
-                Err(e) => say(format!(
-                    "'{}' not restarted on its seat: {e:#}",
-                    leader.name
-                )),
+                Err(e) => off_its_seat = Some(e),
             }
         }
         None => say(format!(
@@ -494,7 +497,7 @@ pub fn update(
     }
     // The relaunch can hold a data folder a seat needs, so it goes before the seats start; one more look afterwards
     // catches a late one. Without an update there was no relaunch.
-    let installed_at = updated.as_ref().and_then(|_| machine.installed_at());
+    let installed_at = changed.as_ref().and_then(|_| machine.installed_at());
     let mut asked = Vec::new();
     let mut quit_relaunched = |machine: &mut dyn Machine, say: &mut dyn FnMut(String)| {
         // Not being able to look must not keep the seats from starting again.
@@ -518,7 +521,8 @@ pub fn update(
     };
     quit_relaunched(machine, say);
     let started = start_all(machine, &again, say);
-    if started.is_ok() {
+    // What isn't done yet stays on record: the next `--update --yes` starts what it finds closed.
+    if started.is_ok() && off_its_seat.is_none() {
         forget(&record)?;
     }
     quit_relaunched(machine, say);
@@ -539,11 +543,21 @@ pub fn update(
         ));
     }
     started?;
+    if let Some(e) = off_its_seat {
+        return Err(e.context(format!(
+            "not restarted on its seat: {0}. Quit it (Cmd-Q), then: seat desktop {0}",
+            leader.name
+        )));
+    }
     // Everything runs again, but what was asked for wasn't seen to happen.
-    if updated.is_none()
-        && let Some(v) = &staged
-    {
-        bail!("version {v} was downloaded but not installed; still on {before}");
+    if let Some(v) = &staged {
+        match &changed {
+            None => bail!("version {v} was downloaded but not installed; still on {before}"),
+            Some(now) if !arrived(now) => {
+                bail!("version {v} was downloaded but not installed; now on {now}")
+            }
+            Some(_) => {}
+        }
     }
     Ok(())
 }
@@ -603,6 +617,10 @@ mod tests {
         dock_opens: Option<u32>,
         /// A seat whose app won't start again once the update wait is over.
         wont_start: Option<&'static str>,
+        /// A seat whose app won't quit once the update is in.
+        wont_quit: Option<&'static str>,
+        /// What the bundle's version becomes.
+        becomes: &'static str,
         /// Holds the update record.
         data: tempfile::TempDir,
     }
@@ -620,6 +638,8 @@ mod tests {
                 relaunches: false,
                 dock_opens: None,
                 wont_start: None,
+                wont_quit: None,
+                becomes: "2.0",
                 data: tempfile::tempdir().unwrap(),
             }
         }
@@ -664,6 +684,9 @@ mod tests {
             if self.stuck == Some(seat.name.as_str()) {
                 bail!("it is asking something");
             }
+            if self.looks > 0 && self.up.len() == 1 && self.wont_quit == Some(seat.name.as_str()) {
+                bail!("it is busy");
+            }
             self.did.push(format!("quit {}", seat.name));
             self.up.retain(|s| *s != seat.name);
             Ok(Vec::new())
@@ -685,7 +708,7 @@ mod tests {
             }
             Some(
                 if self.looks > self.updates_after {
-                    "2.0"
+                    self.becomes
                 } else {
                     "1.0"
                 }
@@ -873,6 +896,44 @@ mod tests {
         let (r, said) = run(&mut fake, true);
         assert!(r.unwrap_err().to_string().contains("not started again: b"));
         assert!(fake.plain.is_empty(), "{said}");
+    }
+
+    #[test]
+    fn a_first_seat_that_isnt_back_on_its_seat_is_no_success() {
+        let mut fake = Fake::new(&["a", "b"], 3);
+        fake.wont_quit = Some("a");
+        let (r, said) = run(&mut fake, true);
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains("not restarted on its seat: a"), "{e}\n{said}");
+        assert!(fake.did.contains(&"open b".to_string()), "{:?}", fake.did);
+        assert!(
+            fake.record().exists(),
+            "what is still to do stays on record"
+        );
+    }
+
+    #[test]
+    fn another_version_than_the_downloaded_one_is_no_success() {
+        for (becomes, good) in [
+            ("1.5", false),
+            ("0.9", false),
+            ("2.0", true),
+            ("2.0.1", true),
+        ] {
+            let mut fake = Fake::new(&["a", "b"], 3);
+            fake.becomes = becomes;
+            let (r, said) = run(&mut fake, true);
+            assert_eq!(r.is_ok(), good, "{becomes}: {said}");
+            if let Err(e) = r {
+                assert!(e.to_string().contains(&format!("now on {becomes}")), "{e}");
+            }
+            // Changed at all, the first seat is started again on its seat.
+            assert_eq!(
+                fake.did,
+                ["quit a", "quit b", "open a", "quit a", "open a", "open b"],
+                "{becomes}: {said}"
+            );
+        }
     }
 
     #[test]

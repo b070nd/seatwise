@@ -2,14 +2,16 @@
 //! Its config folder (its login, history and settings) stays unless `--purge` is given; then the agent signs out
 //! first, so the login leaves the system keychain too, and the folder and the seat's own desktop data go.
 
-use crate::config::{Config, Seat};
+use crate::config::{Agent, Config, Seat};
 use crate::edit::ConfigFile;
+use crate::folders;
 use crate::paths;
 use crate::quote;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub seat: String,
     /// Its name, then its aliases.
@@ -90,6 +92,18 @@ pub fn plan(cfg: &Config, seat: &Seat) -> Plan {
 }
 
 impl Plan {
+    /// Whether removing the seat from `cfg` still is what was shown: the config can change while the question waits.
+    pub fn still_holds(&self, cfg: &Config) -> Result<()> {
+        if cfg.seat(&self.seat).is_some_and(|s| plan(cfg, s) == *self) {
+            return Ok(());
+        }
+        Err(
+            crate::error::UserError::new("the config changed meanwhile, so nothing was removed")
+                .resolution("Run it again: it shows what removing the seat means now")
+                .into(),
+        )
+    }
+
     /// What it does, one line each, for the question before it.
     pub fn lines(&self, purge: bool) -> Vec<String> {
         let mut out = vec![format!("Removing seat '{}':", self.seat)];
@@ -216,40 +230,110 @@ pub fn detach(after: &Config, seat: &Seat, exe: &Path) -> Vec<String> {
     notes
 }
 
-/// A folder `--purge` may delete: inside the home folder and not the home folder itself.
-fn deletable(dir: &Path) -> bool {
-    let home = paths::home();
-    let key = crate::folders::key_string(dir);
-    let home_key = crate::folders::key_string(&home);
-    dir.starts_with(&home)
-        && key != home_key
-        && dir.components().count() > home.components().count()
+/// Whether `dir`, wherever its links lead, is a folder strictly inside `outer`.
+fn inside(dir: &Path, outer: &Path) -> bool {
+    let (dir, outer) = (place(dir), place(outer));
+    dir.len() > outer.len() && dir.starts_with(&outer)
 }
 
-/// Whether `--purge` may delete what it would; asked before anything is written.
-pub fn check_purge(plan: &Plan) -> Result<()> {
+/// Where a path really is, in a form that compares equal for every spelling of it.
+fn place(p: &Path) -> Vec<String> {
+    folders::key(&folders::normalize(p, &paths::home()))
+}
+
+/// What must outlive the seat, by what it is called. `cfg` may or may not still have the seat. `own`: also the
+/// folders the seat itself owns.
+fn staying(plan: &Plan, cfg: &Config, own: bool) -> Vec<(String, PathBuf)> {
+    let mut all = Vec::new();
+    for s in cfg.seats.iter().filter(|s| s.name != plan.seat) {
+        all.push((format!("the folder of seat '{}'", s.name), s.config_dir()));
+        if s.agent == Agent::Claude {
+            all.push((
+                format!("the desktop app data of seat '{}'", s.name),
+                crate::desktop::data_dir_or_default(s),
+            ));
+        }
+        if let Some(home) = s.home() {
+            all.push((format!("the home repo of seat '{}'", s.name), home));
+        }
+    }
+    if let Some(home) = &plan.home {
+        all.push(("its home repo".into(), paths::from_home(home)));
+    }
+    let owned = plan.folders.iter().filter(|_| own);
+    let others = cfg.folders.iter().filter(|f| f.owner != plan.seat);
+    for path in owned.chain(others.map(|f| &f.path)) {
+        all.push(("a folder in the config".into(), paths::from_home(path)));
+    }
+    for agent in [Agent::Claude, Agent::Codex] {
+        let dir = paths::home().join(agent.default_dir());
+        all.push(("the agent's default folder".into(), dir));
+    }
+    let app = crate::desktop::app_support().join("Claude");
+    all.push(("the desktop app's default folder".into(), app));
+    for path in [paths::config_file(), paths::data_dir(), cfg.shared_dir()] {
+        all.push(("seatwise's own files".into(), path));
+    }
+    all
+}
+
+/// Whether `--purge` may delete what it would, going by where the folders really are; asked before anything is
+/// written, and again before anything is deleted. A folder that can't be looked at is not deleted.
+pub fn check_purge(plan: &Plan, cfg: &Config) -> Result<()> {
     if plan.default_location {
         return Ok(());
     }
-    for dir in std::iter::once(&plan.config_dir).chain(&plan.desktop_dir) {
-        if !deletable(dir) {
-            bail!(
-                "{} is outside your home folder; seatwise deletes only folders inside it, so delete it yourself",
-                paths::contract(dir)
-            );
+    let look = |p: &Path| match std::fs::canonicalize(p) {
+        Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Err(e).with_context(|| format!("can't tell where {} is", paths::contract(p)))
+        }
+        _ => Ok(()),
+    };
+    let refuse = |why: String| -> anyhow::Error {
+        crate::error::UserError::new(why)
+            .resolution("Remove the seat without --purge, then delete by hand what should go")
+            .into()
+    };
+    let roots = [
+        Some((&plan.config_dir, true)),
+        plan.desktop_dir.as_ref().map(|d| (d, false)),
+    ];
+    for (dir, own) in roots.into_iter().flatten() {
+        let name = paths::contract(dir);
+        look(dir)?;
+        if !inside(dir, &paths::home()) {
+            return Err(refuse(format!(
+                "{name} is outside your home folder; seatwise deletes only folders inside it"
+            )));
+        }
+        if dir.is_symlink() {
+            return Err(refuse(format!("{name} is a link to another folder")));
+        }
+        for (what, path) in staying(plan, cfg, own) {
+            look(&path)?;
+            // A link kept in there would go too, wherever it leads.
+            let link = path.parent().is_some_and(|up| {
+                path.is_symlink() && (inside(up, dir) || place(up) == place(dir))
+            });
+            if link || inside(&path, dir) || place(&path) == place(dir) {
+                return Err(refuse(format!(
+                    "deleting {name} would also delete {what} ({})",
+                    paths::contract(&path)
+                )));
+            }
         }
     }
     Ok(())
 }
 
-/// Sign out (best effort), then delete the config folder and the desktop data. Run after the config is written,
-/// with the seat as it was.
-pub fn purge(plan: &Plan, seat: &Seat) -> Result<Vec<String>> {
+/// Sign out (best effort), then delete the config folder and the desktop data. Run after the config is written
+/// (`after`), with the seat as it was.
+pub fn purge(plan: &Plan, seat: &Seat, after: &Config) -> Result<Vec<String>> {
     let mut notes = Vec::new();
     if plan.default_location {
         return Ok(notes);
     }
-    check_purge(plan)?;
+    check_purge(plan, after)?;
     if plan.config_dir.is_dir() {
         match crate::launch::logout(seat) {
             Ok(0) => notes.push("signed out".into()),
@@ -258,14 +342,23 @@ pub fn purge(plan: &Plan, seat: &Seat) -> Result<Vec<String>> {
                 seat.agent.binary()
             )),
         }
-        std::fs::remove_dir_all(&plan.config_dir)?;
+        delete(&plan.config_dir)?;
         notes.push(format!("deleted {}", paths::contract(&plan.config_dir)));
     }
     if let Some(d) = &plan.desktop_dir {
-        std::fs::remove_dir_all(d)?;
+        delete(d)?;
         notes.push(format!("deleted {}", paths::contract(d)));
     }
     Ok(notes)
+}
+
+fn delete(dir: &Path) -> Result<()> {
+    std::fs::remove_dir_all(dir).with_context(|| {
+        format!(
+            "the seat is out of the config, but {} couldn't be deleted whole; delete what is left of it yourself",
+            paths::contract(dir)
+        )
+    })
 }
 
 #[cfg(test)]
@@ -349,10 +442,31 @@ seat = "home"
     }
 
     #[test]
+    fn a_plan_shown_before_the_config_changed_no_longer_holds() {
+        let with = |more: &str| {
+            Config::parse(&format!(
+                "[[seat]]\nname = \"a\"\nconfig_dir = \"~/.a\"\n{more}"
+            ))
+            .unwrap()
+        };
+        let cfg = with("");
+        let shown = plan(&cfg, cfg.seat("a").unwrap());
+        shown.still_holds(&cfg).unwrap();
+        assert!(shown.still_holds(&with("home = \"~/repo\"\n")).is_err());
+        assert!(
+            shown
+                .still_holds(&with("[[folder]]\npath = \"~/x\"\nowner = \"a\"\n"))
+                .is_err()
+        );
+        let other = Config::parse("[[seat]]\nname = \"b\"\nconfig_dir = \"~/.a\"\n").unwrap();
+        assert!(shown.still_holds(&other).is_err());
+    }
+
+    #[test]
     fn purge_deletes_only_inside_home() {
         let home = paths::home();
-        assert!(!deletable(&home));
-        assert!(!deletable(Path::new("/")));
-        assert!(deletable(&home.join(".claude-x")));
+        assert!(!inside(&home, &home));
+        assert!(!inside(Path::new("/"), &home));
+        assert!(inside(&home.join(".claude-x"), &home));
     }
 }

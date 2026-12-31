@@ -45,7 +45,7 @@ pub fn data_dir(seat: &Seat) -> Option<PathBuf> {
         .and_then(|d| d.user_data_dir.as_deref())
     {
         Some("default") => None,
-        Some(dir) => Some(crate::paths::expand(dir)),
+        Some(dir) => Some(crate::paths::from_home(dir)),
         None => Some(app_support().join(format!("Claude-{}", seat.name))),
     }
 }
