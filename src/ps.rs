@@ -3,7 +3,7 @@
 use crate::config::{Agent, Config, Seat};
 use crate::folders::key_string;
 use crate::paths;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 pub struct Session {
@@ -32,7 +32,10 @@ fn is_claude_code(name: &str, cmd: &[String]) -> bool {
 
 fn seat_for<'a>(cfg: &'a Config, env: &[(String, String)]) -> Result<&'a Seat, String> {
     let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    if let Some(s) = get("SEATWISE_SEAT").and_then(|s| cfg.seat(s)) {
+    // Another config can have a seat of the same name: then only the folder says whether it is one of these.
+    let ours = get("SEATWISE_CONFIG")
+        .is_none_or(|c| key_string(Path::new(c)) == key_string(&paths::config_file()));
+    if ours && let Some(s) = get("SEATWISE_SEAT").and_then(|s| cfg.seat(s)) {
         return Ok(s);
     }
     let (claude, codex) = (Agent::Claude.home_var(), Agent::Codex.home_var());

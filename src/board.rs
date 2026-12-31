@@ -147,6 +147,35 @@ pub fn deliver(msg: &Message, to: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Whether there is mail for a seat of this name, read or not.
+pub fn has_mail(seat: &str) -> Result<bool> {
+    for kind in ["new", "read"] {
+        let dir = mailbox(seat).join(kind);
+        match std::fs::read_dir(&dir) {
+            Ok(mut found) => {
+                if found.next().is_some() {
+                    return Ok(true);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context(format!("reading {}", dir.display())));
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Delete a seat's mailbox.
+pub fn drop_mail(seat: &str) -> Result<()> {
+    match std::fs::remove_dir_all(mailbox(seat)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(anyhow::Error::new(e).context(format!("deleting the mail of '{seat}'")))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn unread(seat: &str) -> Vec<Message> {
     list(&mailbox(seat).join("new"))
 }
@@ -243,6 +272,12 @@ pub struct Task {
     /// Its issue in Kuayle, when the tasks are kept there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// The Kuayle board that issue is on ([`crate::kuayle::Client::board`]): another board can have one of that name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    /// Done, with the chain's next step not on the board yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub step_due: bool,
     pub at: u64,
     pub updated: u64,
 }
@@ -342,20 +377,29 @@ pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
         return store::write_json(&task_file(&t.id), t);
     };
     let mut t = t.clone();
-    let before: Option<Task> = store::read_json(&task_file(&t.id))?;
-    match t.remote.clone() {
-        None => t.remote = Some(k.create(&t)?),
-        Some(id) => {
-            let issue = k.issues()?.into_iter().find(|i| i.identifier == id);
-            k.update(&id, &t, issue.as_ref())?;
+    let record = task_file(&t.id);
+    let mut before: Option<Task> = store::read_json(&record)?;
+    t.board = Some(k.board());
+    // Each thing Kuayle took is on record before the next is asked of it: whatever fails, asking again goes on from
+    // there, and doesn't do it twice.
+    let id = match &t.remote {
+        Some(id) => id.clone(),
+        None => {
+            let mut first = before.take().unwrap_or_else(|| t.clone());
+            let id = k.create(&first)?;
+            first.remote = Some(id.clone());
+            first.board = t.board.clone();
+            store::write_json(&record, &first)?;
+            t.remote = Some(id.clone());
+            before = Some(first);
+            id
         }
-    }
+    };
     let finished = matches!(t.status, Status::Done | Status::Failed);
     if finished
         && let Some(r) = t.result.as_deref().filter(|r| !r.is_empty())
         && before.as_ref().and_then(|b| b.result.as_deref()) != Some(r)
     {
-        let id = t.remote.clone().unwrap_or_default();
         k.comment(
             &id,
             &format!(
@@ -364,8 +408,26 @@ pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
                 t.owner.as_deref().unwrap_or("?")
             ),
         )?;
+        // The status last: an issue that is finished can't be finished again to add the result.
+        let mut told = before.unwrap_or_else(|| t.clone());
+        told.result = t.result.clone();
+        told.remote = t.remote.clone();
+        told.board = t.board.clone();
+        store::write_json(&record, &told)?;
     }
-    store::write_json(&task_file(&t.id), &t)
+    let issue = k.issues()?.into_iter().find(|i| i.identifier == id);
+    k.update(&id, &t, issue.as_ref())?;
+    store::write_json(&record, &t)
+}
+
+/// Note that the chain's next step is on the board. Only this computer keeps that.
+pub fn step_made(id: &str) -> Result<()> {
+    let file = task_file(id);
+    if let Some(mut t) = store::read_json::<Task>(&file)? {
+        t.step_due = false;
+        store::write_json(&file, &t)?;
+    }
+    Ok(())
 }
 
 /// A task as it is, or None; a record that can't be read, or Kuayle out of reach, is None too (see [`read_task`]).
@@ -378,16 +440,27 @@ pub fn read_task(cfg: &crate::config::Config, id: &str) -> Result<Option<Task>> 
     if remote(cfg)?.is_none() {
         return store::read_json(&task_file(id));
     }
-    Ok(tasks(cfg)?.into_iter().find(|t| t.id == id))
+    let mut all = tasks(cfg)?;
+    // By its own id, else by what people call the issue.
+    let at = all
+        .iter()
+        .position(|t| t.id == id)
+        .or_else(|| all.iter().position(|t| t.remote.as_deref() == Some(id)));
+    Ok(at.map(|n| all.swap_remove(n)))
 }
 
 /// Every task. With Kuayle, its issues are the tasks (what this computer knows of each laid under them); one deleted
 /// there is gone, and Kuayle out of reach is an error, never an empty board.
 pub fn tasks(cfg: &crate::config::Config) -> Result<Vec<Task>> {
-    let mut local: Vec<Task> = list(&tasks_dir());
+    let local: Vec<Task> = list(&tasks_dir());
     let Some(k) = remote(cfg)? else {
         return Ok(local);
     };
+    // An identifier means something on its own board only. (A record from before boards were noted counts as this one's.)
+    let board = k.board();
+    let (mut local, others): (Vec<Task>, Vec<Task>) = local
+        .into_iter()
+        .partition(|t| t.board.as_ref().is_none_or(|b| *b == board));
     let mut out = Vec::new();
     for i in k.issues()? {
         match local.iter().position(|t| {
@@ -398,7 +471,13 @@ pub fn tasks(cfg: &crate::config::Config) -> Result<Vec<Task>> {
                 i.onto(&mut t);
                 out.push(t);
             }
-            None => out.push(i.task()),
+            None => {
+                let mut t = i.task();
+                if others.iter().any(|o| o.id == t.id) {
+                    t.id = format!("{}-{}", t.id, k.short());
+                }
+                out.push(t);
+            }
         }
     }
     // Tasks from before Kuayle was set up were never put in: they stay as they are.

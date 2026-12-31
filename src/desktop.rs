@@ -528,6 +528,18 @@ fn adopted(cfg: &Config, i: &Instance, adopt: Option<&str>) -> bool {
 
 /// What can refuse to start a seat's desktop app, as far as it shows without changing anything. [`restart`] asks
 /// before it quits, so a refusal doesn't leave the app closed.
+/// Another seat whose desktop app keeps its data, and so its login, in the same folder.
+pub fn shares_data<'a>(cfg: &'a Config, seat: &Seat) -> Option<&'a Seat> {
+    if seat.agent != crate::config::Agent::Claude {
+        return None;
+    }
+    let place = |s: &Seat| crate::folders::key_string(&data_dir_or_default(s));
+    let own = place(seat);
+    cfg.seats
+        .iter()
+        .find(|s| s.name != seat.name && s.agent == crate::config::Agent::Claude && place(s) == own)
+}
+
 pub fn openable(cfg: &Config, seat: &Seat) -> Result<()> {
     if seat.agent != crate::config::Agent::Claude {
         bail!(
@@ -540,6 +552,14 @@ pub fn openable(cfg: &Config, seat: &Seat) -> Result<()> {
             "seat '{}' is disabled (`seat enable {}`)",
             seat.name,
             seat.name
+        );
+    }
+    if let Some(other) = shares_data(cfg, seat) {
+        bail!(
+            "seats '{}' and '{}' have one desktop data folder, so one login: not opened. Set another user_data_dir in \
+             [seat.desktop] for one of them",
+            seat.name,
+            other.name
         );
     }
     if std::env::var_os("SEATWISE_OPEN").is_none() {

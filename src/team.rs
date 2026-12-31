@@ -656,6 +656,8 @@ pub fn task_new(cfg: &Config, caller: &Caller, t: NewTask) -> Result<Task> {
         lost: None,
         result: None,
         remote: None,
+        board: None,
+        step_due: false,
         at: now,
         updated: now,
     };
@@ -699,9 +701,10 @@ fn task_named(cfg: &Config, id: &str) -> Result<Task> {
 
 /// A task as it is now, with the sole right to change it until the lock is dropped.
 fn locked_task(cfg: &Config, id: &str) -> Result<(crate::store::Lock, Task)> {
-    task_named(cfg, id)?;
-    let held = board::lock_task(id)?;
-    Ok((held, task_named(cfg, id)?))
+    // It may have been asked for by its issue's name.
+    let id = task_named(cfg, id)?.id;
+    let held = board::lock_task(&id)?;
+    Ok((held, task_named(cfg, &id)?))
 }
 
 /// Claim an open task addressed to the seat. Only one seat gets it.
@@ -822,6 +825,15 @@ fn finish_own(cfg: &Config, seat: &str, id: &str, result: &str, ok: bool) -> Res
     Ok(())
 }
 
+/// What a task's worktree and branch are called. An issue made in Kuayle has the name it has there.
+fn tree_name(id: &str) -> String {
+    if id.starts_with("t-") {
+        id.to_string()
+    } else {
+        format!("t-{id}")
+    }
+}
+
 /// The caller holds the task's lock.
 fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool) -> Result<String> {
     let id = &task.id.clone();
@@ -833,7 +845,9 @@ fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool)
             "task {id} was recorded failed when what claimed it was gone; claim it again (task action \"claim\"), then finish it"
         )));
     }
-    if task.status != Status::Claimed && task.status != Status::Open {
+    // Done, but the next step didn't get onto the board: that is what is left to do.
+    let resumed = ok && task.status == Status::Done && task.step_due;
+    if task.status != Status::Claimed && task.status != Status::Open && !resumed {
         bail!(UserError::new(format!(
             "task {id} is already {}",
             task.status.as_str()
@@ -850,14 +864,19 @@ fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool)
             ))
         })?;
     }
-    task.status = if ok { Status::Done } else { Status::Failed };
-    task.held_by.clear();
-    task.result = Some(result.into());
-    task.updated = board::now();
-    if task.owner.is_none() {
-        task.owner = Some(caller.label().into());
+    let recorded = task.result.clone().filter(|_| resumed);
+    let result = recorded.as_deref().unwrap_or(result);
+    if !resumed {
+        task.status = if ok { Status::Done } else { Status::Failed };
+        task.held_by.clear();
+        task.result = Some(result.into());
+        task.updated = board::now();
+        if task.owner.is_none() {
+            task.owner = Some(caller.label().into());
+        }
+        task.step_due = ok && !task.then.is_empty();
+        board::save_task(cfg, &task)?;
     }
-    board::save_task(cfg, &task)?;
     let who = caller.label().to_string();
     let creator: Vec<String> = Some(task.from.clone())
         .filter(|f| cfg.seat(f).is_some() && *f != who)
@@ -895,12 +914,28 @@ fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool)
             lost: None,
             result: None,
             remote: None,
+            board: None,
+            step_due: false,
             at: now,
             updated: now,
         };
-        board::save_task(cfg, &step)?;
-        announce(cfg, &step, &addr);
-        said += &format!("; next step {} is with {}", step.id, step.to);
+        // Made before, by a call that was cut off before it could say so.
+        let made = resumed
+            && board::tasks(cfg)?
+                .iter()
+                .any(|t| t.parent.as_ref() == Some(id));
+        if !made {
+            board::save_task(cfg, &step).with_context(|| {
+                format!(
+                    "task {id} is done and its result is saved, but the next step isn't on the board: finish it again"
+                )
+            })?;
+            announce(cfg, &step, &addr);
+            said += &format!("; next step {} is with {}", step.id, step.to);
+        }
+    }
+    if task.step_due {
+        board::step_made(id)?;
     }
     notify(
         &creator,
@@ -1549,7 +1584,7 @@ fn run_task(
     );
     let tree = match opts
         .worktree
-        .then(|| crate::worktree::for_task(cfg, seat, &dir, &task.id))
+        .then(|| crate::worktree::for_task(cfg, seat, &dir, &tree_name(&task.id)))
         .transpose()
     {
         Ok(tree) => tree,

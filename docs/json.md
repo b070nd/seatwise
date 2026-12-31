@@ -83,6 +83,7 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 - `signed_in`, `identity` (`ok`, `wrong`, `unpinned`, `signed_out`, `logged_out`, `unknown` when the file that records the account can't be read), `pinned`, `plan`.
 - `desktop_account`: whether the desktop app is on the command line's account (`same`, `different`, `unknown`), `null`
   when the seat has no desktop app data.
+- `desktop_account_seen`: when the app last said so, in seconds since 1970 (UTC), or `null` when that isn't known.
 - `enforcement` (`off`, `warn`, `strict`), `isolated` (enforcement is on and the hooks are current).
 - `hooks` (`current`, `missing`, `outdated`, `unknown` when the settings file can't be read), `hook_contract` (the contract its installed hooks were written for, or
   `null`).

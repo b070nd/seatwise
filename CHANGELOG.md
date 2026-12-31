@@ -17,16 +17,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   would do (tested with stand-ins for the installers, not yet seen with real ones).
 - `seat login <seat> --desktop` signs the command line in and then opens the seat's desktop app to sign in there with the
   same account; the two keep separate logins (macOS). A Code session in the app says once when they are on different
-  accounts, and `seat list` (also `--json`: `desktop_account`), `seat show`, `seat check` and `seat doctor` show it. Not
-  yet seen in a live desktop session.
+  accounts, and `seat list` (also `--json`: `desktop_account` and `desktop_account_seen`), `seat show`, `seat check` and
+  `seat doctor` show it, with how long ago the app said so. Not yet seen in a live desktop session.
 - `seat check --login` also asks Claude Code (`claude auth status`) whether the stored login still lasts and when it
   ends at the latest. Claude Code may renew the login on the way, so it is never cut off and a session can't ask.
 - `seat doctor` says that the guard doesn't cover Claude Duet, when it is installed and a seat is guarded.
 
+### Changed
+
+- `seat doctor --fix` no longer removes folder entries. A drive that isn't plugged in looks like a deleted folder, and
+  the folder's owner and vault values went with the entry. It says which are gone; `seat unlink --missing` removes them.
+- `seat remove` deletes the seat's own secrets where they are stored, and says which. `seat add` stops when an earlier
+  seat of that name left secrets, team mail or handoffs, until you say `--leftovers keep` or `--leftovers drop`. A new
+  seat used to get them without a word.
+- `[tasks] url` has to be `https://`, unless the Kuayle server is on this computer: the token went out unencrypted.
+- `seat desktop` doesn't open a seat whose desktop data folder another seat uses too, and `seat doctor` reports it:
+  the two would share one login.
+
 ### Fixed
 
+- `seat vault pull` wrote over a `.env.local` that wasn't its own. It now replaces only what it wrote itself, unless you
+  say `--force`, and never writes through a link.
+- Shared files and a home repo's skills could be written through a link into another seat's folder, or into a project of
+  another seat. They are now refused.
 - A pinned email was compared with the command line's account only, so the desktop app could be on another one in the
-  same organization. With `strict`, such a prompt is now refused.
+  same organization. With `strict`, such a prompt is now refused, and so is one where the app doesn't say which account
+  it is on.
+- With Kuayle, an issue was marked done before its result was posted, so a failure in between lost the result, and a
+  chain could end without its next step. Finishing the task again now goes on from where it stopped.
+- After a change of the Kuayle server, workspace or team, issues with the same number took over the folder and the claims
+  of the ones on the board before.
+- `seat team work --worktree` failed every issue that was made in Kuayle.
+- `seat team work --worktree` took a repository folder it couldn't read for an empty one, when it checked whose
+  repository it is. It now refuses.
+- A session on a seat of the same name in another seatwise config counted as this one's, so `seat remove` refused.
+- A `seat session move` that failed late could leave files in the other seat that blocked the next try.
+- `seat clean --project --apply` dropped permission rules that aren't text, and a rule added while it ran.
+- A handoff whose `status.json` was missing counted as not started, so finished work could be started again.
 - `seat check` said "signed in" for a login that had ended: it only looks whether one is stored, and now says just that.
   A login file or keychain that can't be read is no longer reported as "no login".
 - `seat doctor --fix`, `seat hybrid` and `seat add` no longer write over a skill you edited, nor remove an old loose
@@ -36,7 +63,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   came instead, or when the first seat couldn't be put back on its seat. It reported success.
 - `seat remove --purge` could delete what it doesn't name: another seat's folder, the home repo it says it keeps or a
   project inside the seat's folder, and a folder outside your home reached through a link. It now goes by where folders
-  really are, and refuses. It also stops when the config changed while it asked.
+  really are, and refuses, also for a project inside the seat's desktop data and for a link that another folder is
+  reached through. It also stops when the config changed while it asked.
 - `seat remove` left the guard hooks (or, with `--purge`, the folder) behind when another seat couldn't be brought in
   line. It now finishes the removal and then reports the other seat.
 - `share` could write over a Codex seat's login (`auth.json`), `config.toml` and `hooks.json`, and on macOS and Windows

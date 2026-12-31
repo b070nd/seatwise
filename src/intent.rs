@@ -693,7 +693,7 @@ fn line_up(
     )?;
     step(
         "home repo skills not copied",
-        crate::home::apply_skills(seat),
+        crate::home::apply_skills(cfg, seat),
         say,
         &mut failed,
     )?;

@@ -54,8 +54,8 @@ impl<'a> SeatStatus<'a> {
         };
         let desktop = match &unreadable_why {
             // Which account the command line is on is unknown, not none.
-            Some(why) => login::state(seat, None).map(|_| Match::Unknown(why.clone())),
-            None => login::state(seat, account.as_ref().filter(|_| !logged_out)),
+            Some(why) => login::state(cfg, seat, None).map(|_| Match::Unknown(why.clone())),
+            None => login::state(cfg, seat, account.as_ref().filter(|_| !logged_out)),
         };
         SeatStatus {
             desktop,
@@ -128,8 +128,8 @@ impl<'a> SeatStatus<'a> {
     pub fn desktop_label(&self) -> &'static str {
         match &self.desktop {
             None => "-",
-            Some(Match::Same) => "same",
-            Some(Match::Different) => "DIFFERENT",
+            Some(Match::Same(_)) => "same",
+            Some(Match::Different(_)) => "DIFFERENT",
             Some(Match::Unknown(_)) => "not known",
         }
     }

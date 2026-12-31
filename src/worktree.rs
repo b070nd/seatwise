@@ -135,6 +135,22 @@ fn check_owners(cfg: &Config, seat: &Seat, dir: &Path, root: &Path, common: &Pat
 /// How much of a git directory is looked through for links before giving up.
 const MOST: usize = 500_000;
 
+/// Not there, or a file where a folder was looked for: nothing can lie in it.
+fn absent(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
+/// What it leads to isn't known, so whose repository this is isn't either.
+fn unread(path: &Path) -> anyhow::Error {
+    refused(format!(
+        "{} can't be read, so where the repository keeps its data isn't known",
+        paths::contract(path)
+    ))
+}
+
 /// Where git can be reading and writing besides the git directory `common` itself: what the links in it point at, and
 /// the object stores it borrows from, as far as those lead.
 fn stores(common: &Path) -> Result<Vec<PathBuf>> {
@@ -148,10 +164,13 @@ fn stores(common: &Path) -> Result<Vec<PathBuf>> {
         if !seen.insert(dir.clone()) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if absent(&e) => continue,
+            Err(_) => return Err(unread(&dir)),
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry.map_err(|_| unread(&dir))?;
             looked += 1;
             if looked > MOST {
                 bail!(refused(format!(
@@ -159,9 +178,7 @@ fn stores(common: &Path) -> Result<Vec<PathBuf>> {
                     paths::contract(common)
                 )));
             }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
+            let kind = entry.file_type().map_err(|_| unread(&entry.path()))?;
             if kind.is_symlink() {
                 let target = folders::normalize(&entry.path(), &dir);
                 found.push(target.clone());
@@ -177,7 +194,11 @@ fn stores(common: &Path) -> Result<Vec<PathBuf>> {
         if !read.insert(store.clone()) {
             continue;
         }
-        let list = std::fs::read(store.join("info/alternates")).unwrap_or_default();
+        let list = match std::fs::read(store.join("info/alternates")) {
+            Ok(l) => l,
+            Err(e) if absent(&e) => continue,
+            Err(_) => return Err(unread(&store.join("info/alternates"))),
+        };
         for line in list.split(|b| *b == b'\n') {
             if line.is_empty() || line.starts_with(b"#") {
                 continue;

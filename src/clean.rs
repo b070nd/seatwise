@@ -750,6 +750,8 @@ pub fn keychain(cfg: &Config) -> Result<Vec<Login>> {
 /// Bash commands (one-off answers that piled up) and repeated rules; rules with a `*` and every other setting stay.
 #[derive(Debug, Clone, Serialize)]
 pub struct Prune {
+    /// The file as it was read.
+    text: String,
     pub file: PathBuf,
     /// Rules in the allow list now.
     pub rules: usize,
@@ -855,14 +857,16 @@ fn read_plan(file: PathBuf) -> Result<Prune> {
         .with_context(|| format!("no {} to prune", paths::contract(&file)))?;
     let json: serde_json::Value = serde_json::from_str(&text)
         .with_context(|| format!("{} isn't valid JSON", paths::contract(&file)))?;
-    let allow: Vec<String> = json["permissions"]["allow"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    // A rule that isn't text is one this version doesn't know: written back without it, it would be lost.
+    let allow: Vec<String> = match json["permissions"].get("allow") {
+        None => Vec::new(),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| {
+            crate::error::UserError::new(format!(
+                "permissions.allow in {} isn't a list of text rules, so it was left alone",
+                paths::contract(&file)
+            ))
+        })?,
+    };
     let mut seen = BTreeSet::new();
     let mut kept = Vec::new();
     let (mut exact, mut repeated) = (0, 0);
@@ -888,6 +892,7 @@ fn read_plan(file: PathBuf) -> Result<Prune> {
     }
     Ok(Prune {
         file,
+        text,
         rules: allow.len(),
         exact,
         repeated,
@@ -899,16 +904,18 @@ fn read_plan(file: PathBuf) -> Result<Prune> {
 /// Move the file to the trash, then write it back without the rules `plan` drops (or not at all, when nothing would
 /// be left). Returns where the original went.
 pub fn prune_apply(plan: &Prune) -> Result<PathBuf> {
-    let text = std::fs::read_to_string(&plan.file)?;
-    let mut json: serde_json::Value = serde_json::from_str(&text)?;
     // Changed since it was shown: show it again rather than drop what wasn't shown.
-    let now = read_plan(plan.file.clone())?;
-    if now.kept != plan.kept || now.rules != plan.rules {
-        bail!(
+    let changed = || {
+        anyhow::anyhow!(
             "{} changed since it was read; run it again",
             paths::contract(&plan.file)
-        );
+        )
+    };
+    if std::fs::read_to_string(&plan.file)? != plan.text {
+        return Err(changed());
     }
+    // What is written comes from the text that was shown, whatever is in the file by now.
+    let mut json: serde_json::Value = serde_json::from_str(&plan.text)?;
     json["permissions"]["allow"] = serde_json::Value::from(plan.kept.clone());
     if plan.kept.is_empty() {
         if let Some(p) = json["permissions"].as_object_mut() {
@@ -924,6 +931,14 @@ pub fn prune_apply(plan: &Prune) -> Result<PathBuf> {
     }
     let empty = json.as_object().is_some_and(|o| o.is_empty());
     let to = trash(&plan.file)?;
+    // Claude Code may have added a rule in the last moment: then that file goes back.
+    if std::fs::read_to_string(&to).ok().as_ref() != Some(&plan.text) {
+        if plan.file.symlink_metadata().is_err() {
+            std::fs::rename(&to, &plan.file)
+                .with_context(|| format!("it is in the trash: {}", paths::contract(&to)))?;
+        }
+        return Err(changed());
+    }
     if !empty {
         crate::store::write_json(&plan.file, &json)?;
     }

@@ -301,12 +301,35 @@ impl Verdict {
     }
 }
 
-/// [`check_account`] for a session of the desktop app, which has a login of its own: that one has to match the pin too.
+/// [`check_account`] for a session of the desktop app: it runs on the app's own login, so that is the one a pin is held
+/// against. What the app doesn't say isn't taken from the command line.
 fn check_desktop(seat: &Seat, told: &crate::desktop::login::Told) -> Result<(), Refusal> {
-    check_identity(seat, told.org.as_deref(), told.email.as_deref()).map_err(|r| {
+    // The command line's account stands in for the app's only where the two are known to be one.
+    let proven = || {
+        crate::claude::account(seat)
+            .ok()
+            .flatten()
+            .filter(|a| told.is(a))
+            .and_then(|a| a.email)
+    };
+    let email = match &seat.email {
+        Some(_) => told.email.clone().or_else(proven),
+        None => None,
+    };
+    check_identity(seat, told.org.as_deref(), email.as_deref()).map_err(|r| {
         r.resolve("Sign out in the desktop app and sign in there with the pinned account.".into())
     })?;
-    check_account(seat, told.org.as_deref())
+    if (seat.org_uuid.is_some() && told.org.is_none()) || (seat.email.is_some() && email.is_none())
+    {
+        return Err(Refusal::new(format!(
+            "seat '{}' has an account pinned, and the desktop app doesn't say which one it is on.",
+            seat.name
+        ))
+        .resolve(
+            "Update the desktop app and sign in there with the pinned account, or work in the terminal.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// UserPromptSubmit: prompts in a folder or org that isn't this seat's.
@@ -316,7 +339,7 @@ pub fn hook_prompt(cfg: &Config, seat: &Seat, input: &Value) -> Verdict {
     // Before anything can refuse the prompt: what is kept has to follow the app also when it is on the wrong account.
     let differs = told
         .as_ref()
-        .and_then(|t| login::note(seat, t, input["session_id"].as_str()));
+        .and_then(|t| login::note(cfg, seat, t, input["session_id"].as_str()));
     // No SEATWISE_FORCE here: a session must not be able to lift its own guard.
     let level = cfg.enforcement_of(seat);
     if level == Enforcement::Off {
@@ -336,11 +359,17 @@ pub fn hook_prompt(cfg: &Config, seat: &Seat, input: &Value) -> Verdict {
         Some(t) => check_desktop(seat, t),
         None => check_account(seat, org.as_deref()),
     };
-    match (Verdict::at(level, start.and_then(|()| account())), differs) {
-        // Said, never refused: only a pin says which account it has to be.
+    let verdict = Verdict::at(level, start.and_then(|()| account()));
+    // Said, never refused: only a pin says which account it has to be. A refused prompt is told its reason alone.
+    let verdict = match (verdict, differs) {
         (Verdict::Allow, Some(m)) => Verdict::Warn(m),
-        (verdict, _) => verdict,
+        (Verdict::Warn(w), Some(m)) => Verdict::Warn(format!("{w}\n{m}")),
+        (verdict, _) => return verdict,
+    };
+    if let Some(session) = input["session_id"].as_str() {
+        login::told_of(seat, session);
     }
+    verdict
 }
 
 /// PreToolUse: file tools and shell commands that reach into another seat's folders.

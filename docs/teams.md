@@ -248,12 +248,19 @@ token = "KUAYLE_TOKEN"        # a vault secret: seat vault add KUAYLE_TOKEN, the
 ```
 
 - **The token** is a Kuayle personal access token (Settings, API Tokens) with `teams:read`, `issues:read`,
-  `issue:create`, `issue:update`, `labels:read` and `label:manage`. It is a vault secret, sent only to `url`.
+  `issue:create`, `issue:update`, `labels:read` and `label:manage`. It is a vault secret, sent only to `url`,
+  which has to be `https://` unless the server is on this computer (`localhost`).
 - **What maps to what.** Open is an unstarted issue, claimed a started one, done completed, cancelled cancelled, and
   failed cancelled with the label `failed`. The address is the label `to:<seat, role or #topic>`, the seat that has
   it `seat:<name>`, and a result is a comment. Your own labels on an issue stay.
 - **An issue made in Kuayle** is a task under its identifier (`SW-9`), for `*` unless it has a `to:` label. A status
-  or title changed there is the task's; an issue deleted there is gone from the board.
+  or title changed there is the task's; an issue deleted there is gone from the board. Its worktree is on the branch
+  `seat/t-SW-9`.
+- **Another board** (`url`, `workspace` or `team` changed) starts with its own issues: what this computer kept of the
+  board before isn't mixed in. An issue whose name is taken by one of those is listed with a short suffix, and still
+  answers to its name.
+- **A result Kuayle doesn't take** leaves the task claimed: finish it again. The comment isn't posted twice, and a
+  chain's next step that didn't get there is put in then.
 - **What stays on this computer:** which processes a claim rests on (so a claim whose session is gone still turns
   failed), a chain's next steps and the folder to work in.
 - **Kuayle out of reach is said**, never shown as an empty board: `seat team tasks` and the `task` tool fail with
@@ -354,7 +361,9 @@ values = { "#k7m2" = "eu-central-1" }
   entry's values for 15 seconds. Both are for the person at the keyboard and refused from an agent session; the
   keychain may ask first.
 - **`seat vault pull [DIR]`** writes the project's `.env.local` with the values its sessions get: placeholders only.
-  Outside every project, a seat's scratch workspace included, it refuses and writes nothing.
+  Outside every project, a seat's scratch workspace included, it refuses and writes nothing. It refreshes its own
+  file only: one it didn't write, or that was changed since, stays unless you say `--force` (not from an agent
+  session), and so do pulled secrets when `--all` is missing. A link is never written through.
   `--all` adds the secrets in plain text, so it is refused unless git ignores the file, and from an agent session.
 
 ## Limits of teams

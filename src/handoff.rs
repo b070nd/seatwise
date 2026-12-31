@@ -167,11 +167,47 @@ pub fn load(id: &str) -> Result<Handoff> {
     if meta.id != id {
         return Err(missing().into());
     }
-    let status = store::read_json(&folder(id).join("status.json"))?.unwrap_or_default();
+    let file = folder(id).join("status.json");
+    // Written before the record: without it, nobody knows whether the work was started, finished or taken back.
+    let status = store::read_json(&file)?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "handoff {id} is incomplete: {} is missing, so what became of it isn't known",
+            paths::contract(&file)
+        )
+    })?;
     Ok(Handoff { meta, status })
 }
 
 /// Every handoff, oldest first.
+/// The handoffs recorded for a seat of this name, whatever state they are in.
+pub fn ids_of(seat: &str) -> Result<Vec<String>> {
+    let found = match std::fs::read_dir(root()) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(anyhow::Error::new(e).context("reading the handoffs")),
+    };
+    let mut out: Vec<String> = found
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|id| valid_id(id))
+        // One whose record can't be read is nobody's: it can't be opened either, and `seat doctor` names it.
+        .filter(|id| {
+            store::read_json::<Meta>(&folder(id).join("meta.json"))
+                .is_ok_and(|m| m.is_some_and(|m| m.seat == seat))
+        })
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// Delete a handoff's records. Its worktree stays.
+pub fn delete(id: &str) -> Result<()> {
+    if !valid_id(id) {
+        bail!("'{id}' is not a handoff id");
+    }
+    std::fs::remove_dir_all(folder(id)).with_context(|| format!("deleting handoff {id}"))
+}
+
 pub fn all() -> Vec<Handoff> {
     let mut out: Vec<Handoff> = std::fs::read_dir(root())
         .into_iter()
@@ -242,8 +278,8 @@ pub fn open_for(cfg: &Config, id: &str) -> Result<Handoff> {
 }
 
 fn save(h: &Handoff) -> Result<()> {
-    store::write_json(&folder(&h.meta.id).join("meta.json"), &h.meta)?;
-    save_status(h)
+    save_status(h)?;
+    store::write_json(&folder(&h.meta.id).join("meta.json"), &h.meta)
 }
 
 fn save_status(h: &Handoff) -> Result<()> {

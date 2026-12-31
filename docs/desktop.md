@@ -195,11 +195,18 @@ seat login work --desktop
 signs the command line in, then opens the seat's desktop app and names the account to sign in with there. After that,
 each prompt in a Code session of the app compares the two. If they differ, the session says so once, and `seat list`,
 `seat show`, `seat check` and `seat doctor` show it. It is a warning: only a pinned org or email (`seat pin`) with
-`enforcement = "strict"` blocks prompts, and the pin holds for the app's account too.
+`enforcement = "strict"` blocks prompts.
+
+In a session of the app a pin is held against the app's own account, whatever the command line is on. If the app doesn't
+say its organization, or its email while one is pinned, that counts as not matching: the command line's email stands in
+only when both report the same account id.
 
 - The app tells its sessions which account it is on; seatwise keeps a digest of it, never the login or a name. Until
-  the first prompt in the app's Code tab, and after its data folder moved, the answer is "not known". It is as old as
-  the last such prompt: a change in the app since then shows at the next one.
+  the first prompt in the app's Code tab, and after its data folder moved or was replaced, the answer is "not known".
+  It is as old as the last such prompt, and is shown with that age: a change in the app since then shows at the next
+  one.
+- Two seats with one `user_data_dir` have one login. `seat doctor` reports that, neither is opened, and their accounts
+  aren't compared.
 - It needs the guard's prompt hook, so with `enforcement = "off"` nothing new is noticed.
 - Claude Code before 2.1.352 let desktop sessions write their account over the command line's record of its own. The
   two can then look the same when they aren't.

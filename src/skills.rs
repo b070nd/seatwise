@@ -426,7 +426,7 @@ fn install_with(
     for (id, old) in retired(seat, &settings, &installed) {
         let dir = marketplace_dir(seat).join("plugins").join(old);
         // What is in there now isn't known to be seatwise's alone. Kept whole, installed and enabled as it was.
-        if edited == Edited::Keep && dir.symlink_metadata().is_ok() {
+        if edited == Edited::Keep && crate::store::there(&dir)? {
             done.kept.push(dir);
             continue;
         }

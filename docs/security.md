@@ -108,7 +108,8 @@ What seatwise copies or writes, read from its code:
   JSON object isn't copied. Into a folder that already holds something, only what is missing there is copied.
 - `share` refuses the files of either agent that hold a login, history or guard hooks (Claude Code's `.credentials.json`
   and `settings.json`, Codex's `auth.json`, `config.toml` and `hooks.json`, and others), in any spelling, and a copy
-  that a link in the seat's folder would lead to one of them.
+  that a link in the seat's folder would lead to one of them, to another seat's folder or project, to a folder closed to
+  every seat or to seatwise's own files.
 - It does not look inside anything else: another secret in `env` (a `GITHUB_TOKEN`, say), in a hook command, a plugin's
   non-secret options or any copied file goes with the copy. So does whatever you put in the shared folder for `share`.
 

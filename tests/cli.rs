@@ -1125,6 +1125,7 @@ fn a_handoff_session_reads_its_own_brief_in_seatwises_data() {
             "terminal_session": null,
         });
         fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
+        fs::write(dir.join("status.json"), r#"{"state":"open"}"#).unwrap();
     }
     let read = |rel: &str| {
         e.hook(
@@ -11619,13 +11620,11 @@ fn one_start_does_not_use_up_or_wipe_the_sentinel_of_another() {
     assert!(t.contains("~/proj-b:"), "{t}");
 }
 
+/// A running process that looks like a session of `e`'s seat b.
 #[cfg(unix)]
-#[test]
-fn a_session_whose_environment_cannot_be_read_keeps_a_seat_from_being_removed() {
-    let e = setup_with("");
+fn session_on_b(e: &Env) -> std::process::Child {
     let claude = e.home.join("claude");
     copy_seat(&claude);
-    // A running session of seat b.
     let like = e.seat("proj-b", &["mcp", "--seat", "b"]);
     let mut cmd = Command::new(&claude);
     cmd.args(like.get_args()).current_dir(e.home.join("proj-b"));
@@ -11635,12 +11634,44 @@ fn a_session_whose_environment_cannot_be_read_keeps_a_seat_from_being_removed() 
             None => cmd.env_remove(k),
         };
     }
-    let mut session = cmd
-        .env("SEATWISE_SEAT", "b")
+    cmd.env("SEATWISE_SEAT", "b")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_on_another_setups_seat_of_the_same_name_is_not_this_ones() {
+    let (e, other) = (setup_with(""), setup_with(""));
+    let remove = || {
+        let out = e.seat("", &["remove", "b", "--yes"]).output().unwrap();
+        (out.status.success(), text(&out))
+    };
+    let mut own = session_on_b(&e);
+    let mut theirs = session_on_b(&other);
+    let first = remove();
+    own.kill().unwrap();
+    own.wait().unwrap();
+    let second = remove();
+    let running = theirs.try_wait().unwrap().is_none();
+    theirs.kill().unwrap();
+    theirs.wait().unwrap();
+    assert!(running, "the other session was still there");
+    assert!(
+        !first.0 && first.1.contains(&own.id().to_string()),
+        "{}",
+        first.1
+    );
+    assert!(second.0, "{}", second.1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_whose_environment_cannot_be_read_keeps_a_seat_from_being_removed() {
+    let e = setup_with("");
+    let mut session = session_on_b(&e);
     // `SEATWISE_PS_UNREADABLE=environment` stands for environments the system won't show.
     let blind = |args: &[&str]| {
         e.seat("", args)
@@ -12802,6 +12833,17 @@ impl FakeKuayle {
         let path = target.split('?').next().unwrap_or("");
         let base = "/api/workspaces/w";
         let rest = path.strip_prefix(base).unwrap_or("");
+        // Requests a test wants to fail, each once.
+        let asked = format!("{method} {rest}");
+        if let Some(fail) = s["fail"].as_array_mut()
+            && let Some(n) = fail.iter().position(|f| *f == *asked)
+        {
+            fail.remove(n);
+            return (
+                500,
+                serde_json::json!({"error": {"code": "INTERNAL", "message": "down"}}),
+            );
+        }
         let label_names = |s: &serde_json::Value, ids: &serde_json::Value| -> serde_json::Value {
             let ids: Vec<&str> = ids
                 .as_array()
@@ -14243,7 +14285,7 @@ fn a_desktop_app_on_another_account_than_the_command_line_is_told_once_a_session
     assert_eq!(seat_a_of(&e)["desktop_account"], "different");
     let t = text(&e.seat("", &["doctor"]).output().unwrap());
     assert!(
-        t.contains("seat 'a': the desktop app is signed in with another account"),
+        t.contains("seat 'a': the desktop app was signed in with another account"),
         "{t}"
     );
     let t = text(&e.seat("proj-a", &["check", "a"]).output().unwrap());
@@ -14345,11 +14387,11 @@ fn login_with_desktop_signs_in_both() {
     assert!(t.contains("sign in there with the same account"), "{t}");
     assert!(!ok(&login(&["login", "a"])).contains("ARGS=-n -a"));
 
-    // Already there: nothing to sign in to.
+    // There at its last prompt: said as that, with what to do if it has changed.
     ok(&desktop_prompt(&e, "acct-one", "s1"));
     let t = ok(&login(&["login", "a", "--desktop"]));
     assert!(
-        t.contains("same account") && !t.contains("sign in there"),
+        t.contains("same account") && t.contains("sign in there as"),
         "{t}"
     );
     // On another one: it has to be left first.
@@ -14375,4 +14417,675 @@ fn login_with_desktop_is_refused_before_anyone_signs_in() {
     let t = text(&out);
     assert!(!out.status.success(), "{t}");
     assert!(t.contains("no desktop app") && !t.contains("ARGS="), "{t}");
+}
+
+/// `seat vault set <args>` with `value` typed in.
+fn set_secret(e: &Env, args: &[&str], value: &str) {
+    use std::io::Write;
+    let mut child = e
+        .seat("", &[&["vault", "set"], args].concat())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{value}").unwrap();
+    ok(&child.wait_with_output().unwrap());
+}
+
+#[test]
+fn vault_pull_never_replaces_a_file_seatwise_didnt_write() {
+    let e = team_env();
+    reconfigure(
+        &e,
+        "[vault.REGION]",
+        "[vault.TOKEN]\nkind = \"secret\"\ngrant = [\"*\"]\n[vault.REGION]",
+    );
+    set_secret(&e, &["TOKEN"], "s3cret");
+    let file = e.home.join("proj-b/.env.local");
+    let pull = |args: &[&str]| {
+        let out = e
+            .seat("proj-b", &[&["vault", "pull"], args].concat())
+            .output()
+            .unwrap();
+        (out.status.success(), text(&out))
+    };
+    fs::write(&file, "MINE=1\n").unwrap();
+    let (done, t) = pull(&[]);
+    assert!(
+        !done && t.contains(".env.local") && t.contains("--force"),
+        "{t}"
+    );
+    assert_eq!(read(&file), "MINE=1\n");
+    // Going over it is a person's decision.
+    let out = e
+        .seat("proj-b", &["vault", "pull", "--force"])
+        .env("SEATWISE_SEAT", "b")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert_eq!(read(&file), "MINE=1\n");
+    let (done, t) = pull(&["--force"]);
+    assert!(done, "{t}");
+    assert!(read(&file).contains("REGION=us"));
+    // Its own file it refreshes, until someone adds to it.
+    reconfigure(&e, "b = \"us\"", "b = \"asia\"");
+    assert!(pull(&[]).0);
+    assert!(read(&file).contains("REGION=asia"));
+    let edited = read(&file) + "MINE=2\n";
+    fs::write(&file, &edited).unwrap();
+    assert!(!pull(&[]).0);
+    assert_eq!(read(&file), edited);
+    // Nor do pulled secrets go because placeholders are refreshed.
+    fs::remove_file(&file).unwrap();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(e.home.join("proj-b"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(e.home.join("proj-b/.gitignore"), ".env.local\n").unwrap();
+    let (done, t) = pull(&["--all"]);
+    assert!(done && read(&file).contains("s3cret"), "{t}");
+    let (done, t) = pull(&[]);
+    assert!(!done && t.contains("--all"), "{t}");
+    assert!(read(&file).contains("s3cret"));
+    assert!(pull(&["--all"]).0);
+}
+
+#[cfg(unix)]
+#[test]
+fn vault_pull_doesnt_write_through_a_link() {
+    let e = team_env();
+    fs::write(e.home.join("elsewhere/env"), "").unwrap();
+    std::os::unix::fs::symlink(
+        e.home.join("elsewhere/env"),
+        e.home.join("proj-b/.env.local"),
+    )
+    .unwrap();
+    for args in [&["vault", "pull"][..], &["vault", "pull", "--force"]] {
+        let out = e.seat("proj-b", args).output().unwrap();
+        assert!(
+            !out.status.success() && text(&out).contains("link"),
+            "{}",
+            text(&out)
+        );
+    }
+    assert_eq!(read(&e.home.join("elsewhere/env")), "");
+}
+
+#[test]
+fn a_new_seat_under_an_old_name_gets_nothing_of_the_old_one_unasked() {
+    let e = team_env();
+    reconfigure(
+        &e,
+        "[vault.REGION]",
+        "[vault.TOKEN]\nkind = \"secret\"\ngrant = [\"*\"]\n[vault.REGION]",
+    );
+    let index = e.home.join("data/vault/index.json");
+    let before = read(&e.config);
+    set_secret(&e, &["TOKEN", "--seat", "b"], "old");
+    set_secret(&e, &["TOKEN", "--scope", "b:proj-b:*"], "scoped");
+    set_secret(&e, &["TOKEN"], "shared");
+    let (_, err) = e.tool(
+        "a",
+        "send",
+        serde_json::json!({"to": "dev", "body": "for the old one"}),
+    );
+    assert!(!err);
+    // Removing the seat says and drops its secrets, those of its scopes too, and no others.
+    let t = ok(&e.seat("", &["remove", "b", "--yes"]).output().unwrap());
+    assert!(t.contains("TOKEN"), "{t}");
+    assert_eq!(read(&index).matches("TOKEN").count(), 1, "{}", read(&index));
+
+    // Its mail is still there: a new seat of that name isn't given it without a word.
+    let add = |args: &[&str]| {
+        let out = e
+            .seat(
+                "",
+                &[&["add", "b", "--config-dir", "~/.new-b"], args].concat(),
+            )
+            .output()
+            .unwrap();
+        (out.status.success(), text(&out))
+    };
+    let (done, t) = add(&[]);
+    assert!(
+        !done && t.contains("mail") && t.contains("--leftovers"),
+        "{t}"
+    );
+    assert!(!read(&e.config).contains(".new-b"));
+    let mail = e.home.join("data/team/mail/b");
+    assert!(mail.exists(), "nothing is lost by asking");
+    let (done, t) = add(&["--leftovers", "keep"]);
+    assert!(done && mail.exists(), "{t}");
+
+    // Secrets a seat left when it was taken out of the file by hand.
+    fs::write(&e.config, &before).unwrap();
+    set_secret(&e, &["TOKEN", "--seat", "b"], "old");
+    let c = read(&e.config).replace("name = \"b\"", "name = \"other\"");
+    let c = c.replace("\"b\"", "\"other\"");
+    fs::write(&e.config, c.replace("b = \"us\"", "other = \"us\"")).unwrap();
+    let (done, t) = add(&[]);
+    assert!(!done && t.contains("TOKEN"), "{t}");
+    let (done, t) = add(&["--leftovers", "drop"]);
+    assert!(done, "{t}");
+    assert!(!read(&index).contains("TOKEN@b"), "{}", read(&index));
+    assert!(!mail.exists(), "{t}");
+}
+
+#[test]
+fn doctor_fix_never_forgets_a_folder_it_cant_see() {
+    let e = setup_with("");
+    let gone = "[[folder]]\npath = \"~/on-a-drive\"\nowner = \"b\"\n[[folder]]\npath = \"nearby\"\nowner = \"b\"\n";
+    let c = read(&e.config) + gone;
+    fs::write(&e.config, c).unwrap();
+    fs::create_dir_all(e.home.join("nearby")).unwrap();
+    // A relative folder is one of the home folder's, wherever doctor runs.
+    let t = text(&e.seat("proj-a", &["doctor", "--fix"]).output().unwrap());
+    let after = read(&e.config);
+    assert!(
+        after.contains("~/on-a-drive") && after.contains("\"nearby\""),
+        "{after}"
+    );
+    assert!(t.contains("~/on-a-drive") && t.contains("unlink"), "{t}");
+    assert!(!t.contains("folder nearby"), "{t}");
+    let t = ok(&e.seat("proj-a", &["unlink", "--missing"]).output().unwrap());
+    assert!(t.contains("~/on-a-drive") && !t.contains("nearby"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cant_be_looked_at_isnt_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = setup_with("");
+    let up = e.home.join("shut");
+    fs::create_dir_all(up.join("in")).unwrap();
+    let c = read(&e.config) + "[[folder]]\npath = \"~/shut/in\"\nowner = \"b\"\n";
+    fs::write(&e.config, c).unwrap();
+    let mode = |m| fs::set_permissions(&up, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let out = e.seat("", &["unlink", "--missing"]).output().unwrap();
+    mode(0o755);
+    assert!(read(&e.config).contains("~/shut/in"), "{}", text(&out));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shared_file_doesnt_reach_another_seat_through_a_link() {
+    use std::os::unix::fs::symlink;
+    for (to, ends) in [
+        (".seat-a/skills/s", "SKILL.md"),
+        ("proj-a/notes", "SKILL.md"),
+    ] {
+        let e = setup_with("");
+        fs::create_dir_all(e.home.join("shared/skills/s")).unwrap();
+        fs::write(e.home.join("shared/skills/s/SKILL.md"), "SHARED").unwrap();
+        fs::create_dir_all(e.home.join(to)).unwrap();
+        fs::write(e.home.join(to).join(ends), "a's own").unwrap();
+        fs::create_dir_all(e.home.join(".seat-b/skills")).unwrap();
+        symlink(e.home.join(to), e.home.join(".seat-b/skills/s")).unwrap();
+        reconfigure(
+            &e,
+            "org_uuid = \"org-b\"",
+            "org_uuid = \"org-b\"\n        share = [\"skills\"]",
+        );
+        let t = text(&e.seat("", &["team", "sync"]).output().unwrap());
+        assert_eq!(read(&e.home.join(to).join(ends)), "a's own", "{t}");
+        assert!(t.contains("leads to"), "{t}");
+        // A link whose end isn't there yet would be written through all the same.
+        fs::remove_file(e.home.join(".seat-b/skills/s")).unwrap();
+        fs::create_dir_all(e.home.join(".seat-b/skills/s")).unwrap();
+        symlink(
+            e.home.join(to).join("new.md"),
+            e.home.join(".seat-b/skills/s/SKILL.md"),
+        )
+        .unwrap();
+        let t = text(&e.seat("", &["team", "sync"]).output().unwrap());
+        assert!(!e.home.join(to).join("new.md").exists(), "{t}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shared_file_still_follows_a_link_to_a_folder_of_your_own() {
+    let e = setup_with("");
+    fs::create_dir_all(e.home.join("shared/skills/s")).unwrap();
+    fs::write(e.home.join("shared/skills/s/SKILL.md"), "SHARED").unwrap();
+    fs::create_dir_all(e.home.join("dotfiles/skills")).unwrap();
+    std::os::unix::fs::symlink(
+        e.home.join("dotfiles/skills"),
+        e.home.join(".seat-b/skills"),
+    )
+    .unwrap();
+    reconfigure(
+        &e,
+        "org_uuid = \"org-b\"",
+        "org_uuid = \"org-b\"\n        share = [\"skills\"]",
+    );
+    let t = text(&e.seat("", &["team", "sync"]).output().unwrap());
+    assert_eq!(
+        read(&e.home.join("dotfiles/skills/s/SKILL.md")),
+        "SHARED",
+        "{t}"
+    );
+}
+
+/// [`desktop_prompt`] where the app leaves out what `without` names.
+fn desktop_prompt_without(e: &Env, account: &str, without: &[&str], dir: &str) -> Output {
+    use std::io::Write;
+    let mut cmd = e.seat(dir, &["hook", "prompt", "a"]);
+    cmd.env("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
+        .env("SEATWISE_SEAT", "a")
+        .env("CLAUDE_CODE_ACCOUNT_UUID", account)
+        .env("CLAUDE_CODE_ORGANIZATION_UUID", "org-a")
+        .env("CLAUDE_CODE_USER_EMAIL", format!("{account}@example.com"));
+    for k in without {
+        cmd.env_remove(k);
+    }
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"session_id":"s1","prompt":"hi"}"#)
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_pin_is_held_against_the_apps_own_account_and_never_assumed() {
+    let e = setup();
+    reconfigure(
+        &e,
+        "org_uuid = \"org-a\"",
+        "org_uuid = \"org-a\"\nemail = \"acct-one@example.com\"",
+    );
+    command_line_account(&e, "acct-one");
+    let ask = |account: &str, without: &[&str]| {
+        let out = desktop_prompt_without(&e, account, without, "proj-a");
+        (out.status.code(), text(&out))
+    };
+    const EMAIL: &str = "CLAUDE_CODE_USER_EMAIL";
+    // Without an email the command line's says nothing about another account in the app.
+    let (code, t) = ask("acct-two", &[EMAIL]);
+    assert_eq!(code, Some(2), "{t}");
+    assert!(t.contains("desktop app") && !t.contains("acct-"), "{t}");
+    let (code, t) = ask("acct-one", &[EMAIL, "CLAUDE_CODE_ACCOUNT_UUID"]);
+    assert_eq!(code, Some(2), "{t}");
+    let (code, t) = ask("acct-one", &["CLAUDE_CODE_ORGANIZATION_UUID"]);
+    assert_eq!(code, Some(2), "{t}");
+    // The same account by its id is the same email.
+    let (code, t) = ask("acct-one", &[EMAIL]);
+    assert_eq!(code, Some(0), "{t}");
+    // The app is right and the command line isn't: that is said, not held against the app's session.
+    command_line_account(&e, "acct-two");
+    let (code, t) = ask("acct-one", &[]);
+    assert_eq!(code, Some(0), "{t}");
+    assert!(t.contains("another account"), "{t}");
+}
+
+#[test]
+fn a_desktop_login_is_told_as_what_was_seen_and_when() {
+    let e = setup();
+    command_line_account(&e, "acct-one");
+    ok(&desktop_prompt(&e, "acct-one", "s1"));
+    let seat = seat_a_of(&e);
+    assert_eq!(seat["desktop_account"], "same");
+    assert!(seat["desktop_account_seen"].as_u64().unwrap() > 1_700_000_000);
+    let t = text(&e.seat("proj-a", &["check", "a"]).output().unwrap());
+    assert!(t.contains("at its last prompt"), "{t}");
+    // Someone else can have signed in there since.
+    let t = ok(&e
+        .seat("", &["login", "a", "--desktop"])
+        .env("SEATWISE_OPEN", &e.fake_claude)
+        .output()
+        .unwrap());
+    assert!(!t.contains("nothing to sign in to"), "{t}");
+    assert!(
+        t.contains("at its last prompt") && t.contains("Code tab"),
+        "{t}"
+    );
+    ok(&desktop_prompt(&e, "acct-two", "s1"));
+    let t = text(&e.seat("proj-a", &["check", "a"]).output().unwrap());
+    assert!(!t.contains("signs both in"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_was_seen_of_a_desktop_login_isnt_the_next_data_folders() {
+    let e = setup();
+    command_line_account(&e, "acct-one");
+    ok(&desktop_prompt(&e, "acct-one", "s1"));
+    let data = e.home.join("Library/Application Support/Claude-a");
+    // Moved, not deleted: a freed folder number may be given out again at once.
+    fs::rename(&data, e.home.join("old-data")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    assert_eq!(seat_a_of(&e)["desktop_account"], "unknown");
+}
+
+#[test]
+fn a_desktop_warning_is_told_once_to_each_session_that_can_hear_it() {
+    let e = setup();
+    command_line_account(&e, "acct-one");
+    let told = |s: &str| ok(&desktop_prompt(&e, "acct-two", s)).contains("another account");
+    assert!(told("s1"));
+    assert!(told("s2"));
+    assert!(!told("s1"), "s1 knows, whoever asked in between");
+    // Refused for its folder, a session hears of that alone; the account comes with the next prompt.
+    let e = setup();
+    command_line_account(&e, "acct-one");
+    fs::create_dir_all(e.home.join("Library/Application Support/Claude-a")).unwrap();
+    let t = desktop_prompt_without(&e, "acct-two", &[], "proj-b");
+    assert_eq!(t.status.code(), Some(2), "{}", text(&t));
+    let t = desktop_prompt_without(&e, "acct-two", &[], "proj-a");
+    assert!(text(&t).contains("another account"), "{}", text(&t));
+}
+
+#[test]
+fn a_desktop_data_folder_two_seats_share_is_said_and_not_opened() {
+    let shared = format!("~/{APP_DATA}/Claude-b");
+    let e = desktop_env(Some(&shared), "");
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(
+        t.lines()
+            .any(|l| l.contains("'a'") && l.contains("'b'") && l.contains("data folder")),
+        "{t}"
+    );
+    for seat in ["a", "b"] {
+        let out = e
+            .seat("", &["desktop", seat])
+            .env("SEATWISE_OPEN", &e.fake_claude)
+            .output()
+            .unwrap();
+        let t = text(&out);
+        assert!(
+            !out.status.success() && t.contains("data folder") && !t.contains("ARGS="),
+            "{t}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn purge_keeps_a_project_inside_the_seats_desktop_data() {
+    let e = setup_with("");
+    let project = e.home.join("Library/Application Support/Claude-b/work");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("mine"), "x").unwrap();
+    let c = read(&e.config)
+        + &format!("[[folder]]\npath = \"~/{APP_DATA}/Claude-b/work\"\nowner = \"b\"\n");
+    fs::write(&e.config, c).unwrap();
+    let out = e
+        .seat("", &["remove", "b", "--purge", "--yes"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(project.join("mine").exists(), "{}", text(&out));
+    // The app's own scratch workspaces are its data, whether or not an entry names them.
+    reconfigure(&e, "Claude-b/work", "Claude-b/scratch-workspaces");
+    fs::remove_dir_all(&project).unwrap();
+    fs::create_dir_all(e.home.join(APP_DATA).join("Claude-b/scratch-workspaces")).unwrap();
+    ok(&e
+        .seat("", &["remove", "b", "--purge", "--yes"])
+        .output()
+        .unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn purge_keeps_a_link_another_seat_is_reached_through() {
+    let e = setup_with("");
+    fs::create_dir_all(e.home.join("accounts/a")).unwrap();
+    std::os::unix::fs::symlink(e.home.join("accounts"), e.home.join(".seat-b/via")).unwrap();
+    reconfigure(&e, "\"~/.seat-a\"", "\"~/.seat-b/via/a\"");
+    let out = e
+        .seat("", &["remove", "b", "--purge", "--yes"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(e.home.join(".seat-b/via").exists());
+}
+
+/// A team whose tasks are `kuayle`'s issues.
+#[cfg(unix)]
+fn kuayle_team(kuayle: &FakeKuayle) -> Env {
+    let e = team_env();
+    let cfg = read(&e.config);
+    fs::write(
+        &e.config,
+        format!(
+            "[tasks]\nstore = \"kuayle\"\nurl = \"{}\"\nworkspace = \"w\"\nteam = \"SW\"\ntoken = \"KUAYLE_TOKEN\"\n{cfg}\n[vault.KUAYLE_TOKEN]\n",
+            kuayle.url
+        ),
+    )
+    .unwrap();
+    set_secret(&e, &["KUAYLE_TOKEN"], "kuayle_pat_test");
+    e
+}
+
+/// An open issue for the dev role that people made in Kuayle.
+#[cfg(unix)]
+fn issue_by_hand(kuayle: &FakeKuayle, id: &str) {
+    let mut s = kuayle.state.lock().unwrap();
+    s["issues"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": format!("i-{id}"), "identifier": id, "title": "from the board", "description": "people wrote it",
+        "team_id": "team-1", "status_info": FakeKuayle::status("unstarted"),
+        "labels": [{"id": "lb-to:dev", "name": "to:dev"}],
+        "created_at": "2026-12-09T11:00:00Z", "updated_at": "2026-12-09T11:00:00Z"
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kuayle_token_only_leaves_the_computer_encrypted() {
+    let kuayle = FakeKuayle::start();
+    let e = kuayle_team(&kuayle);
+    for url in [
+        "http://kuayle.invalid",
+        "http://127.0.0.1.invalid",
+        "http://127.0.0.1@kuayle.invalid",
+    ] {
+        let c = read(&e.config).replace(&kuayle.url, url);
+        let kept = read(&e.config);
+        fs::write(&e.config, c).unwrap();
+        let out = e.seat("", &["team", "tasks"]).output().unwrap();
+        let t = text(&out);
+        assert!(!out.status.success() && t.contains("https"), "{url}: {t}");
+        // Only the tasks wait for it: the seats go on.
+        ok(&e.seat("", &["list"]).output().unwrap());
+        fs::write(&e.config, kept).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_result_kuayle_didnt_take_is_not_lost() {
+    let kuayle = FakeKuayle::start();
+    let e = kuayle_team(&kuayle);
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "build", "body": "x", "then": ["lead"]}),
+    );
+    assert!(!err, "{said}");
+    let id = task_id(&said);
+    e.tool("b", "task", serde_json::json!({"action": "next"}));
+    let finish = || {
+        e.tool(
+            "b",
+            "task",
+            serde_json::json!({"action": "done", "id": id, "result": "built in out/"}),
+        )
+    };
+    let next_steps = || {
+        let s = kuayle.state.lock().unwrap();
+        s["issues"].as_array().unwrap().len() - 1
+    };
+    // The comment, the status and the next step can each fail; asked again, it goes on from there.
+    for (n, fail) in [
+        "POST /issues/SW-1/comments",
+        "PATCH /issues/SW-1",
+        "POST /issues",
+    ]
+    .iter()
+    .enumerate()
+    {
+        kuayle.state.lock().unwrap()["fail"] = serde_json::json!([fail]);
+        let (said, err) = finish();
+        assert!(err, "{fail}: {said}");
+        if n < 2 {
+            assert_eq!(
+                kuayle.issue("SW-1")["status_info"]["category"],
+                "started",
+                "{fail}"
+            );
+        }
+        assert_eq!(next_steps(), 0, "{fail}");
+    }
+    let (said, err) = finish();
+    assert!(!err, "{said}");
+    assert_eq!(kuayle.issue("SW-1")["status_info"]["category"], "completed");
+    let comments = kuayle.state.lock().unwrap()["comments"].to_string();
+    assert_eq!(comments.matches("built in out/").count(), 1, "{comments}");
+    assert_eq!(next_steps(), 1);
+    // Finished is finished.
+    assert!(finish().1);
+    assert_eq!(next_steps(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn another_kuayle_board_shares_no_tasks_with_the_one_before() {
+    let first = FakeKuayle::start();
+    let e = kuayle_team(&first);
+    let project = p(&e.home.join("proj-b"));
+    let (said, err) = e.tool(
+        "a",
+        "task",
+        serde_json::json!({"action": "new", "to": "dev", "title": "ours", "body": "x", "project": project}),
+    );
+    assert!(!err, "{said}");
+    issue_by_hand(&first, "SW-9");
+    let claim = |id: &str| {
+        e.tool(
+            "b",
+            "task",
+            serde_json::json!({"action": "claim", "id": id}),
+        )
+    };
+    assert!(!claim("SW-9").1);
+    let old = read(&e.home.join("data/team/tasks/SW-9.json"));
+
+    let second = FakeKuayle::start();
+    issue_by_hand(&second, "SW-1");
+    issue_by_hand(&second, "SW-9");
+    let c = read(&e.config).replace(&first.url, &second.url);
+    fs::write(&e.config, c).unwrap();
+    let out = ok(&e
+        .seat("", &["team", "tasks", "--all", "--json"])
+        .output()
+        .unwrap());
+    assert!(!out.contains("proj-b") && !out.contains("ours"), "{out}");
+    // It is still called what people call it, and the old board's record stays.
+    let (said, err) = claim("SW-9");
+    assert!(!err, "{said}");
+    assert_eq!(second.issue("SW-9")["status_info"]["category"], "started");
+    assert_eq!(read(&e.home.join("data/team/tasks/SW-9.json")), old);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_made_in_kuayle_gets_a_worktree_too() {
+    let kuayle = FakeKuayle::start();
+    let e = kuayle_team(&kuayle);
+    repo_at(&e.home.join("proj-b"));
+    issue_by_hand(&kuayle, "SW-9");
+    // The seat's first folder is the nested one.
+    fs::remove_dir_all(e.home.join("proj-a/nested")).unwrap();
+    let t = text(
+        &e.seat("", &["team", "work", "b", "--once", "--worktree"])
+            .output()
+            .unwrap(),
+    );
+    assert!(!t.contains("not a task id"), "{t}");
+    assert!(t.contains("branch seat/t-SW-9"), "{t}");
+}
+
+#[test]
+fn a_session_move_that_fails_leaves_nothing_behind() {
+    let e = session_env();
+    // The record can be read, but not locked.
+    fs::create_dir_all(e.home.join("data/sessions/moved.json.lock")).unwrap();
+    let out = e
+        .seat("", &["session", "move", SID, "--to", "c"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let left: Vec<_> = fs::read_dir(e.home.join(".seat-c/projects/-the-project"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|f| f.file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn clean_project_leaves_a_list_it_doesnt_understand() {
+    let e = setup();
+    let local = e.home.join("old/.claude/settings.local.json");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let before = r#"{"permissions":{"allow":["Bash(ls -la)",{"tool":"Read"}]}}"#;
+    fs::write(&local, before).unwrap();
+    let out = e
+        .seat("", &["clean", "--project", "~/old", "--apply", "--yes"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert_eq!(read(&local), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_handoff_without_its_state_is_not_an_open_one() {
+    let e = setup();
+    repo(&e);
+    let (id, _) = handoff(&e, "half restored", &[]);
+    fs::remove_file(e.home.join(format!("data/handoff/{id}/status.json"))).unwrap();
+    let out = e
+        .seat("proj-a", &["run", "a", "--handoff", &id])
+        .output()
+        .unwrap();
+    let t = text(&out);
+    assert!(!out.status.success() && !t.contains("ARGS="), "{t}");
+    assert!(t.contains("status.json"), "{t}");
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(t.contains("status.json"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repository_that_cant_be_looked_through_gets_no_worktree() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = team_env();
+    let project = e.home.join("proj-b");
+    repo_at(&project);
+    let c = "enforcement = \"strict\"\n".to_string() + &read(&e.config);
+    fs::write(&e.config, c).unwrap();
+    let shut = project.join(".git/objects/shut");
+    fs::create_dir_all(&shut).unwrap();
+    let mode = |m| fs::set_permissions(&shut, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let (_, task, said) = work_in(&e, "b", &project, &["--worktree"]);
+    mode(0o755);
+    assert_eq!(task["status"], "failed", "{said}");
+    assert!(said.contains("can't be read"), "{said}");
 }

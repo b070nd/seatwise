@@ -621,12 +621,13 @@ pub fn move_to(cfg: &Config, id: &str, from: Option<&str>, to: &str, force: bool
         copy_new(&transcript, &staged)?;
         let worked = worked_in(&staged, &copies)?;
         let overridden = check(&worked)?;
+        // Whatever can still fail comes before the first file is put in place, or takes it out again.
+        let _lock = store::lock(&record)?;
+        let mut list = arrivals(cfg)?;
         if !extras.is_empty() {
             std::fs::rename(&staged_beside, &target_beside)?;
         }
         // Recorded before the transcript is published: a move that is resumable is always on record.
-        let _lock = store::lock(&record)?;
-        let mut list = arrivals(cfg)?;
         let before = list.clone();
         list.retain(|a| !(a.id == found.id && a.to == to.name));
         list.push(Arrived {

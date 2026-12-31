@@ -199,7 +199,7 @@ pub fn parse_label(cfg: &Config, text: &str) -> Result<Parts> {
             .find(|f| {
                 project_name(cfg, &f.path) == project
                     || f.path == project
-                    || paths::expand(&f.path) == want
+                    || paths::from_home(&f.path) == want
             })
             .ok_or_else(|| {
                 UserError::not_found(format!("no project '{project}': it is a configured folder"))
@@ -469,9 +469,35 @@ pub fn render_dotenv(pairs: &[(String, String)]) -> String {
     out
 }
 
+/// What `seat vault pull` last wrote, by file: how it knows its own file from one of the user's.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct Pulled {
+    digest: String,
+    /// With secrets in it.
+    all: bool,
+}
+
+fn pulled_file() -> PathBuf {
+    vault_dir().join("pulled.json")
+}
+
+fn digest(data: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// `seat vault pull`: the values a project's sessions get, as its `.env.local`. Placeholders only, unless `all`,
-/// which writes secrets in plain text and so needs git to ignore the file. Returns the file and how many it holds.
-pub fn pull(cfg: &Config, dir: &std::path::Path, all: bool) -> Result<(PathBuf, usize)> {
+/// which writes secrets in plain text and so needs git to ignore the file. A file seatwise didn't write, or that was
+/// changed since, is replaced only with `force`. Returns the file and how many it holds.
+pub fn pull(
+    cfg: &Config,
+    dir: &std::path::Path,
+    all: bool,
+    force: bool,
+) -> Result<(PathBuf, usize)> {
     let at = crate::folders::normalize(dir, &paths::home());
     let folder = crate::folders::folder_of(cfg, &at).ok_or_else(|| {
         let e = UserError::new(format!(
@@ -493,7 +519,7 @@ pub fn pull(cfg: &Config, dir: &std::path::Path, all: bool) -> Result<(PathBuf, 
             folder.path
         )));
     };
-    let root = paths::expand(&folder.path);
+    let root = paths::from_home(&folder.path);
     let file = root.join(".env.local");
     if all {
         let ignored = std::process::Command::new("git")
@@ -529,6 +555,52 @@ pub fn pull(cfg: &Config, dir: &std::path::Path, all: bool) -> Result<(PathBuf, 
         env_of(folder)
     );
     let body = head + &render_dotenv(&pairs);
+    if paths::is_link(&file) {
+        bail!(
+            UserError::new(format!(
+                "{} is a link, and what it leads to isn't the project's file to replace",
+                paths::contract(&file)
+            ))
+            .resolution("Replace the link with a file of its own, or remove it, then pull again")
+        );
+    }
+    let record = pulled_file();
+    let _held = store::lock(&record)?;
+    let mut pulled: BTreeMap<String, Pulled> = store::read_json(&record)?.unwrap_or_default();
+    let key = crate::folders::key_string(&file);
+    if let Some(there) = store::read(&file)?
+        && !force
+        && there != body.as_bytes()
+    {
+        match pulled.get(&key).filter(|p| p.digest == digest(&there)) {
+            None => bail!(
+                UserError::new(format!(
+                    "{} is there and isn't as seatwise last wrote it, so it was left alone",
+                    paths::contract(&file)
+                ))
+                .resolution(
+                    "Move what is yours in it elsewhere, or replace it: seat vault pull --force"
+                )
+            ),
+            Some(p) if p.all && !all => bail!(
+                UserError::new(format!(
+                    "{} was pulled with --all; pulling without it would take the secrets out",
+                    paths::contract(&file)
+                ))
+                .resolution("Refresh it with --all, or replace it: seat vault pull --force")
+            ),
+            Some(_) => {}
+        }
+    }
+    // On record first: stopped in between, its own file is taken for the user's, never the other way round.
+    pulled.insert(
+        key,
+        Pulled {
+            digest: digest(body.as_bytes()),
+            all,
+        },
+    );
+    store::write_json(&record, &pulled)?;
     if all {
         store::write_private(&file, body)?;
     } else {
@@ -686,6 +758,24 @@ pub fn forget(name: &str, seat: Option<&str>) -> Result<bool> {
     idx.retain(|a| *a != acct);
     save_index(idx)?;
     Ok(true)
+}
+
+/// The secrets with a value held by one of `holders` (seats, or scope references), each with its holder.
+pub fn secrets_of(holders: &[String]) -> Result<Vec<(String, String)>> {
+    Ok(index()?
+        .iter()
+        .filter_map(|a| a.split_once('@'))
+        .filter(|(_, h)| holders.iter().any(|x| x == h))
+        .map(|(n, h)| (n.to_string(), h.to_string()))
+        .collect())
+}
+
+/// Drop every secret value one of `holders` has: a seat that comes later under the same name is another one.
+pub fn forget_all(holders: &[String]) -> Result<()> {
+    for (name, holder) in secrets_of(holders)? {
+        forget(&name, Some(&holder))?;
+    }
+    Ok(())
 }
 
 /// Where a seat's value of an entry comes from.

@@ -59,6 +59,14 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
    removal of an old plugin still went over them. Find every path to the same file, and for a deletion everything that
    can lie inside the folder: other seats, repositories, links.
 
+11. **Is a name the thing?** A new seat got the secrets and mail of an earlier one of its name; `SW-1` on another board
+   took over the folder of the first `SW-1`; a data folder made anew passed for the old one. Record what tells two
+   things of one name apart, or ask.
+12. **Is it gone, or can't it be seen from here?** `seat doctor --fix` forgot the folders of a drive that wasn't plugged
+   in. What only looks gone is reported, and removed when a person says so.
+13. **Which step comes last?** An issue was marked done before its result was posted, and then nothing could post it. Do
+   last what closes the way back, and write down each step the other side took.
+
 ### How to look when nobody says where
 
 Review diffs, and also, before a release or when asked to audit, sweep the whole codebase by assumption:
@@ -93,6 +101,7 @@ states, who moves it, and how it gets out of each one.
 | Machine | States | Where |
 |---|---|---|
 | Task | open → claimed → done, failed or cancelled; with `[tasks] store = "kuayle"` the status is the issue's (failed: cancelled + label `failed`), the claim's processes stay local. A claim whose processes (with no record: its seat's tool servers) are gone → failed and lost, when the board is next read; the seat that lost it may claim it again until someone reopens, reassigns or cancels it | `board`, `team`, `kuayle` |
+| Finishing a task in Kuayle | claimed → result posted, on record here → issue moved → next step due → next step on the board; a failure leaves it at the last one, and finishing again goes on | `board::save_task`, `team::finish` |
 | Task worktree | none → made → committed or left → removed | `worktree`, `commit` |
 | Mail | new → read, by moving the file once the answer carrying it is written out | `board::mark_read`, `mcp` |
 | Presence | beating, or silent past the limit | `board`, `mcp` |
@@ -103,6 +112,7 @@ states, who moves it, and how it gets out of each one.
 | Hooks | missing, current, stale, or unknown while the settings file can't be read | `claude`, `settings` |
 | Team and connector wiring | current, missing, stale, extra or taken | `wiring` |
 | Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since | `sandbox`, `settings::own` |
+| Pulled `.env.local` | none → as seatwise wrote it (digest on record, with or without secrets) → changed or foreign, which only `--force` replaces | `vault::pull` |
 | Vault grant | placeholder → stored → granted → wired | `vault`, `wiring` |
 | Vault scope | none → made by the first value set for it → dropped, with its values in the config, when its seat is removed or its project unlinked | `vault`, `edit` |
 | Config settling | written → each seat brought in line by one list; a start (`seat run`, the desktop app) runs the same list and refuses a strict seat whose hooks can't be put back, or a seat without its sandbox | `intent::line_up` |
@@ -111,11 +121,11 @@ states, who moves it, and how it gets out of each one.
 | Settings snapshot | taken → drifted → restored or accepted | `sync` |
 | Session move | listed → staged → recorded → in the other seat → resumed by `seat session resume`; the record is pruned at the next move once the seat or its copy is gone (damaged: nothing moves or resumes) | `session`, `start` |
 | Callback comments | edited → asked for → given | `comments` |
-| Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged → the other seats settled | `edit`, `remove`, `intent::transact_then` |
+| Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged; its secrets deleted → the other seats settled. Mail and handoffs of its name stay until `seat add` asks about them | `edit`, `remove`, `intent::transact_then` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install` writes over the third | `skills` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
-| Desktop login | no app data → not known → same or different, kept by the prompt hook of the app's sessions and compared with the command line's account of now; not known again once the data folder changes; removed with its seat | `desktop::login` |
+| Desktop login | no app data → not known → same or different, kept by the prompt hook of the app's sessions and compared with the command line's account of now; not known again once the data folder changes or is made anew, or when two seats have one; the sessions told of a difference are on record; removed with its seat | `desktop::login` |
 | Desktop update | staged → noted → all quit → one runs alone → updated → others restarted, note removed. Killed on the way: the note stays until `--update --yes` has started what is closed | `desktop::update` |
 | Shim and shared copies | absent, current or out of date | `shim`, `share` |
 | Start check and sentinel | result cached or stamped → fresh → due | `check`, `sentinel` |
@@ -123,13 +133,18 @@ states, who moves it, and how it gets out of each one.
 
 ### Known holes
 
-Open as of 2026-12-05. Remove a line only with the fix and its test.
+Open as of 2026-12-31. Remove a line only with the fix and its test.
 
 - A claim stays with a session that is open but forgot it. It is reminded on every call (inbox and footer), but that it
   then acts on it has not been seen in a live session; nothing else can tell a forgetful session from a busy one. A claim with no record of its processes stays while any tool
   server of its seat runs, even a different session's.
-- A secret's value held by a removed seat or a dropped vault scope stays in the keychain (or the vault's file):
-  `seat remove` and `seat unlink` change the config only. Nothing reads it any more, but nothing deletes it either.
+- `seat unlink` changes the config only: a secret of a project's scope that goes with it stays in the keychain (or the
+  vault's file), and a scope of the same name would find it again.
+- Only `seat add` asks about what an earlier seat of a name left. A seat put into the config by hand, by `seat init` or
+  by `seat team quickstart` gets it unasked.
+- Records of Kuayle tasks from before boards were kept (0.21.1 and earlier) count as the board's that is set now.
+- That the desktop app tells its sessions its email and organization in every version isn't known. If one doesn't, a
+  seat with that pinned is refused there (`strict`).
 - Kuayle as the task store is tested against a fake server built from its OpenAPI document (v0.2.40), not a live
   instance; two seats claiming one issue at the same moment are kept apart by the local lock only, so seats on two
   computers can both claim it.

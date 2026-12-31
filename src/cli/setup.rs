@@ -173,6 +173,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             aliases,
             from,
             agent,
+            leftovers,
         } => {
             let agent = match agent.as_str() {
                 "claude" => seatwise::config::Agent::Claude,
@@ -187,6 +188,21 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 Some(d) => d,
                 None => format!("~/{}-{name}", agent.default_dir()),
             };
+            // Only the name ties these to a seat, and an earlier one may have been another account's.
+            let left = seatwise::remove::leftovers(&name)?;
+            let taken = Config::load().is_ok_and(|c| c.seat_named(&name).is_ok());
+            if !left.is_empty() && !taken && leftovers.is_none() {
+                bail!(
+                    seatwise::error::UserError::new(format!(
+                        "an earlier seat '{name}' left {}, which a new seat of that name would get",
+                        left.text()
+                    ))
+                    .resolution(
+                        "Take another name, or say what happens to them: --leftovers keep, or --leftovers drop \
+                         (deletes them)"
+                    )
+                );
+            }
             // Before the config is written: settling the seats creates the folder and its settings.
             let folder = paths::from_home(&dir);
             let existed = folder.is_dir();
@@ -203,6 +219,15 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 };
                 Ok((cfg, source))
             })?;
+            // After the config: a seat that is refused must not have cost anything.
+            if !left.is_empty() {
+                if leftovers.as_deref() == Some("drop") {
+                    left.drop_all()?;
+                    outln!("deleted from the earlier seat '{name}': {}", left.text());
+                } else {
+                    outln!("kept from the earlier seat '{name}': {}", left.text());
+                }
+            }
             let seat = cfg.seat(&name).expect("just added");
             std::fs::create_dir_all(seat.config_dir())?;
             outln!(
@@ -263,6 +288,19 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             let plan = seatwise::remove::plan(&cfg, &seat);
             for line in plan.lines(purge) {
                 outln!("{line}");
+            }
+            let holders = seatwise::remove::holders_gone(&cfg, &plan, &seat)?;
+            let mut secrets: Vec<String> = seatwise::vault::secrets_of(&holders)?
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect();
+            secrets.sort();
+            secrets.dedup();
+            if !secrets.is_empty() {
+                outln!(
+                    "  deleted: its own values of secrets: {} (cannot be undone)",
+                    secrets.join(", ")
+                );
             }
             if !dry_run {
                 by_a_person("removing a seat")?;
@@ -334,6 +372,9 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     outln!("seat '{}' removed", seat.name);
                     if let Err(e) = seatwise::desktop::login::forget(&seat.name) {
                         outln!("{e:#}");
+                    }
+                    if let Err(e) = seatwise::vault::forget_all(&holders) {
+                        outln!("its values of secrets are still stored: {e:#}");
                     }
                     if !purge || plan.default_location {
                         for note in seatwise::remove::detach(after, &seat, &exe) {
@@ -661,11 +702,15 @@ fn login_desktop(name: &str, exe: &std::path::Path) -> Result<()> {
     let who = st.account_label();
     let then = "Then send a prompt in its Code tab: seat compares the two accounts there";
     match st.desktop {
-        Some(Match::Same) => {
-            outln!("the desktop app is on the same account, nothing to sign in to")
-        }
-        Some(Match::Different) => outln!(
-            "the desktop app was last seen on another account. Sign out there, then sign in as {who}. {then}"
+        // What was seen then. Nobody but the app knows who is signed in there now.
+        Some(d @ Match::Same(_)) => outln!(
+            "the desktop app {}. If it asks, or shows another account, sign in there as {who}. {then}",
+            d.text(seat)
+        ),
+        Some(Match::Different(at)) => outln!(
+            "the desktop app was on another account at its last prompt ({}). Sign out there, then sign in as {who}. \
+             {then}",
+            seatwise::board::ago(at)
         ),
         _ => outln!("if it asks, sign in there with the same account: {who}. {then}"),
     }

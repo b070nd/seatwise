@@ -199,7 +199,7 @@ impl Pane for Projects {
                 c.cfg
                     .folders
                     .iter()
-                    .find(|f| paths::expand(&f.path) == folder)
+                    .find(|f| paths::from_home(&f.path) == folder)
                     .map_or(crate::vault::DEFAULT_ENV, crate::vault::env_of)
                     .to_string(),
                 crate::vault::environments(c.cfg).into_iter().map(|env| {

@@ -253,11 +253,11 @@ fn folder(c: &Context) -> (Status, String) {
 /// The account check, with the desktop app's own login when the seat has one.
 fn with_desktop(c: &Context, (status, detail): (Status, String)) -> (Status, String) {
     let account = claude::account(c.seat).ok().flatten();
-    match crate::desktop::login::state(c.seat, account.as_ref()) {
+    match crate::desktop::login::state(c.cfg, c.seat, account.as_ref()) {
         // Signed out or unreadable is the news then.
         Some(d) if account.is_some() => {
             let status = match (&d, status) {
-                (Match::Different, Status::Ok) => Status::Warn,
+                (Match::Different(_), Status::Ok) => Status::Warn,
                 (_, s) => s,
             };
             (
@@ -323,7 +323,10 @@ fn login(c: &Context) -> (Status, String) {
     match claude::account(c.seat) {
         Ok(None) => (
             Status::Warn,
-            format!("never signed in (`seat login {}`)", c.seat.name),
+            format!(
+                "no login and no account on record (`seat login {}`)",
+                c.seat.name
+            ),
         ),
         // An account on record, or a state file that can't say: either way there is no login to use.
         Ok(Some(_)) | Err(_) => (

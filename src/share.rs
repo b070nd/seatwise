@@ -34,9 +34,28 @@ pub fn copy_tree(src: &Path, dst: &Path) -> Result<usize> {
 }
 
 /// [`copy_tree`] into a seat's folder, refused when a link in there would take a file to the seat's login, history or
-/// guard hooks.
-pub fn copy_to_seat(seat: &Seat, src: &Path, dst: &Path) -> Result<usize> {
-    let place = |p: &Path| folders::key(&folders::normalize(p, &crate::paths::home()));
+/// guard hooks, or to what isn't the seat's: another seat's folders, one closed to every seat, seatwise's own files.
+pub fn copy_to_seat(cfg: &Config, seat: &Seat, src: &Path, dst: &Path) -> Result<usize> {
+    let real = |p: &Path| folders::normalize(p, &crate::paths::home());
+    let place = |p: &Path| folders::key(&real(p));
+    let base = place(&seat.config_dir());
+    let mut foreign = vec![
+        (
+            "seatwise's own files".to_string(),
+            place(&crate::paths::data_dir()),
+        ),
+        (
+            "seatwise's own files".to_string(),
+            place(&crate::paths::config_file()),
+        ),
+    ];
+    for s in cfg.seats.iter().filter(|s| s.name != seat.name) {
+        foreign.push((format!("seat '{}'", s.name), place(&s.config_dir())));
+        if s.agent == crate::config::Agent::Claude {
+            let data = crate::desktop::data_dir_or_default(s);
+            foreign.push((format!("seat '{}'", s.name), place(&data)));
+        }
+    }
     let own: Vec<_> = crate::config::NOT_SHAREABLE
         .iter()
         .map(|n| (n, place(&seat.config_dir().join(n))))
@@ -49,7 +68,31 @@ pub fn copy_to_seat(seat: &Seat, src: &Path, dst: &Path) -> Result<usize> {
                 left.push((src.join(&name), dst.join(&name)));
             }
         } else {
-            let at = place(&dst);
+            // Where the write goes: also through a link whose end isn't there yet.
+            let end = real(&crate::store::target(&dst));
+            let at = folders::key(&end);
+            let inside = at.starts_with(&base);
+            let whose = foreign
+                .iter()
+                // A seat's folder can lie in another's: the inner one counts.
+                .find(|(_, p)| at.starts_with(p) && !(inside && base.len() > p.len()))
+                .map(|(w, _)| w.clone())
+                .or_else(|| match folders::owner_of(cfg, &end) {
+                    _ if inside => None,
+                    Some(crate::config::Owner::Seat(s)) if s != seat.name => {
+                        Some(format!("a folder of seat '{s}'"))
+                    }
+                    Some(crate::config::Owner::Nobody) => {
+                        Some("a folder closed to every seat".into())
+                    }
+                    _ => None,
+                });
+            if let Some(whose) = whose {
+                bail!(
+                    "{} leads to {whose}, so nothing is copied there: replace the link with a folder of its own",
+                    dst.display()
+                );
+            }
             if let Some((name, _)) = own.iter().find(|(_, p)| at.starts_with(p)) {
                 bail!(
                     "{} leads to the seat's {name}, which is never written from elsewhere",
@@ -122,7 +165,7 @@ pub fn apply(cfg: &Config, seat: &Seat) -> Result<Vec<String>> {
             ));
             continue;
         }
-        let n = copy_to_seat(seat, &src, &seat.config_dir().join(item))?;
+        let n = copy_to_seat(cfg, seat, &src, &seat.config_dir().join(item))?;
         if n > 0 {
             notes.push(format!(
                 "updated {n} file(s) of shared '{item}' for seat '{}'",

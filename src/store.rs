@@ -70,8 +70,24 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     write(path, text)
 }
 
+/// Whether anything is at `path`, a dangling link included. One that can't be looked at is an error, not "nothing".
+pub fn there(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(anyhow::Error::new(e).context(format!("looking at {}", path.display()))),
+    }
+}
+
 /// The file a write to `path` has to replace: where its links lead, whether or not that exists yet.
-fn target(path: &Path) -> PathBuf {
+pub(crate) fn target(path: &Path) -> PathBuf {
     let mut at = path.to_path_buf();
     for _ in 0..32 {
         let Ok(to) = fs::read_link(&at) else { break };

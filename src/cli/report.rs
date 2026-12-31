@@ -143,7 +143,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             ))
         }
         Cmd::Doctor { fix, json, .. } => {
-            let cfg = Config::load()?;
+            let mut cfg = Config::load()?;
             let mut findings = doctor::check(&cfg, &exe);
             if fix {
                 for done in doctor::fix(&cfg, &exe, &findings)? {
@@ -154,6 +154,8 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                         outln!("fixed: {done}");
                     }
                 }
+                // A fix can change the config.
+                cfg = Config::load()?;
                 findings = doctor::check(&cfg, &exe);
             }
             doctor::remember(&cfg, &findings);

@@ -899,9 +899,9 @@ pub(crate) fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
             );
             Ok(0)
         }
-        VaultCmd::Pull { dir, all } => {
-            if all {
-                // Secrets in a file the agent can read: a person decides that.
+        VaultCmd::Pull { dir, all, force } => {
+            if all || force {
+                // Secrets in a file the agent can read, or the loss of one of the user's: a person decides that.
                 owner_only()?;
             }
             let cwd = std::env::current_dir()?;
@@ -909,7 +909,7 @@ pub(crate) fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
                 Some(d) => seatwise::folders::normalize(&d, &cwd),
                 None => cwd,
             };
-            let (file, n) = vault::pull(&cfg, &dir, all)?;
+            let (file, n) = vault::pull(&cfg, &dir, all, force)?;
             outln!("wrote {n} values to {}", seatwise::paths::contract(&file));
             Ok(0)
         }

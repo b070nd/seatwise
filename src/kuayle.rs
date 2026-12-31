@@ -156,6 +156,8 @@ impl Issue {
             lost: None,
             result: None,
             remote: None,
+            board: None,
+            step_due: false,
             at: now,
             updated: now,
         };
@@ -191,6 +193,27 @@ fn labels_of(t: &Task) -> Vec<String> {
     out
 }
 
+/// Whether requests to `url` are encrypted. Without it the token would be readable on the way, so only a server on
+/// this computer may do without.
+fn encrypted(url: &str) -> Result<bool> {
+    let uri = url.parse::<ureq::http::Uri>().ok();
+    let host = uri.as_ref().and_then(|u| u.host()).unwrap_or_default();
+    let here = host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match uri.as_ref().and_then(|u| u.scheme_str()) {
+        Some("https") => Ok(true),
+        Some("http") if here => Ok(false),
+        _ => Err(UserError::new(
+            "[tasks] url must start with https://, or the Kuayle token would leave this computer unencrypted",
+        )
+        .resolution("http:// is only for a server on this computer (localhost)")
+        .into()),
+    }
+}
+
 pub struct Client {
     base: String,
     workspace: String,
@@ -207,6 +230,7 @@ impl Client {
             return Ok(None);
         }
         let name = t.token.as_deref().unwrap_or_default();
+        let encrypted = encrypted(t.url.as_deref().unwrap_or_default())?;
         let token = crate::vault::shared_secret(name)?.ok_or_else(|| {
             UserError::new(format!("the Kuayle token {name} has no value"))
                 .resolution(format!("Set it: seat vault set {name}"))
@@ -214,6 +238,8 @@ impl Client {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
             .http_status_as_error(false)
+            // A redirect doesn't lead off it either.
+            .https_only(encrypted)
             .build()
             .into();
         Ok(Some(Client {
@@ -228,6 +254,26 @@ impl Client {
             token,
             agent,
         }))
+    }
+
+    /// Which board this is: an identifier means something on its own board only.
+    pub fn board(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.base.to_lowercase(),
+            self.workspace,
+            self.team_key
+        )
+    }
+
+    /// [`Client::board`], short enough to tell two tasks of one name apart.
+    pub fn short(&self) -> String {
+        use sha2::{Digest as _, Sha256};
+        Sha256::digest(self.board())
+            .iter()
+            .take(3)
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     fn url(&self, path: &str) -> String {

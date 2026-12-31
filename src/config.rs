@@ -1281,7 +1281,7 @@ impl Config {
         self.folders
             .iter()
             .filter(|f| f.owner() == Owner::Seat(seat))
-            .map(|f| paths::expand(&f.path))
+            .map(|f| paths::from_home(&f.path))
             .collect()
     }
 }

@@ -69,6 +69,10 @@ pub(crate) enum Cmd {
         /// "claude" (default) or "codex" (OpenAI Codex CLI, for ChatGPT plans)
         #[arg(long, default_value = "claude")]
         agent: String,
+        /// When an earlier seat of this name left secrets, mail or handoffs: "keep" gives them to this one, "drop"
+        /// deletes them (cannot be undone)
+        #[arg(long, value_parser = ["keep", "drop"])]
+        leftovers: Option<String>,
     },
     /// Remove a seat and everything in the config that names it (its folders, roles, rules, vault grants and
     /// commands), after showing what that is. Its config folder stays unless --purge
@@ -670,6 +674,9 @@ pub(crate) enum VaultCmd {
         dir: Option<std::path::PathBuf>,
         #[arg(long)]
         all: bool,
+        /// Replace a .env.local that seatwise didn't write, or that was changed since
+        #[arg(long)]
+        force: bool,
     },
     /// Grant an entry to a seat or role
     Grant { name: String, to: String },

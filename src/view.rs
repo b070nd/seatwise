@@ -160,7 +160,7 @@ pub fn projects(cfg: &Config) -> Vec<ProjectView> {
         .folders
         .iter()
         .map(|f| {
-            let dir = paths::expand(&f.path);
+            let dir = paths::from_home(&f.path);
             let newest = match f.owner() {
                 Owner::Seat(s) => cfg.seat(s).and_then(|s| sessions(s, &dir).1),
                 _ => None,
@@ -226,7 +226,7 @@ pub fn seat(
                 .map_or_else(|| "no data of its own yet".into(), |d| d.text(seat)),
             match &st.desktop {
                 None => Health::Off,
-                Some(Match::Same) => Health::Good,
+                Some(Match::Same(_)) => Health::Good,
                 Some(_) => Health::Notice,
             },
         ),

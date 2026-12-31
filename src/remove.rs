@@ -159,6 +159,73 @@ impl Plan {
     }
 }
 
+/// What a seat called `name` left behind that a new one of that name would get: its secrets, mail and handoffs.
+#[derive(Debug, Default)]
+pub struct Leftovers {
+    name: String,
+    secrets: Vec<String>,
+    mail: bool,
+    handoffs: Vec<String>,
+}
+
+pub fn leftovers(name: &str) -> Result<Leftovers> {
+    let mut secrets: Vec<String> = crate::vault::secrets_of(&[name.to_string()])?
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    secrets.sort();
+    Ok(Leftovers {
+        name: name.into(),
+        secrets,
+        mail: crate::board::has_mail(name)?,
+        handoffs: crate::handoff::ids_of(name)?,
+    })
+}
+
+impl Leftovers {
+    pub fn is_empty(&self) -> bool {
+        self.secrets.is_empty() && !self.mail && self.handoffs.is_empty()
+    }
+
+    pub fn text(&self) -> String {
+        let mut out = Vec::new();
+        if !self.secrets.is_empty() {
+            out.push(format!("secrets ({})", self.secrets.join(", ")));
+        }
+        if self.mail {
+            out.push("team mail".into());
+        }
+        if !self.handoffs.is_empty() {
+            out.push(format!("{} handoff(s)", self.handoffs.len()));
+        }
+        out.join(", ")
+    }
+
+    pub fn drop_all(&self) -> Result<()> {
+        crate::vault::forget_all(std::slice::from_ref(&self.name))?;
+        crate::board::drop_mail(&self.name)?;
+        for id in &self.handoffs {
+            crate::handoff::delete(id)?;
+        }
+        Ok(())
+    }
+}
+
+/// Who holds a vault value that goes with the seat: the seat, and the scopes the config no longer has without it.
+pub fn holders_gone(cfg: &Config, plan: &Plan, seat: &Seat) -> Result<Vec<String>> {
+    let mut file = crate::edit::ConfigFile::open()?;
+    plan.apply(&mut file)?;
+    let after = file.config()?;
+    let mut out = vec![seat.name.clone()];
+    out.extend(
+        cfg.scopes
+            .iter()
+            .map(|s| s.reference.clone())
+            .filter(|r| !after.scopes.iter().any(|s| s.reference == *r)),
+    );
+    Ok(out)
+}
+
 /// Refuse while the seat is in use: removing it under a running session or desktop app leaves them on a seat that
 /// no longer exists.
 /// An error means it can't be told, which is not the same as unused.
@@ -241,9 +308,35 @@ fn place(p: &Path) -> Vec<String> {
     folders::key(&folders::normalize(p, &paths::home()))
 }
 
-/// What must outlive the seat, by what it is called. `cfg` may or may not still have the seat. `own`: also the
-/// folders the seat itself owns.
-fn staying(plan: &Plan, cfg: &Config, own: bool) -> Vec<(String, PathBuf)> {
+/// Whether a link inside `dir` is on the way to `path`, as written: deleting `dir` would cut it, wherever it leads.
+fn reached_through(path: &Path, dir: &Path) -> bool {
+    let mut at = path.to_path_buf();
+    // A link can lead through further links; a circle of them leads nowhere.
+    for _ in 0..40 {
+        let mut ways: Vec<PathBuf> = at.ancestors().map(Path::to_path_buf).collect();
+        ways.reverse();
+        let Some((link, to)) = ways
+            .iter()
+            .find_map(|p| std::fs::read_link(p).ok().map(|to| (p, to)))
+        else {
+            return false;
+        };
+        let up = link.parent().unwrap_or(Path::new("/"));
+        if inside(up, dir) || place(up) == place(dir) {
+            return true;
+        }
+        let to = up.join(to);
+        at = match at.strip_prefix(link) {
+            Ok(rest) if !rest.as_os_str().is_empty() => to.join(rest),
+            _ => to,
+        };
+    }
+    false
+}
+
+/// What must outlive the seat, by what it is called: the folders the seat itself owns too. `cfg` may or may not still
+/// have the seat.
+fn staying(plan: &Plan, cfg: &Config) -> Vec<(String, PathBuf)> {
     let mut all = Vec::new();
     for s in cfg.seats.iter().filter(|s| s.name != plan.seat) {
         all.push((format!("the folder of seat '{}'", s.name), s.config_dir()));
@@ -260,7 +353,15 @@ fn staying(plan: &Plan, cfg: &Config, own: bool) -> Vec<(String, PathBuf)> {
     if let Some(home) = &plan.home {
         all.push(("its home repo".into(), paths::from_home(home)));
     }
-    let owned = plan.folders.iter().filter(|_| own);
+    // The desktop app's scratch workspaces are its data, also where an entry names them.
+    let scratch = plan
+        .desktop_dir
+        .as_ref()
+        .map(|d| place(&d.join("scratch-workspaces")));
+    let owned = plan.folders.iter().filter(|f| {
+        let at = place(&paths::from_home(f));
+        !scratch.as_ref().is_some_and(|s| at.starts_with(s))
+    });
     let others = cfg.folders.iter().filter(|f| f.owner != plan.seat);
     for path in owned.chain(others.map(|f| &f.path)) {
         all.push(("a folder in the config".into(), paths::from_home(path)));
@@ -294,11 +395,8 @@ pub fn check_purge(plan: &Plan, cfg: &Config) -> Result<()> {
             .resolution("Remove the seat without --purge, then delete by hand what should go")
             .into()
     };
-    let roots = [
-        Some((&plan.config_dir, true)),
-        plan.desktop_dir.as_ref().map(|d| (d, false)),
-    ];
-    for (dir, own) in roots.into_iter().flatten() {
+    let roots = [Some(&plan.config_dir), plan.desktop_dir.as_ref()];
+    for dir in roots.into_iter().flatten() {
         let name = paths::contract(dir);
         look(dir)?;
         if !inside(dir, &paths::home()) {
@@ -309,13 +407,10 @@ pub fn check_purge(plan: &Plan, cfg: &Config) -> Result<()> {
         if dir.is_symlink() {
             return Err(refuse(format!("{name} is a link to another folder")));
         }
-        for (what, path) in staying(plan, cfg, own) {
+        for (what, path) in staying(plan, cfg) {
             look(&path)?;
             // A link kept in there would go too, wherever it leads.
-            let link = path.parent().is_some_and(|up| {
-                path.is_symlink() && (inside(up, dir) || place(up) == place(dir))
-            });
-            if link || inside(&path, dir) || place(&path) == place(dir) {
+            if reached_through(&path, dir) || inside(&path, dir) || place(&path) == place(dir) {
                 return Err(refuse(format!(
                     "deleting {name} would also delete {what} ({})",
                     paths::contract(&path)

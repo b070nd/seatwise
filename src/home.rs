@@ -194,7 +194,7 @@ pub fn sync(cfg: &Config, seat: &Seat) -> Result<PathBuf> {
 }
 
 /// Claude Code seats: copy the home repo's `skills/` into the seat's own skills (on every start).
-pub fn apply_skills(seat: &Seat) -> Result<Vec<String>> {
+pub fn apply_skills(cfg: &Config, seat: &Seat) -> Result<Vec<String>> {
     let Some(home) = seat.home() else {
         return Ok(vec![]);
     };
@@ -202,6 +202,7 @@ pub fn apply_skills(seat: &Seat) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     let n = crate::share::copy_to_seat(
+        cfg,
         seat,
         &home.join("skills"),
         &seat.config_dir().join("skills"),

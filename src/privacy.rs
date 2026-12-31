@@ -81,7 +81,7 @@ pub fn known(cfg: &Config) -> Vec<(String, String)> {
         keep(s.config_dir());
     }
     for f in &cfg.folders {
-        keep(crate::paths::expand(&f.path));
+        keep(crate::paths::from_home(&f.path));
     }
     // A value shared by two seats (same email in two orgs) keeps the first seat's placeholder; the point is that
     // the value is gone.

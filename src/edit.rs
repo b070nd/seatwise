@@ -747,7 +747,7 @@ impl ConfigFile {
         }
     }
 
-    /// Remove every folder entry whose folder doesn't exist. Returns the removed paths, as written in the config.
+    /// Remove every folder entry whose folder doesn't exist; one that can't be looked at stays. Returns the removed paths, as written in the config.
     pub fn unlink_missing(&mut self) -> Vec<String> {
         let folders = self.tables("folder");
         let mut removed = Vec::new();
@@ -755,12 +755,11 @@ impl ConfigFile {
             let Some(p) = t.get("path").and_then(|v| v.as_str()) else {
                 return true;
             };
-            if paths::expand(p).exists() {
-                true
-            } else {
+            let missing = matches!(paths::from_home(p).try_exists(), Ok(false));
+            if missing {
                 removed.push(p.to_string());
-                false
             }
+            !missing
         });
         self.drop_project_scopes(&removed);
         removed

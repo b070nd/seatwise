@@ -30,8 +30,6 @@ pub enum Fix {
     /// Install or remove the seat's hooks to match its enforcement level.
     Hooks(String),
     ReinstallShim,
-    /// Remove folder entries whose folder doesn't exist.
-    UnlinkMissing,
     /// Give the seat the desktop app's default data folder (`[seat.desktop] user_data_dir = "default"`).
     DesktopDefaultFolder(String),
     /// Bring the seat's seatwise skills (the `seatwise` plugin on Claude seats) up to date.
@@ -201,7 +199,7 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             Identity::Ok => {}
         }
         match &st.desktop {
-            Some(d @ Match::Different) => out.push(finding(
+            Some(d @ Match::Different(_)) => out.push(finding(
                 Level::Warn,
                 format!("seat '{n}': the desktop app {}", d.text(seat)),
             )),
@@ -209,7 +207,20 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 Level::Info,
                 format!("seat '{n}': the desktop app {}", d.text(seat)),
             )),
-            Some(Match::Same) | None => {}
+            Some(Match::Same(_)) | None => {}
+        }
+        // Said once for the two.
+        if let Some(other) = crate::desktop::shares_data(cfg, seat)
+            && seat.name < other.name
+        {
+            out.push(finding(
+                Level::Error,
+                format!(
+                    "seats '{n}' and '{}' have one desktop data folder, so one login for both: set another \
+                     user_data_dir in [seat.desktop] for one of them",
+                    other.name
+                ),
+            ));
         }
         // A Claude seat's hooks live in its settings.json: when that can't be read, `seat_settings` says so in one line.
         let said = seat.agent == Agent::Claude && matches!(st.hooks, HookState::Unknown(_));
@@ -461,15 +472,21 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         }
     }
     for f in &cfg.folders {
-        if !paths::expand(&f.path).exists() {
-            out.push(Finding {
-                level: Level::Info,
-                message: format!(
-                    "folder {} doesn't exist (`seat unlink --missing` removes such entries)",
+        // No fix: a drive that isn't plugged in looks the same, and with the entry go the folder's owner and values.
+        match paths::from_home(&f.path).try_exists() {
+            Ok(true) => {}
+            Ok(false) => out.push(finding(
+                Level::Info,
+                format!(
+                    "folder {} isn't there now. If it is gone for good: `seat unlink --missing` removes such entries, \
+                     with their vault values",
                     f.path
                 ),
-                fix: Some(Fix::UnlinkMissing),
-            });
+            )),
+            Err(e) => out.push(finding(
+                Level::Info,
+                format!("folder {} can't be looked at ({e})", f.path),
+            )),
         }
     }
     for var in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
@@ -1014,21 +1031,6 @@ pub fn fix(cfg: &Config, exe: &Path, findings: &[Finding]) -> anyhow::Result<Vec
             Some(Fix::ReinstallShim) => {
                 shim::install(exe)?;
                 done.push("claude shim reinstalled".into());
-            }
-            Some(Fix::UnlinkMissing) => {
-                if done.iter().any(|d| d.ends_with("(folder doesn't exist)")) {
-                    continue; // one pass removes them all
-                }
-                let mut file = crate::edit::ConfigFile::open()?;
-                let removed = file.unlink_missing();
-                if !removed.is_empty() {
-                    file.save()?;
-                }
-                done.extend(
-                    removed
-                        .into_iter()
-                        .map(|p| format!("{p}: entry removed (folder doesn't exist)")),
-                );
             }
             Some(Fix::DesktopDefaultFolder(name)) => {
                 let mut file = crate::edit::ConfigFile::open()?;

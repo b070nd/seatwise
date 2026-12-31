@@ -9,11 +9,11 @@
 
 use super::{data_dir, data_dir_or_default};
 use crate::claude::Account;
-use crate::config::{Agent, Seat};
+use crate::config::{Agent, Config, Seat};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What the desktop app says of its account to the Code session this process belongs to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -21,6 +21,16 @@ pub struct Told {
     account: Option<String>,
     pub org: Option<String>,
     pub email: Option<String>,
+}
+
+impl Told {
+    /// Whether the app is known to be on `account`, by the account's own id.
+    pub fn is(&self, account: &Account) -> bool {
+        self.account
+            .as_deref()
+            .zip(account.account_uuid.as_deref())
+            .is_some_and(|(app, cli)| app.eq_ignore_ascii_case(cli))
+    }
 }
 
 /// `None` outside a Code session of the desktop app.
@@ -37,17 +47,42 @@ pub fn told() -> Option<Told> {
 struct Seen {
     /// The app's data folder, which holds the login this is about.
     data: PathBuf,
+    /// Which folder of that name: one that was replaced holds another login.
+    #[serde(default)]
+    folder: Option<String>,
     account: Option<String>,
     org: Option<String>,
-    /// The last session that was told of a difference.
+    /// When the app said so. It can be signed in anew at any time after.
     #[serde(default)]
-    warned: Option<String>,
+    at: u64,
+    /// The latest sessions that were told of a difference.
+    #[serde(default)]
+    told: Vec<String>,
+}
+
+/// How many sessions are remembered as told.
+const TOLD: usize = 50;
+
+/// A folder itself, whatever it is called: its number, which can be given out again, and when it was made.
+fn folder_id(dir: &Path) -> Option<String> {
+    let meta = std::fs::metadata(dir).ok()?;
+    #[cfg(unix)]
+    let number = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let number = 0;
+    let made = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some(format!("{number}-{made}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Match {
-    Same,
-    Different,
+    /// With when it was seen.
+    Same(u64),
+    Different(u64),
     /// Why it can't be said.
     Unknown(String),
 }
@@ -55,18 +90,31 @@ pub enum Match {
 impl Match {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Match::Same => "same",
-            Match::Different => "different",
+            Match::Same(_) => "same",
+            Match::Different(_) => "different",
             Match::Unknown(_) => "unknown",
+        }
+    }
+
+    /// When the app last said which account it is on.
+    pub fn seen(&self) -> Option<u64> {
+        match self {
+            Match::Same(at) | Match::Different(at) => Some(*at),
+            Match::Unknown(_) => None,
         }
     }
 
     /// For one line about `seat`, after "the desktop app ...".
     pub fn text(&self, seat: &Seat) -> String {
         match self {
-            Match::Same => "is on the same account".into(),
-            Match::Different => format!(
-                "is signed in with another account than the command line: `seat login {} --desktop` signs both in",
+            Match::Same(at) => format!(
+                "was on the same account at its last prompt ({})",
+                crate::board::ago(*at)
+            ),
+            Match::Different(at) => format!(
+                "was signed in with another account than the command line at its last prompt ({}): `seat login {} \
+                 --desktop` goes through both logins",
+                crate::board::ago(*at),
                 seat.name
             ),
             Match::Unknown(why) => format!("may be on another account: {why}"),
@@ -97,9 +145,9 @@ fn compare(seen: &Seen, account: Option<&Account>) -> Match {
         app.as_ref().zip(cli.as_ref()).map(|(x, y)| x == y)
     };
     if pairs.iter().any(|p| same(p) == Some(false)) {
-        Match::Different
+        Match::Different(seen.at)
     } else if pairs.iter().all(|p| same(p) == Some(true)) {
-        Match::Same
+        Match::Same(seen.at)
     } else {
         Match::Unknown("one of them doesn't say which account it is on".into())
     }
@@ -107,7 +155,7 @@ fn compare(seen: &Seen, account: Option<&Account>) -> Match {
 
 /// The desktop app's account against `account`, the command line's. `None` when there is no desktop app to compare: a
 /// Codex seat, or one whose app has no data yet.
-pub fn state(seat: &Seat, account: Option<&Account>) -> Option<Match> {
+pub fn state(cfg: &Config, seat: &Seat, account: Option<&Account>) -> Option<Match> {
     if seat.agent != Agent::Claude {
         return None;
     }
@@ -117,51 +165,87 @@ pub fn state(seat: &Seat, account: Option<&Account>) -> Option<Match> {
         Ok(true) => {}
         Err(e) => return Some(Match::Unknown(format!("its data can't be read ({e})"))),
     }
+    if let Some(other) = super::shares_data(cfg, seat) {
+        return Some(Match::Unknown(format!(
+            "it has one data folder with seat '{}'",
+            other.name
+        )));
+    }
+    let folder = folder_id(&data);
     Some(match crate::store::read_json::<Seen>(&file(&seat.name)) {
-        Ok(Some(seen)) if seen.data == data => compare(&seen, account),
+        // One from before the time was kept says nothing about now.
+        Ok(Some(seen))
+            if seen.data == data && seen.at > 0 && folder.is_some() && seen.folder == folder =>
+        {
+            compare(&seen, account)
+        }
         Ok(_) => Match::Unknown("it shows with the next prompt in its Code tab".into()),
         Err(e) => Match::Unknown(format!("{e:#}")),
     })
 }
 
 /// Called at each prompt: keep which account the desktop app is on, when this is one of its sessions on `seat`. Returns
-/// what to tell the person, once a session, when the command line is on another.
-pub fn note(seat: &Seat, told: &Told, session: Option<&str>) -> Option<String> {
+/// what to tell the person when the command line is on another and `session` wasn't told yet: [`told_of`] once it is.
+pub fn note(cfg: &Config, seat: &Seat, told: &Told, session: Option<&str>) -> Option<String> {
     // An app opened from the Dock can run a seat's sessions with another data folder than the seat's.
     let own = std::env::var("SEATWISE_SEAT").is_ok_and(|s| s == seat.name);
-    if seat.agent != Agent::Claude || !(own || data_dir(seat).is_none()) {
+    if seat.agent != Agent::Claude
+        || !(own || data_dir(seat).is_none())
+        || super::shares_data(cfg, seat).is_some()
+    {
         return None;
     }
-    let path = file(&seat.name);
-    let before = crate::store::read_json::<Seen>(&path).ok().flatten();
-    let mut seen = Seen {
-        data: data_dir_or_default(seat),
-        account: mark(told.account.as_deref()),
-        org: mark(told.org.as_deref()),
-        warned: before.as_ref().and_then(|b| b.warned.clone()),
-    };
+    let data = data_dir_or_default(seat);
     // An account file that can't be read is no other account.
     let account = crate::claude::account(seat).ok().flatten();
-    let state = compare(&seen, account.as_ref());
-    let session = session.map(str::to_string);
-    let tell = state == Match::Different && (session.is_none() || seen.warned != session);
-    if state == Match::Different {
-        seen.warned = session;
-    } else {
-        seen.warned = None;
-    }
-    if before.as_ref() != Some(&seen)
-        && let Err(e) = crate::store::write_json(&path, &seen)
-    {
-        crate::runlog::hook_event(&format!("desktop login of seat={}: {e:#}", seat.name));
-    }
+    let mut tell = false;
+    change(seat, |seen| {
+        *seen = Seen {
+            folder: folder_id(&data),
+            data,
+            account: mark(told.account.as_deref()),
+            org: mark(told.org.as_deref()),
+            at: crate::board::now(),
+            told: std::mem::take(&mut seen.told),
+        };
+        if matches!(compare(seen, account.as_ref()), Match::Different(_)) {
+            tell = session.is_none_or(|s| !seen.told.iter().any(|t| t == s));
+        } else {
+            seen.told.clear();
+        }
+    });
     tell.then(|| {
         format!(
-            "seat '{}': the desktop app {}.",
-            seat.name,
-            state.text(seat)
+            "seat '{0}': the desktop app is signed in with another account than the command line: `seat login {0} \
+             --desktop` goes through both logins.",
+            seat.name
         )
     })
+}
+
+/// `session` was shown what [`note`] returned.
+pub fn told_of(seat: &Seat, session: &str) {
+    change(seat, |seen| {
+        seen.told.retain(|s| s != session);
+        seen.told.push(session.to_string());
+        let extra = seen.told.len().saturating_sub(TOLD);
+        seen.told.drain(..extra);
+    });
+}
+
+/// Change the record, with prompts of other sessions kept out. A prompt never fails for it.
+fn change(seat: &Seat, f: impl FnOnce(&mut Seen)) {
+    let path = file(&seat.name);
+    let held = crate::store::lock(&path);
+    let mut seen = crate::store::read_json::<Seen>(&path)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    f(&mut seen);
+    let done = held.and_then(|_held| crate::store::write_json(&path, &seen));
+    if let Err(e) = done {
+        crate::runlog::hook_event(&format!("desktop login of seat={}: {e:#}", seat.name));
+    }
 }
 
 /// Drop what is kept of a removed seat's desktop login.

@@ -435,6 +435,8 @@ mod tests {
             lost: None,
             result: None,
             remote: None,
+            board: None,
+            step_due: false,
             at: 100,
             updated: 160,
         }
