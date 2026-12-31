@@ -72,6 +72,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `seat vault set` cut off a secret of more than about 2000 characters in the macOS keychain (950 with line breaks or
+  accents), and its error showed the rest in hex. It is refused now, before anything is stored. If setting one failed
+  over an earlier value, set that one again.
+- `seat vault set` takes all lines of a piped secret, not only the first.
 - `seat init` could give projects of one seat to another: three or more next to each other became an entry for their
   parent, which was lost when the parent had been used by another seat.
 - `seat login` says when the account couldn't be pinned.

@@ -945,10 +945,32 @@ pub fn store(name: &str, seat: Option<&str>, value: &str) -> Result<()> {
     stored
 }
 
+/// `security -i` reads 4095 characters as one command and takes what follows for the next: a longer value would be
+/// stored cut off, and the rest of it named in an error.
+const KEYCHAIN_LINE: usize = 4094;
+
+/// The line that has `security -i` store a value. As hex, so that nothing in it ends the line or an argument.
+fn put_line(service: &str, acct: &str, value: &str) -> Result<String> {
+    let hex: String = packed(value).bytes().map(|b| format!("{b:02x}")).collect();
+    let line = format!("add-generic-password -U -s {service} -a {acct} -X {hex}");
+    if line.len() > KEYCHAIN_LINE {
+        bail!(
+            UserError::new(
+                "the value is too long for the keychain (about 2000 characters fit, 950 with line breaks or accents); \
+                 not set"
+            )
+            .resolution(
+                "Keep it in a file only you can read, and the file's path in the vault as a placeholder"
+            )
+        );
+    }
+    Ok(line)
+}
+
 fn put(service: &str, acct: &str, value: &str) -> Result<()> {
     if keychain() {
-        // Through stdin and as hex, so the value is never on a command line.
-        let hex: String = packed(value).bytes().map(|b| format!("{b:02x}")).collect();
+        // Through stdin, so the value is never on a command line.
+        let line = put_line(service, acct, value)?;
         let mut child = std::process::Command::new("/usr/bin/security")
             .arg("-i")
             .stdin(std::process::Stdio::piped())
@@ -959,10 +981,7 @@ fn put(service: &str, acct: &str, value: &str) -> Result<()> {
         {
             use std::io::Write;
             let mut stdin = child.stdin.take().context("security's input")?;
-            writeln!(
-                stdin,
-                "add-generic-password -U -s {service} -a {acct} -X {hex}"
-            )?;
+            writeln!(stdin, "{line}")?;
         }
         let out = child.wait_with_output()?;
         if !out.status.success() || !out.stderr.is_empty() {
@@ -1679,6 +1698,30 @@ mod tests {
         }
         assert_eq!(packed("plain"), "plain");
         assert!(unpacked("seatwise-hex:6").is_ok() && unpacked("seatwise-hex:zz").is_err());
+    }
+
+    #[test]
+    fn a_value_the_keychain_tool_would_cut_off_is_refused() {
+        for unit in ["Q", "QQQQ\n"] {
+            let mut fits = 0;
+            for n in 1..3000 {
+                match put_line("seatwise", "NAME", &unit.repeat(n)) {
+                    // What `security -i` takes for one command.
+                    Ok(line) => {
+                        assert!(line.len() < 4095, "{n}: {}", line.len());
+                        fits = n;
+                    }
+                    Err(e) => {
+                        let e = format!("{e:#}");
+                        assert!(
+                            e.contains("too long") && !e.contains(unit.trim_end()),
+                            "{e}"
+                        );
+                    }
+                }
+            }
+            assert!(fits * unit.len() > 900, "{fits}");
+        }
     }
 
     #[test]

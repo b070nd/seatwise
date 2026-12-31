@@ -536,7 +536,8 @@ pub(crate) fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) 
 pub(crate) fn read_secret(prompt: &str) -> Result<String> {
     if !std::io::stdin().is_terminal() {
         let mut s = String::new();
-        std::io::stdin().read_line(&mut s)?;
+        // All of it: a key has several lines.
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
         return Ok(s.trim_end_matches(['\r', '\n']).to_string());
     }
     use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};

@@ -176,7 +176,9 @@ Open as of 2026-12-31. Remove a line only with the fix and its test.
   the hooks get the session's environment: a session started without `seat` on a config elsewhere uses the usual one.
 - Seats that differ in capitals only (`W`, `w`) share files kept by name on macOS and Windows. `seat add` refuses a new
   one; `seat doctor` names those there are.
-- The vault's use of the macOS keychain has no test with a real keychain.
+- The vault's use of the macOS keychain has no automated test with a real keychain. A person ran set, reveal, replace,
+  refuse and unset against one on 2026-12-31 (macOS 27.2.1), and they worked; a locked keychain wasn't tried.
+- A secret pasted with several lines at `seat vault set`'s question ends at the first one; the terminal gets the rest.
 - An issue whose answer was lost is found again by the task it names, a comment by its text. That Kuayle gives both back
   so that they can be recognized is from its documentation, not seen.
 - Kuayle as the task store is tested against a fake server built from its OpenAPI document (v0.2.40), not a live
@@ -204,8 +206,9 @@ Open as of 2026-12-31. Remove a line only with the fix and its test.
   store, and such a seat is called not signed in.
 - That the desktop app's account differs from the command line's is read from what the app sets for its sessions
   (`CLAUDE_CODE_ACCOUNT_UUID` and others). The names were seen in a live desktop session, the comparison only in tests.
-- The desktop app gets the seat's guard hooks and shared files before it opens, as `seat run` does. Not yet seen in a
-  live desktop session.
+- The desktop app gets the seat's guard hooks and shared files before it opens, as `seat run` does. A person saw the app
+  open on a signed-out test seat with the hooks in place, and quit, on 2026-12-31; the hooks at work in a live desktop
+  session haven't been seen.
 
 - A hard link to a login file is known by its file on macOS and Linux only; on Windows, and when the login file it was
   linked to has been replaced since, it is snapshotted if it is in `track`.

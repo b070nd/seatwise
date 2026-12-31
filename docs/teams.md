@@ -315,7 +315,9 @@ grant = ["dev"]
   - A connector is wired as `seat vault run <connector> --seat <seat>`, which fills in the seat's values and starts the
     server with them.
   - A URL connector's headers come from `seat vault headers` in the same way (Claude Code's `headersHelper`).
-  - `seat vault set` reads a secret without echo and refuses one given on the command line.
+  - `seat vault set` reads a secret without echo and refuses one given on the command line. One with several lines, such
+    as a key, has to be piped in (`seat vault set NAME < file`). The macOS keychain takes about 2000 characters, 950
+    with line breaks or accents; a longer one is refused.
 - **`export = true`** (not for a name that decides the account, config or folder, such as `CLAUDE_CONFIG_DIR`,
   `ANTHROPIC_API_KEY` or `HOME`: the seat then doesn't start) also puts a placeholder or secret into the environment of the seat's `seat run` sessions, for
   tools such as `gh`. The agent can read it there.

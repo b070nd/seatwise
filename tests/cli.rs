@@ -17771,3 +17771,12 @@ fn list_says_the_guard_is_configured_not_that_it_was_seen_working() {
     assert!(seat["guard_configured"].is_boolean(), "{seat}");
     assert!(seat.get("isolated").is_none(), "{seat}");
 }
+
+#[test]
+fn a_piped_secret_keeps_all_its_lines() {
+    let e = secret_env();
+    let key = "-----BEGIN KEY-----\nabc\ndef\n-----END KEY-----";
+    set_secret(&e, &["TOKEN"], key);
+    let t = ok(&e.seat("", &["vault", "reveal", "TOKEN"]).output().unwrap());
+    assert!(t.contains(key), "{t}");
+}
