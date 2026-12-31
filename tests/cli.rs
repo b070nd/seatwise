@@ -16638,7 +16638,6 @@ fn the_same_result_with_another_outcome_is_told_to_kuayle_again() {
     assert!(c.contains("failed (b): see out/"), "{c}");
 }
 
-#[cfg(unix)]
 fn ok_not(out: &Output) {
     assert!(!out.status.success(), "{}", text(out));
 }
@@ -16947,6 +16946,7 @@ fn a_config_that_uses_the_shared_secret_can_say_so_when_another_one_is_gone() {
 }
 
 /// Seat b out of the config, which someone did by hand.
+#[cfg(unix)]
 fn without_b(e: &Env) {
     let c = read(&e.config);
     let at = c.find("[[seat]]\n        name = \"b\"").unwrap();
