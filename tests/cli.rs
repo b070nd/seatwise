@@ -15644,7 +15644,6 @@ fn a_login_is_never_snapshotted() {
 }
 
 /// Every file under `dir`, whole paths.
-#[cfg(unix)]
 fn files_under(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     for f in fs::read_dir(dir).into_iter().flatten().flatten() {
