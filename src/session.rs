@@ -69,6 +69,19 @@ fn arrivals() -> Result<Vec<Arrived>> {
     Ok(store::read_json(&arrivals_file())?.unwrap_or_default())
 }
 
+/// Sessions moved with 0.21.1 or before to a seat of this name, as (seat, session): which folder they went to isn't on
+/// record.
+pub fn moved_before(cfg: &Config) -> Result<Vec<(String, String)>> {
+    let mut out: Vec<(String, String)> = arrivals()?
+        .into_iter()
+        .filter(|a| a.folder.is_none() && cfg.seat(&a.to).is_some())
+        .map(|a| (a.to, a.id))
+        .collect();
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 /// The moved session `id` (or a unique start of it) and the seat it is in, `seat` if given; for `seat session resume`.
 pub fn arrived(cfg: &Config, id: &str, seat: Option<&str>) -> Result<Arrived> {
     let seat = seat.map(|s| cfg.seat_named(s)).transpose()?;

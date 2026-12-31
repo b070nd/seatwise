@@ -369,6 +369,25 @@ fn leftover_state(cfg: &Config) -> Vec<Item> {
     .collect()
 }
 
+/// Snapshots and histories of seatwise 0.21.1 and before: nothing uses them, whichever config it is.
+fn old_copies() -> Vec<Item> {
+    crate::sync::old_copies()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| Item {
+            kind: "state",
+            bytes: size(&c.dir),
+            path: c.dir,
+            moved_by: Some(Move::Apply),
+            note: if c.logins.is_empty() {
+                "copies seatwise 0.21.1 or before made of a seat's files; not used any more".into()
+            } else {
+                "copies seatwise 0.21.1 or before made of a seat's files, a login among them; not used any more".into()
+            },
+        })
+        .collect()
+}
+
 /// Why a seat's session folders must all stay, if they must.
 fn sessions_stay(cfg: &Config, seat: &Seat) -> Option<&'static str> {
     let home = paths::home();
@@ -462,6 +481,7 @@ pub fn report(cfg: &Config) -> Report {
         .collect();
     let mut items = caches(cfg);
     items.extend(leftover_state(cfg));
+    items.extend(old_copies());
     items.extend(unused_config_folders(&kept));
     items.extend(unused_desktop_data(cfg, &kept));
     items.extend(cfg.seats.iter().flat_map(|s| stale_sessions(cfg, s)));

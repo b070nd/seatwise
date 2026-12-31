@@ -651,7 +651,13 @@ pub fn prepare_start(
     say: &mut dyn FnMut(String),
 ) -> Result<()> {
     debug_assert_ne!(occasion, Occasion::Change);
-    line_up(cfg, seat, exe, occasion, say).map(|_| ())
+    line_up(cfg, seat, exe, occasion, say)?;
+    if occasion == Occasion::Start
+        && let Some(note) = crate::upgrade::note(cfg)
+    {
+        say(note);
+    }
+    Ok(())
 }
 
 /// The one list of steps that keeps a seat in line with the config. Returns what failed at a change; at a start a

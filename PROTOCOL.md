@@ -136,6 +136,7 @@ states, who moves it, and how it gets out of each one.
 | Session move | listed → staged → recorded → in the other seat → resumed by `seat session resume`; the record says the folder, each config resumes its own, and no entry is pruned: a missing copy may be on a drive that isn't there (damaged: nothing moves or resumes; one without a folder, from 0.21.1 or before, is kept and not used) | `session`, `start` |
 | Callback comments | edited → asked for → given | `comments` |
 | Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged; its secrets deleted, if this config set them → the other seats settled. Mail and handoffs of its name stay until `seat add` asks about them | `edit`, `remove`, `intent::transact_then` |
+| Update from 0.21.1 or before | nothing left from it, or something to do (named by `seat doctor`) → told once at a start (`upgrade.json`) → done, when what it left is gone. It goes by the records, not by a version on record | `upgrade` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install --replace-edited` writes over the third | `skills` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
@@ -164,10 +165,10 @@ Open as of 2026-12-31. Remove a line only with the fix and its test.
   config on the same data folder.
 - Turning from the keychain to the vault's file and back can bring up an older value of a secret: both stores keep
   theirs.
-- Copies of login files that 0.21.1 and earlier made (`track`) stay in the data folder until a person deletes them; a
-  start names the folders while `track` still lists the file.
+- Copies of login files that 0.21.1 and earlier made (`track`) stay in the data folder until a person deletes them or
+  runs `seat clean --apply`; `seat doctor --upgrade` names them.
 - Snapshots, histories, sandbox and wiring records kept by a seat's name alone (0.21.1 and before) stay in the data
-  folder, unused, until a person deletes them. After the update a sandbox level that was set then can be turned off, but
+  folder, unused; `seat clean --apply` takes the snapshots and histories. After the update a sandbox level that was set then can be turned off, but
   the values from before it don't come back; a connector with a plain address and no headers that is no longer granted
   stays in the seat.
 - An issue copied in Kuayle carries the line that names the task. If the answer to making the original was lost and the

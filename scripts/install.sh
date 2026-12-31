@@ -82,4 +82,4 @@ if [ -e "$new" ] && ! [ "$first" -ef "$new" ]; then
 elif [ "$now" != "seat $version" ]; then
     echo "warning: \`seat\` on your PATH is ${first:-not there} ($now), not the $version just installed" >&2
 fi
-echo "next: \`seat doctor --fix\` updates the seats' skills and leaves those you edited; \`seat skills install --replace-edited\` replaces them all"
+echo "next: \`seat doctor --upgrade\` says what the update changed here; \`seat doctor --fix\` updates the seats' skills and leaves those you edited; \`seat skills install --replace-edited\` replaces them all"

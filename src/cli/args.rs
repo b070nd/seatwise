@@ -304,6 +304,10 @@ pub(crate) enum Cmd {
         /// each with the instances that were running when it was written (macOS)
         #[arg(long, conflicts_with = "fix")]
         desktop: bool,
+        /// First what an update from seatwise 0.21.1 or before left to do here, and what works differently since; then the
+        /// findings
+        #[arg(long, conflicts_with_all = ["fix", "desktop", "json"])]
+        upgrade: bool,
         /// Print the findings as JSON (schema in docs/json.md); the exit code is the same
         #[arg(long, conflicts_with = "desktop")]
         json: bool,

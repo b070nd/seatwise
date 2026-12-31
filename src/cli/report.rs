@@ -142,8 +142,16 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     .any(|l| l.status == seatwise::check::Status::Fail),
             ))
         }
-        Cmd::Doctor { fix, json, .. } => {
+        Cmd::Doctor {
+            fix, json, upgrade, ..
+        } => {
             let mut cfg = Config::load()?;
+            if upgrade {
+                outln!(
+                    "{}\nWhat seat doctor finds now:",
+                    seatwise::upgrade::text(&seatwise::upgrade::report(&cfg))
+                );
+            }
             let mut findings = doctor::check(&cfg, &exe);
             if fix {
                 for done in doctor::fix(&cfg, &exe, &findings)? {
@@ -159,6 +167,10 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 findings = doctor::check(&cfg, &exe);
             }
             doctor::remember(&cfg, &findings);
+            if upgrade {
+                // Said in full above.
+                findings.retain(|f| !f.message.contains("seat doctor --upgrade"));
+            }
             if json {
                 outln!("{}", seatwise::machine::doctor(&findings));
             } else {

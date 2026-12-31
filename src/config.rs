@@ -1122,7 +1122,7 @@ impl Config {
                 }
                 if first.is_some_and(|f| not_shareable(&f)) {
                     bail!(
-                        "seat '{}': '{item}' can't be shared (it holds the seat's login, history or guard hooks)",
+                        "seat '{}': '{item}' can't be shared (it holds the seat's login, history or guard hooks): take it out of `share`",
                         seat.name
                     );
                 }

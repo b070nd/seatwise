@@ -70,6 +70,7 @@ pub mod team;
 pub mod term;
 pub mod tui;
 pub mod update;
+pub mod upgrade;
 pub mod usage;
 pub mod vault;
 pub mod view;

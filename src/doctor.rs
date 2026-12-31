@@ -670,6 +670,10 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             .chain(crate::handoff::damaged(cfg))
             .map(|why| finding(Level::Warn, why)),
     );
+    let old = crate::upgrade::report(cfg).todo.len();
+    if old > 0 {
+        out.push(finding(Level::Info, crate::upgrade::pointer(old)));
+    }
     out.extend(nested_seats(cfg));
     out.extend(unguarded_codex(cfg));
     out.sort_by_key(|f| f.level);

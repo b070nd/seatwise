@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `seat doctor --upgrade` says in one report what an update from 0.21.1 or before left to do, and what works differently
+  since, for the setup at hand. `seat doctor` points at it while there is something to do, and the first start once.
+- `seat clean` lists the snapshots and histories of 0.21.1 and before, which nothing uses, and says when a login is among
+  them. `--apply` moves them to the trash.
 - `seat update` updates Claude Code on this computer through Homebrew, npm or Anthropic's installer, whichever put it
   there. It leaves alone, and says why: an install it doesn't recognize (which it doesn't start either), a pinned cask,
   an npm that would skip Claude Code's install script (npm 12) or its optional package, and a shared install whose
@@ -40,7 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   seat used to get them without a word.
 - Files that hold a login (`.credentials.json`, `.claude.json`, `auth.json`) are no longer snapshotted when they are in
   `track`; a start says so. Copies an earlier seatwise made stay in `snapshots` and `history` in the data folder until
-  you delete them.
+  you delete them or `seat clean --apply` moves them to the trash.
 - Snapshots, sandbox, compaction and wiring records are kept by a seat's name and its folder. Snapshots, histories and
   sandbox records of 0.21.1 and before say only the name, which another seat can have had, so they stay where they are
   and aren't used. **After the update:** the first start takes new snapshots, and turning off a sandbox level that was

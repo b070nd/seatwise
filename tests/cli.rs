@@ -17780,3 +17780,121 @@ fn a_piped_secret_keeps_all_its_lines() {
     let t = ok(&e.seat("", &["vault", "reveal", "TOKEN"]).output().unwrap());
     assert!(t.contains(key), "{t}");
 }
+
+/// A data folder as seatwise 0.21.1 left it (seen with the real one): records by the seat's name alone.
+fn from_0_21_1() -> Env {
+    let e = setup_with(
+        "default_seat = \"a\"\nenforcement = \"warn\"\ntrack = [\"CLAUDE.md\", \".credentials.json\"]",
+    );
+    let c = read(&e.config) + "\n[vault.TOKEN]\nkind = \"secret\"\n";
+    fs::write(&e.config, c).unwrap();
+    let put = |at: &str, text: &str| {
+        let file = e.home.join(at);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    put("data/snapshots/a/CLAUDE.md", "one");
+    put("data/snapshots/a/.credentials.json", "{}");
+    put("data/snapshots/gone/CLAUDE.md", "one");
+    put("data/history/a/001798760695-000-CLAUDE.md", "zero");
+    put("data/sandbox/a.json", r#"{"level":"write"}"#);
+    put(".seat-a/settings.json", r#"{"sandbox":{"enabled":true}}"#);
+    put(
+        "data/sessions/moved.json",
+        &serde_json::json!([{"id": SID, "from": "a", "to": "b", "cwd": e.home.join("start"), "at": 1}])
+            .to_string(),
+    );
+    put("data/vault/secrets.json", r#"{"TOKEN@b": "x"}"#);
+    put("data/vault/index.json", r#"["TOKEN@b"]"#);
+    e
+}
+
+#[test]
+fn doctor_upgrade_says_in_one_report_what_an_update_changed_here() {
+    let e = from_0_21_1();
+    let upgrade = || text(&e.seat("", &["doctor", "--upgrade"]).output().unwrap());
+    let t = upgrade();
+    assert!(!t.contains("doctor --upgrade"), "{t}");
+    let (todo, other) = t.split_once("Works differently").expect(&t);
+    for said in [
+        "login",
+        "snapshots",
+        "history",
+        "seat clean",
+        "`track`",
+        "settings.json",
+    ] {
+        assert!(todo.contains(said), "{said}: {t}");
+    }
+    for said in [
+        "closed",
+        SID,
+        "seat run b -- --resume",
+        "TOKEN",
+        "--every-config",
+        "--yes",
+    ] {
+        assert!(other.contains(said), "{said}: {t}");
+    }
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(t.contains("seat doctor --upgrade"), "{t}");
+
+    // Done with, it is no longer asked for.
+    ok(&e.seat("", &["clean", "--apply", "--yes"]).output().unwrap());
+    assert!(
+        !e.home.join("data/snapshots/a").exists() && !e.home.join("data/snapshots/gone").exists()
+    );
+    let c = read(&e.config).replace(", \".credentials.json\"", "");
+    fs::write(&e.config, c).unwrap();
+    fs::write(e.home.join(".seat-a/settings.json"), "{}").unwrap();
+    let t = upgrade();
+    assert!(t.contains("Nothing to do"), "{t}");
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(!t.contains("--upgrade"), "{t}");
+}
+
+#[test]
+fn a_start_points_at_the_upgrade_report_once() {
+    let e = from_0_21_1();
+    let run = || text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    let t = run();
+    assert!(
+        t.contains("seat doctor --upgrade") && t.contains("SEAT=a"),
+        "{t}"
+    );
+    assert!(!run().contains("--upgrade"));
+}
+
+#[test]
+fn a_new_setup_has_nothing_from_an_earlier_seatwise() {
+    let e = setup();
+    ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    let t = text(&e.seat("", &["doctor", "--upgrade"]).output().unwrap());
+    assert!(
+        t.contains("Nothing here is from seatwise 0.21.1 or before"),
+        "{t}"
+    );
+    let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+    assert!(!t.contains("--upgrade"), "{t}");
+}
+
+#[test]
+fn a_damaged_record_is_named_in_the_upgrade_report() {
+    let e = from_0_21_1();
+    fs::write(e.home.join("data/sessions/moved.json"), "{").unwrap();
+    let t = text(&e.seat("", &["doctor", "--upgrade"]).output().unwrap());
+    assert!(t.contains("moved.json") && t.contains("history"), "{t}");
+}
+
+#[test]
+fn a_refused_share_says_what_to_do() {
+    let e = setup_with("");
+    let c = read(&e.config).replacen(
+        "name = \"b\"",
+        "name = \"b\"\n        share = [\"hooks.json\"]",
+        1,
+    );
+    fs::write(&e.config, c).unwrap();
+    let t = text(&e.seat("", &["list"]).output().unwrap());
+    assert!(t.contains("take it out of `share`"), "{t}");
+}

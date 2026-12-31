@@ -332,6 +332,7 @@ A seat signed into the wrong org always gets a warning, and under `strict` it is
 | `seat install-hooks [seats]...` | Installs or refreshes the guard hooks in each seat's `settings.json`, or removes them where enforcement is off. Every config change made through seatwise (the TUI, `seat team sync`, any command that writes the config) does the same for each seat; a seat whose settings file can't be read is said and left alone. `seat run` also puts missing hooks back on a guarded seat, and a `strict` seat that can't get them doesn't start |
 | `seat log [-n N] [--operations]` | What the hooks blocked or warned about lately (20 events by default), and where the run logs are. `--operations` shows the end of the operation log instead (see `log_operations`) |
 | `seat doctor [--fix]` | Everything that weakens isolation or stops a seat from working; `--fix` installs or removes hooks and the shim |
+| `seat doctor --upgrade` | After an update from 0.21.1 or before: what is left to do here and what works differently, then the findings |
 
 ```console
 $ seat install-hooks
@@ -383,6 +384,10 @@ With two or more Claude seats, doctor also points at seats that don't set `cross
 ([messages between sessions](security.md#what-it-does-not-protect-against)): a note, or a warning for a seat with
 enforcement on. It reads each seat's settings.json only (managed or session settings can still change the value), and
 has no `--fix` for it.
+
+After an update from seatwise 0.21.1 or before, `seat doctor --upgrade` first says what is left to do (old copies of
+settings and logins, settings that need a new spelling) and what works differently for your setup, then the usual
+findings. It goes by what the earlier version left in the data folder: done with, it is no longer named.
 
 `seat doctor --fix` repairs every finding marked `[--fix]`. A seatwise skill you edited stays as it is and is named;
 `seat skills install --replace-edited` writes over it. The folder of the plugin seatwise 0.4 shipped its skills as (`b070nd`) stays

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 const LOGINS: [&str; 3] = [".credentials.json", ".claude.json", "auth.json"];
 
 /// Whether `file` is the name of a login file, in any spelling some file system takes for it.
-fn login_name(file: &str) -> bool {
+pub fn login_name(file: &str) -> bool {
     let file = file.trim_end_matches(['.', ' ']);
     LOGINS.iter().any(|l| l.eq_ignore_ascii_case(file))
 }
@@ -87,6 +87,56 @@ fn no_history(seat: &Seat) -> anyhow::Error {
             seat.name
         ))
         .into()
+}
+
+/// What an earlier seatwise kept of a seat's files, by its name alone. Nothing uses it.
+pub struct OldCopies {
+    pub dir: PathBuf,
+    /// The copies of login files in it.
+    pub logins: Vec<PathBuf>,
+}
+
+/// What is in `dir`, a folder of records, under a seat's name alone, sorted.
+pub fn old_in(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = read_dir(dir)?;
+    out.retain(|p| {
+        p.file_name()
+            .is_some_and(|n| !n.to_string_lossy().contains('@'))
+    });
+    Ok(out)
+}
+
+fn read_dir(dir: &Path) -> Result<Vec<PathBuf>> {
+    let why = || format!("reading {}", dir.display());
+    let found = match fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r.with_context(why)?,
+    };
+    let mut out = found
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .with_context(why)?;
+    out.sort();
+    Ok(out)
+}
+
+pub fn old_copies() -> Result<Vec<OldCopies>> {
+    let mut out = Vec::new();
+    for kind in ["snapshots", "history"] {
+        for dir in old_in(&paths::data_dir().join(kind))? {
+            if !dir.is_dir() || dir.is_symlink() {
+                continue;
+            }
+            let mut logins = read_dir(&dir)?;
+            logins.retain(|p| {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+                let of = if kind == "history" { entry_of(p) } else { name };
+                of.is_some_and(|n| login_name(&n))
+            });
+            out.push(OldCopies { dir, logins });
+        }
+    }
+    Ok(out)
 }
 
 /// Keep `data` as the newest history entry for `file`.

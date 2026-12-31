@@ -62,6 +62,7 @@ one file per command area.
 | `term`, `hybrid`, `skills`, `home` | The desktop app and terminal side by side, the installed skills, home repos |
 | `desktop::login` | Whether the desktop app is on the command line's account: the prompt hook keeps a digest of the account the app tells its sessions, and `status` compares it with the seat's state file. A cache: nothing is allowed or refused by it |
 | `desktop`, `desktop::update` | `seat desktop`: one desktop app instance per seat (start, quit, restart, finding windows without a seat), and in `desktop/update.rs` the app's updater: what it has downloaded and installed, and `--update`, which takes the seats' instances through one update in turns, with a note of what it quit |
+| `upgrade` | `seat doctor --upgrade`: what 0.21.1 or before left in the data folder, told by records under a seat's name alone, and what that means for this setup |
 | `update`, `duet` | `seat update`: what installed each `claude` on `PATH`, told by where it lies before anything is run, what speaks against updating it, and its own update. It only looks at seats and the desktop app. `duet` only finds the Claude Duet app and whether it is open |
 | `share`, `sync` | Copying setup between seats, and settings snapshots |
 | `team`, `board` | Teams: roles, rules, addresses and the operations on them; the board (mail, tasks, heartbeats, pauses, requests) as one file per item in the data folder |

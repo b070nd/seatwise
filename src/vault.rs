@@ -783,6 +783,22 @@ fn parts(account: &str) -> Option<(&str, &str, Option<&str>)> {
     })
 }
 
+/// The seats' and scopes' values set with 0.21.1 or before, which every config on this data folder has.
+pub fn set_before() -> Result<Vec<String>> {
+    Ok(index()?
+        .iter()
+        .filter_map(|a| match parts(a)? {
+            (name, holder, None) => Some(format!("{name} ({holder})")),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Whether this data folder has values in the macOS keychain.
+pub fn in_keychain() -> bool {
+    keychain() && index().is_ok_and(|i| !i.is_empty())
+}
+
 /// Where this config finds a holder's value.
 enum Slot {
     /// This account, whether or not a value is there.
