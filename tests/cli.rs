@@ -8852,7 +8852,6 @@ fn task_json(e: &Env, id: &str) -> serde_json::Value {
         .clone()
 }
 
-#[cfg(unix)]
 fn repo_at(dir: &Path) {
     fs::create_dir_all(dir.join("sub")).unwrap();
     git(dir, &["init", "-q"]);
