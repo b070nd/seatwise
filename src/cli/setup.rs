@@ -91,11 +91,18 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Skills(SkillsCmd::Install { seats }) => {
+        Cmd::Skills(SkillsCmd::Install {
+            seats,
+            replace_edited,
+        }) => {
+            let edited = if replace_edited {
+                seatwise::skills::Edited::Replace
+            } else {
+                seatwise::skills::Edited::Keep
+            };
             let cfg = Config::load()?;
             for seat in pick_seats(&cfg, &seats)? {
-                let done =
-                    seatwise::skills::install(&cfg, seat, &exe, seatwise::skills::Edited::Replace)?;
+                let done = seatwise::skills::install(&cfg, seat, &exe, edited)?;
                 outln!(
                     "seat '{}': skills installed in {}{}",
                     seat.name,
@@ -627,12 +634,15 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 seatwise::desktop::openable(&cfg, seat)?;
             }
             let code = launch::login(seat)?;
-            if code == 0
-                && seat.org_uuid.is_none()
-                && seat.email.is_none()
-                && let Ok(msg) = pin(seat)
-            {
-                outln!("{msg}");
+            if code == 0 && seat.org_uuid.is_none() && seat.email.is_none() {
+                match pin(seat) {
+                    Ok(msg) => outln!("{msg}"),
+                    Err(e) => errln!(
+                        "seat '{0}': its account isn't pinned, so a sign-in to another one goes unnoticed ({e:#}). To \
+                         pin it: seat pin {0}",
+                        seat.name
+                    ),
+                }
             }
             if code == 0 && seat.profile.is_none() {
                 offer_profile(&cfg, seat)?;

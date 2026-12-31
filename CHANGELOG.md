@@ -25,6 +25,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- `seat run auto` never starts in a folder closed with `seat link none`. Below `strict` it took `default_seat` or asked for
+  a seat.
+- `seat skills install` leaves the skills you edited and names them; `--replace-edited` writes over them.
+- `seat unlink --missing` shows the entries and asks before it removes them (`--yes`: without asking).
+- `seat list --json` says `guard_configured` instead of `isolated`: the guard is on and its hooks are current, which
+  doesn't say they were seen working.
 - `seat doctor --fix` no longer removes folder entries. A drive that isn't plugged in looks like a deleted folder, and
   the folder's owner and vault values went with the entry. It says which are gone; `seat unlink --missing` removes them.
 - `seat remove` deletes the seat's own secrets where they are stored, and says which. A secret set with another config
@@ -66,6 +72,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `seat init` could give projects of one seat to another: three or more next to each other became an entry for their
+  parent, which was lost when the parent had been used by another seat.
+- `seat login` says when the account couldn't be pinned.
 - A guarded seat could read the files of a seat whose config folder is inside its own.
 - `seat team sync`, or a start, replaced or removed an MCP server you had put in place of one of seatwise's, or that was
   called `seatwise`. It now stays, and is named.

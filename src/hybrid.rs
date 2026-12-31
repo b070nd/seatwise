@@ -537,7 +537,7 @@ pub fn install_note(done: &skills::Installed) -> String {
             .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
             .collect();
         out += &format!(
-            "; left alone, as edited or not known to be seatwise's own: {} (`seat skills install` replaces or removes them)",
+            "; left alone, as edited or not known to be seatwise's own: {} (`seat skills install --replace-edited` replaces or removes them)",
             names.join(", ")
         );
     }

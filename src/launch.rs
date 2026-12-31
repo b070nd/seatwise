@@ -491,9 +491,9 @@ fn probe_seat(cfg: &Config) -> Option<&Seat> {
 pub fn auto_seat<'a>(cfg: &'a Config, dir: &Path) -> Option<&'a Seat> {
     match owner_of(cfg, dir) {
         Some(Owner::Seat(s)) => cfg.seat(s).filter(|s| cfg.is_enabled(s)),
-        Some(Owner::Any) => None,
-        Some(Owner::Nobody) | None if cfg.enforcement == Enforcement::Strict => None,
-        Some(Owner::Nobody) | None => cfg
+        Some(Owner::Any | Owner::Nobody) => None,
+        None if cfg.enforcement == Enforcement::Strict => None,
+        None => cfg
             .default_seat
             .as_deref()
             .and_then(|d| cfg.seat(d))
@@ -501,7 +501,8 @@ pub fn auto_seat<'a>(cfg: &'a Config, dir: &Path) -> Option<&'a Seat> {
     }
 }
 
-/// The seat for `seat run auto`: the folder's owner, else `default_seat`, else a choice on the terminal.
+/// The seat for `seat run auto`: the folder's owner, else `default_seat`, else a choice on the terminal. A closed folder
+/// has none, at any enforcement: that nobody turned the guard on doesn't open it.
 fn resolve_auto<'a>(cfg: &'a Config, owner: Option<Owner<'_>>, cwd: &Path) -> Result<&'a Seat> {
     let why = match owner {
         Some(Owner::Seat(s)) => {
@@ -512,7 +513,10 @@ fn resolve_auto<'a>(cfg: &'a Config, owner: Option<Owner<'_>>, cwd: &Path) -> Re
             format!("{} belongs to seat '{s}', which is disabled", cwd.display())
         }
         Some(Owner::Any) => format!("{} is a shared start folder", cwd.display()),
-        Some(Owner::Nobody) | None => {
+        Some(Owner::Nobody) => {
+            return Err(crate::error::UserError::from(guard::closed(cwd)).into());
+        }
+        None => {
             if cfg.enforcement == Enforcement::Strict {
                 // Reuse the wording of the start check; the folder belongs to no seat anyway.
                 let Some(seat) = cfg.seats.first() else {

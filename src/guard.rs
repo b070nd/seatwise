@@ -111,6 +111,14 @@ pub enum Barred<'a> {
     Unknown(PathBuf),
 }
 
+/// Said when a session would start in a folder closed to every seat.
+pub fn closed(dir: &Path) -> Refusal {
+    Refusal::new(format!(
+        "{} is closed to every seat (owner = \"none\")",
+        dir.display()
+    ))
+}
+
 /// Whether `seat` may work in `dir`: never in another seat's folder or one closed to every seat, nor in a linked
 /// worktree of a repository that is another seat's or closed. The repository only ever adds a refusal.
 pub fn may_work<'a>(
@@ -173,10 +181,7 @@ impl Barred<'_> {
                 seat.name
             ))
             .resolve(format!("Use: seat run {s}")),
-            Barred::Nobody => Refusal::new(format!(
-                "{} is closed to every seat (owner = \"none\")",
-                dir.display()
-            )),
+            Barred::Nobody => closed(dir),
             Barred::Unassigned => {
                 Refusal::new(format!("{} is not assigned to a seat.", dir.display())).resolve(
                     format!(

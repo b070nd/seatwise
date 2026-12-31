@@ -8,7 +8,8 @@ version = 1
 # How hard each seat is held to its folders and org (a seat can override it):
 #   "off"     folders only pick the seat; no hooks are installed
 #   "warn"    starting or prompting in another seat's folder warns; touching its files asks you first
-#   "strict"  refuse to start, block prompts and tool calls (an air gap between seats)
+#   "strict"  refuse to start, block prompts and tool calls in another seat's folder
+#             (the known gaps are in docs/limits.md; it is no sandbox)
 # A seat signed into the wrong org always gets a warning, and is refused under "strict".
 enforcement = "off"
 

@@ -558,7 +558,7 @@ fn seats(cfg: &Config, exe: &Path, say: Say) {
         let state = skills::state(seat, exe);
         if skills::installed(seat, exe, &state) && !state.current() {
             say(format!(
-                "  seat '{name}': skills {}; `seat skills install {name}` writes seatwise's own over them, your edits included",
+                "  seat '{name}': skills {}; `seat skills install {name}` updates those you didn't edit",
                 state.summary()
             ));
         }

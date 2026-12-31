@@ -83,7 +83,7 @@ fn seat_doc(cfg: &Config, seat: &Seat, exe: &Path) -> Value {
         "pinned": seat.org_uuid.is_some() || seat.email.is_some(),
         "plan": st.plan_label(),
         "enforcement": st.enforcement.as_str(),
-        "isolated": st.enforcement != Enforcement::Off && st.hooks_ok(),
+        "guard_configured": st.enforcement != Enforcement::Off && st.hooks_ok(),
         "hooks": hooks(&st.hooks),
         "hook_contract": claude::hook_contract(seat),
         "link": st.link_label(),

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build seatwise and install it as `seat` (into ~/.cargo/bin), then refresh the seats' skills:
+# Build seatwise and install it as `seat` (into ~/.cargo/bin):
 #
 #   ./build.sh               the latest release (the highest vX.Y.Z tag on origin)
 #   ./build.sh 0.18.1        that release (v0.18.1 works too)

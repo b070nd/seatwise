@@ -79,11 +79,36 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
             outln!("{}: {owner}", path.display());
             Ok(0)
         }
-        Cmd::Unlink { missing: true, .. } => {
-            let removed = write_config(|file| Ok(file.unlink_missing()))?;
-            if removed.is_empty() {
+        Cmd::Unlink {
+            missing: true, yes, ..
+        } => {
+            let gone = seatwise::edit::missing_folders()?;
+            if gone.is_empty() {
                 outln!("every folder entry exists");
+                return Ok(0);
             }
+            if !yes {
+                outln!("Not there now, for good or on a drive that isn't mounted:");
+                for p in &gone {
+                    outln!("  {p}");
+                }
+                if !confirmed(
+                    "Remove these entries from the config?",
+                    "To remove them: seat unlink --missing --yes. One only: seat unlink <path>",
+                )? {
+                    outln!("nothing changed");
+                    return Ok(0);
+                }
+            }
+            let removed = write_config(|file| {
+                let now = file.unlink_missing();
+                if now != gone {
+                    bail!(
+                        "which folders are missing changed meanwhile; nothing removed, run it again"
+                    );
+                }
+                Ok(now)
+            })?;
             for p in removed {
                 outln!("{p}: entry removed (folder doesn't exist)");
             }

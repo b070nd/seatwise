@@ -137,7 +137,7 @@ states, who moves it, and how it gets out of each one.
 | Callback comments | edited → asked for → given | `comments` |
 | Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged; its secrets deleted, if this config set them → the other seats settled. Mail and handoffs of its name stay until `seat add` asks about them | `edit`, `remove`, `intent::transact_then` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
-| Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install` writes over the third | `skills` |
+| Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install --replace-edited` writes over the third | `skills` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
 | Desktop login | no app data → not known → same or different, kept by the prompt hook of the app's sessions and compared with the command line's account of now; not known again once the data folder changes or is made anew, or when two seats have one; the sessions told of a difference are on record; removed with its seat | `desktop::login` |
 | Desktop update | staged → noted → all quit → one runs alone → updated → others restarted, note removed. Killed on the way: the note (app data folder and config) stays until `--update --yes` with that config has started what is closed; another config leaves it, also on the same app data. What nobody can start (its config gone, no such seat, a name from 0.21.1) is named, then dropped. What the updater wrote and can't be read is unknown, and nothing is quit | `desktop::update` |
@@ -195,7 +195,9 @@ Open as of 2026-12-31. Remove a line only with the fix and its test.
   none; only `seat check --login` asks Claude Code whether it has ended. That a real ended login is reported as
   `claude auth status` documents it has not been seen.
 - The record of the skills seatwise wrote starts with the release after 0.21.1. An outdated skill from before counts as
-  edited until `seat skills install` is run once.
+  edited until `seat skills install --replace-edited` is run once.
+- The `claude` shim runs `seat run auto`, so in a folder of a Codex seat it starts Codex, which an IDE that asked for
+  Claude Code doesn't expect.
 - `seat remove` killed right after the config is written leaves the seat's hooks (or with `--purge` its folder), and the
   seat can't be named any more: `seat add <name> --config-dir <folder>` takes it back, to remove it again.
 - `seat team quickstart` looks for a Codex login in `auth.json` only; Codex can also keep it in the system's credential

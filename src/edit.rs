@@ -798,6 +798,11 @@ impl ConfigFile {
     }
 }
 
+/// The folder entries `unlink --missing` would remove now, as the config spells them. Writes nothing.
+pub fn missing_folders() -> Result<Vec<String>> {
+    Ok(ConfigFile::open()?.unlink_missing())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

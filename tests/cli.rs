@@ -2998,7 +2998,10 @@ fn folder_lists_and_missing_folders_are_handled_without_naming_paths() {
     fs::remove_dir_all(e.home.join("elsewhere")).unwrap();
     let t = text(&e.seat("", &["doctor"]).output().unwrap());
     assert!(t.contains("unlink --missing"), "{t}");
-    let t = ok(&e.seat("", &["unlink", "--missing"]).output().unwrap());
+    let t = ok(&e
+        .seat("", &["unlink", "--missing", "--yes"])
+        .output()
+        .unwrap());
     assert!(t.contains("~/elsewhere: entry removed"), "{t}");
     assert!(!read(&e.config).contains("~/elsewhere"));
     let before = read(&e.config);
@@ -13776,7 +13779,12 @@ fn update_leaves_an_npm_install_alone_that_npm_would_break_or_does_not_own() {
 #[test]
 fn doctor_fix_leaves_edited_skills_alone_and_brings_the_others_up_to_date() {
     let e = setup();
-    let install = || ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    let install = || {
+        ok(&e
+            .seat("", &["skills", "install", "a", "--replace-edited"])
+            .output()
+            .unwrap())
+    };
     let fix = || text(&e.seat("", &["doctor", "--fix"]).output().unwrap());
     install();
     let skill = |name: &str| {
@@ -14122,7 +14130,10 @@ fn doctor_fix_keeps_the_folder_of_a_retired_plugin() {
     let t = text(&e.seat("", &["doctor", "--fix"]).output().unwrap());
     assert!(old.join("my-notes.md").exists(), "{t}");
     assert!(t.contains("left alone") && t.contains("b070nd"), "{t}");
-    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    ok(&e
+        .seat("", &["skills", "install", "a", "--replace-edited"])
+        .output()
+        .unwrap());
     assert!(!old.exists(), "asked for");
 }
 
@@ -14647,7 +14658,10 @@ fn doctor_fix_never_forgets_a_folder_it_cant_see() {
     );
     assert!(t.contains("~/on-a-drive") && t.contains("unlink"), "{t}");
     assert!(!t.contains("folder nearby"), "{t}");
-    let t = ok(&e.seat("proj-a", &["unlink", "--missing"]).output().unwrap());
+    let t = ok(&e
+        .seat("proj-a", &["unlink", "--missing", "--yes"])
+        .output()
+        .unwrap());
     assert!(t.contains("~/on-a-drive") && !t.contains("nearby"), "{t}");
 }
 
@@ -14662,7 +14676,10 @@ fn a_folder_that_cant_be_looked_at_isnt_missing() {
     fs::write(&e.config, c).unwrap();
     let mode = |m| fs::set_permissions(&up, fs::Permissions::from_mode(m)).unwrap();
     mode(0o000);
-    let out = e.seat("", &["unlink", "--missing"]).output().unwrap();
+    let out = e
+        .seat("", &["unlink", "--missing", "--yes"])
+        .output()
+        .unwrap();
     mode(0o755);
     assert!(read(&e.config).contains("~/shut/in"), "{}", text(&out));
 }
@@ -17658,4 +17675,99 @@ fn the_installer_sees_another_seat_of_the_same_version() {
     std::os::unix::fs::symlink(cargo.join("bin/seat"), bin.join("seat")).unwrap();
     let t = run();
     assert!(!t.contains("warning"), "{t}");
+}
+
+#[test]
+fn a_closed_folder_never_picks_a_seat() {
+    for level in ["off", "warn", "strict"] {
+        let e = setup_with(&format!(
+            "default_seat = \"alpha\"\nenforcement = \"{level}\""
+        ));
+        fs::create_dir_all(e.home.join("closed/in")).unwrap();
+        let c = read(&e.config) + "\n[[folder]]\npath = \"~/closed\"\nowner = \"none\"\n";
+        fs::write(&e.config, c).unwrap();
+        let out = e.seat("closed/in", &["run", "auto"]).output().unwrap();
+        let t = text(&out);
+        assert_eq!(out.status.code(), Some(3), "{level}: {t}");
+        assert!(
+            t.contains("closed to every seat") && !t.contains("SEAT="),
+            "{level}: {t}"
+        );
+        let o = e.seat("closed/in", &["owner", "--json"]).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert!(v["run_seat"].is_null(), "{level}: {v}");
+    }
+}
+
+#[test]
+fn unlink_missing_shows_what_goes_and_asks() {
+    let e = setup_with("");
+    let c = read(&e.config) + "\n[[folder]]\npath = \"~/on-a-drive\"\nowner = \"b\"\n";
+    fs::write(&e.config, &c).unwrap();
+    let out = e.seat("", &["unlink", "--missing"]).output().unwrap();
+    ok_not(&out);
+    let t = text(&out);
+    assert!(t.contains("~/on-a-drive") && t.contains("--yes"), "{t}");
+    assert_eq!(read(&e.config), c);
+    let t = ok(&e
+        .seat("", &["unlink", "--missing", "--yes"])
+        .output()
+        .unwrap());
+    assert!(t.contains("~/on-a-drive: entry removed"), "{t}");
+    assert!(!read(&e.config).contains("on-a-drive"));
+}
+
+#[test]
+fn installing_skills_keeps_the_ones_you_edited() {
+    let e = setup();
+    let install = |more: &[&str]| {
+        ok(&e
+            .seat("", &[&["skills", "install", "a"], more].concat())
+            .output()
+            .unwrap())
+    };
+    install(&[]);
+    let skill = e
+        .home
+        .join(".seat-a/seatwise-plugins/plugins/seatwise/skills/status/SKILL.md");
+    let shipped = read(&skill);
+    fs::write(&skill, "my own version").unwrap();
+    let t = install(&[]);
+    assert_eq!(read(&skill), "my own version");
+    assert!(
+        t.contains("status") && t.contains("--replace-edited"),
+        "{t}"
+    );
+    install(&["--replace-edited"]);
+    assert_eq!(read(&skill), shipped);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_login_whose_account_isnt_pinned_says_so() {
+    let e = setup_with("");
+    let c = read(&e.config) + "\n[[seat]]\nname = \"c\"\nconfig_dir = \"~/.seat-c\"\n";
+    fs::write(&e.config, c).unwrap();
+    let claude = e.home.join("claude.sh");
+    executable(&claude, "#!/bin/sh\nexit 0\n");
+    let t = text(
+        &e.seat("", &["login", "c"])
+            .env("SEATWISE_CLAUDE", &claude)
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        t.contains("isn't pinned") && t.contains("seat pin c"),
+        "{t}"
+    );
+}
+
+#[test]
+fn list_says_the_guard_is_configured_not_that_it_was_seen_working() {
+    let e = setup();
+    let o = e.seat("", &["list", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let seat = &v["seats"][0];
+    assert!(seat["guard_configured"].is_boolean(), "{seat}");
+    assert!(seat.get("isolated").is_none(), "{seat}");
 }

@@ -154,7 +154,8 @@ pub(crate) fn other_tools(dir: &Path) -> bool {
     })
 }
 
-/// Three or more sibling folders with the same users become their parent (e.g. one scratch folder per session).
+/// Three or more sibling folders with the same users become their parent (e.g. one scratch folder per session), unless
+/// somebody else used the parent itself: it would then answer for them.
 /// Returns the folders and, of those, the parents that stand in for their subfolders (guesses to check).
 fn collapse_siblings(
     mut owners: BTreeMap<PathBuf, Vec<String>>,
@@ -174,8 +175,9 @@ fn collapse_siblings(
                     .push(path.clone());
             }
         }
-        let Some(((parent, seats), members)) = groups.into_iter().find(|(_, m)| m.len() >= 3)
-        else {
+        let Some(((parent, seats), members)) = groups.into_iter().find(|((parent, seats), m)| {
+            m.len() >= 3 && owners.get(parent).is_none_or(|used| used == seats)
+        }) else {
             return (owners, guessed);
         };
         for m in members {
@@ -522,5 +524,22 @@ mod tests {
         assert_eq!(out.len(), 2, "{out:?}");
         assert_eq!(out[&root], vec!["w".to_string()]);
         assert!(guessed.contains(&root));
+    }
+
+    #[test]
+    fn folders_of_one_seat_dont_go_to_the_seat_of_their_parent() {
+        let root = paths::home().join("x").join("code");
+        let of = |s: &str| vec![s.to_string()];
+        let mut owners = BTreeMap::from([(root.clone(), of("personal"))]);
+        for n in ["api", "web", "infra"] {
+            owners.insert(root.join(n), of("work"));
+        }
+        let (out, guessed) = collapse_siblings(owners.clone());
+        assert_eq!(out, owners);
+        assert!(guessed.is_empty(), "{guessed:?}");
+        // One seat for all of them: the parent says it.
+        owners.insert(root.clone(), of("work"));
+        let (out, _) = collapse_siblings(owners);
+        assert_eq!(out, BTreeMap::from([(root, of("work"))]));
     }
 }

@@ -249,10 +249,13 @@ pub(crate) enum Cmd {
     /// Remove a folder's entry (default: this one)
     Unlink {
         path: Option<PathBuf>,
-        /// Remove every entry whose folder no longer exists (names no paths, so it also works inside a guarded
-        /// session). A folder on a drive that isn't mounted counts as missing.
+        /// Remove every entry whose folder no longer exists, after showing them. A folder on a drive that isn't
+        /// mounted counts as missing.
         #[arg(long, conflicts_with = "path")]
         missing: bool,
+        /// With --missing: don't ask
+        #[arg(long, requires = "missing")]
+        yes: bool,
     },
     /// Show which seat owns a folder (default: the current one), and which seat `seat run auto` starts there
     Owner {
@@ -1025,8 +1028,13 @@ pub(crate) enum HomeCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum SkillsCmd {
-    /// Install the skills for these seats (all if none named)
-    Install { seats: Vec<String> },
+    /// Install the skills for these seats (all if none named). One you edited stays as it is and is named
+    Install {
+        seats: Vec<String>,
+        /// Also write over the skills you edited, and remove old seatwise skills and plugins with what is in them
+        #[arg(long)]
+        replace_edited: bool,
+    },
     /// Print one skill as it would be installed
     Show { name: String },
 }

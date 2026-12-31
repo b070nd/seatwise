@@ -93,7 +93,8 @@ seatwise relates to other tools, see [the comparison](docs/comparison.md).
 - Switch the team, a role or a seat **on and off** with one command.
 - An **org chart** that learns how work really flows (a Markov chain over the task board) and suggests improvements.
 
-Nothing is blocked until you turn the guard on. Nothing changes without you.
+On `warn` the guard asks and on `strict` it blocks (Codex can't ask, so there `warn` blocks too). Nothing changes without
+you.
 
 ## Install
 
@@ -109,8 +110,8 @@ Or download a prebuilt binary for Linux, macOS or Windows (x86_64 and arm64) fro
 `checksums.txt` and build provenance (`gh attestation verify <archive> -R b070nd/seatwise`).
 
 To update, run the same command again, or download the newer release. From a checkout, `./build.sh` builds and installs
-the latest release (`./build.sh 0.18.1` a given one, `main` the unreleased main, `.` the checkout as it is) and
-refreshes the seats' skills.
+the latest release (`./build.sh 0.18.1` a given one, `main` the unreleased main, `.` the checkout as it is). `seat
+doctor --fix` then updates the seats' skills you didn't edit.
 
 ## Get started in two minutes
 
@@ -137,10 +138,12 @@ seat doctor            # what to fix
 seat doctor --fix      # fix what it can
 ```
 
-**4. Turn on the guard** (optional, recommended). Add one line to the config (`seat config-path` shows where it is):
+**4. Choose how strict the guard is.** `seat init` sets it to `warn`: it asks before a session touches another seat's
+files. To block instead, change that line in the config (`seat config-path` shows where it is); a config you wrote
+yourself has the guard off until it says so:
 
 ```toml
-enforcement = "warn"   # or "strict" to block instead of ask
+enforcement = "strict"   # was "warn"
 ```
 
 ```sh
@@ -182,7 +185,7 @@ included) and shell commands for paths. They are a guard against mistakes, with
 seat link work ~/code/acme
 seat link personal ~/code/oss
 seat link any ~/code/sandbox            # either seat may start here
-seat link none ~/Documents/contracts    # no agent touches these
+seat link none ~/Documents/contracts    # closed: never picked for a seat, guarded under warn and strict
 seat owner ~/code/acme/billing          # which seat owns it?
 ```
 

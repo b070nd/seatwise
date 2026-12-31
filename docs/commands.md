@@ -132,10 +132,10 @@ Changing folders, as every change to seats and the guard, is yours to do in your
 
 | Command | What it does |
 |---|---|
-| `seat link <seat\|any\|none> [path]` | Gives a folder to a seat. `any` makes it a shared start folder (you pick the seat there); `none` closes it to every seat under `warn`/`strict` |
+| `seat link <seat\|any\|none> [path]` | Gives a folder to a seat. `any` makes it a shared start folder (you pick the seat there); `none` closes it: `seat run auto` never starts there, and `warn`/`strict` guard it against every seat |
 | `seat link --from <file>` | Many at once: one `<owner> <path>` per line, `#` comments allowed. Nothing is written unless every line is valid |
 | `seat unlink [path]` | Removes a folder's entry |
-| `seat unlink --missing` | Removes every entry whose folder is gone, including folders on a drive that isn't mounted, with the vault values set for it in the config (secrets stay where they are stored). A folder that can't be looked at stays. It names no paths. `seat doctor` only says which are gone |
+| `seat unlink --missing [--yes]` | Shows every entry whose folder is gone and removes them once you confirm (`--yes`: without asking), including folders on a drive that isn't mounted, with the vault values set for it in the config (secrets stay where they are stored). A folder that can't be looked at stays. `seat doctor` only says which are gone |
 | `seat owner [path] [--json]` | Which seat owns a folder, and which seat `seat run auto` starts there |
 | `seat import projects <file>` | The same as `link --from`, for an older launcher's `projects` file |
 
@@ -146,7 +146,7 @@ seat link acme ~/code/acme
 seat link personal ~/code/oss
 seat link personal ~/code/acme/forks/my-patch   # a fork you maintain yourself
 seat link any ~/code/sandbox                    # throwaway experiments, either seat
-seat link none ~/Documents/contracts            # no agent touches these
+seat link none ~/Documents/contracts            # closed to every seat
 ```
 
 ```console
@@ -385,8 +385,8 @@ enforcement on. It reads each seat's settings.json only (managed or session sett
 has no `--fix` for it.
 
 `seat doctor --fix` repairs every finding marked `[--fix]`. A seatwise skill you edited stays as it is and is named;
-`seat skills install` writes over it. The folder of the plugin seatwise 0.4 shipped its skills as (`b070nd`) stays
-too; `seat skills install` removes it. An outdated skill from seatwise 0.21 or earlier is left as well: that version kept
+`seat skills install --replace-edited` writes over it. The folder of the plugin seatwise 0.4 shipped its skills as (`b070nd`) stays
+too; the same command removes it. An outdated skill from seatwise 0.21 or earlier is left as well: that version kept
 no record of what it wrote, so nothing shows whether you edited it. Doctor exits 1 while any error is left, so it also works as
 a check in a script.
 
@@ -643,7 +643,7 @@ More in [Plans and usage](presets.md#plans-and-usage) and [Compaction tiers](pre
 |---|---|
 | `seat share [seats]...` | Copies each seat's `share` items (skills, agents, commands) from the shared folder now. Also done on every start |
 | `seat share --adopt [seats]...` | First moves the skills that tools leave in `~/.claude/skills` and `~/.agents/skills`, which no seat reads, into the shared folder, and adds them to the seats' `share` |
-| `seat skills install [seats]...` | Installs the seatwise skills as the `seatwise` plugin: `/seatwise:hybrid`, `/seatwise:terminal`, `/seatwise:handoff`, `/seatwise:status`, `/seatwise:home`. Writes over edited ones |
+| `seat skills install [seats]... [--replace-edited]` | Leaves the skills you edited and names them, unless `--replace-edited`. Installs the seatwise skills as the `seatwise` plugin: `/seatwise:hybrid`, `/seatwise:terminal`, `/seatwise:handoff`, `/seatwise:status`, `/seatwise:home`. Writes over edited ones |
 | `seat skills show <name>` | Prints one of those skills as it would be installed |
 | `seat home init <seat> [path]` | Creates or adopts the seat's home repo (its skills, `AGENTS.md`, and pointers to its other repos) and gives it to the seat. It ends with what to do next: how to start there, and how to give the folder a preset |
 | `seat home sync [seats]...` | Rewrites the home repo's "Other repos" pointers from the seat's folders |
