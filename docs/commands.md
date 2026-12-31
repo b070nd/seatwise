@@ -528,7 +528,7 @@ seat acme
 ok    seat      acme (claude, enforcement strict)
 ok    folder    ~/code/acme/billing is its own
 ok    identity  matches the pin
-ok    login     signed in
+ok    login     signed in; ends on 2027-01-14 09:30 UTC at the latest
 skip  skills    seatwise skills not installed
 ok    version   seatwise 0.20.0, claude 2.1.334
 ok    hooks     installed
@@ -541,13 +541,18 @@ The seat is the one you name, else the session's seat, else the folder's owner, 
 nothing in the seat (it only refreshes its own cache of slow results); a warning or failure names the command to look
 at or fix it. `version` also warns when the session would use a setting your Claude Code is too old for.
 
+`login` asks Claude Code itself (`claude auth status`) whether the stored login can still be used and when it ends at
+the latest (Claude Code 2.1.318 or later says so). It fails for one that has ended, and warns when there is no answer
+within 3 s. A login can be refused before that date, for one when it was revoked; only a session finds that out. At a
+start `login` only looks whether a login is stored, and says no more than that.
+
 To have every `seat run` do the same, turn it on (it is off by default):
 
 ```toml
 [check]
 enabled = true
 output = "summary"     # quiet: only what is wrong; summary: one line more; full: every check
-interval = "1h"        # how long slow results (login, version, doctor, sentinel) are reused
+interval = "1h"        # how long slow results (version, doctor, sentinel) are reused
 # checks = ["seat", "folder", "identity", "login", "skills", "version", "hooks", "settings", "doctor", "sentinel"]
 
 [[seat]]

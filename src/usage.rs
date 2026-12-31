@@ -119,7 +119,8 @@ pub fn keychain_has(service: &str) -> bool {
 
 /// Whether a Claude Code seat still has a login: `.credentials.json` with an OAuth login, or on macOS the keychain
 /// item Claude Code keeps for the seat's config folder. `.claude.json` keeps the account after a logout or when
-/// the login lives elsewhere, so it alone doesn't say the seat is signed in.
+/// the login lives elsewhere, so it alone doesn't say the seat is signed in. Nor does this say the login still works:
+/// it can have ended or been revoked.
 pub fn has_login(seat: &Seat) -> bool {
     if let Ok(text) = std::fs::read_to_string(seat.config_dir().join(".credentials.json"))
         && token_from(&text).is_some()
@@ -254,7 +255,7 @@ pub fn short_time(t: &str) -> String {
 }
 
 /// Seconds since the Unix epoch for `2026-11-22T14:05:00Z` (fractions and `+hh:mm` offsets allowed).
-fn epoch(t: &str) -> Option<i64> {
+pub(crate) fn epoch(t: &str) -> Option<i64> {
     let num = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
     let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (h, mi, s) = (num(11..13)?, num(14..16)?, num(17..19)?);

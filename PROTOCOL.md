@@ -133,6 +133,9 @@ Open as of 2026-12-05. Remove a line only with the fix and its test.
   app, which the update quits). Not yet seen from a live panel of the app.
 - `seat update --yes` is tested with stand-ins for Homebrew, npm and the native installer, not with real ones. Killed
   halfway, it leaves whatever the installer leaves, and npm's temporary cache.
+- `seat list`, `seat doctor` and `seat team quickstart` take a stored login for a working one; only `seat check` asks
+  Claude Code whether it has ended. That a real ended login is reported as `claude auth status` documents it has not
+  been seen.
 - `seat skills install` and `seat doctor --fix` write over a skill of seatwise's name that the user edited, and remove
   an old loose `seat-<skill>` by its name and first lines alone.
 - The desktop app gets the seat's guard hooks and shared files before it opens, as `seat run` does. Not yet seen in a
