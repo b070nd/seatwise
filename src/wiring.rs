@@ -72,20 +72,26 @@ fn helper_program(exe: &str) -> String {
     }
 }
 
-fn record_file(seat: &str) -> PathBuf {
-    crate::board::dir()
-        .join("wired")
-        .join(format!("{seat}.json"))
+fn records() -> PathBuf {
+    crate::board::dir().join("wired")
+}
+
+/// Whether a record kept by the seat's name alone is about this seat: a server on it is in the seat's files.
+fn about(seat: &Seat, old: &Path) -> Result<bool> {
+    let names: Vec<String> = crate::store::read_json(old)?.unwrap_or_default();
+    let have = present(seat)?;
+    Ok(names.iter().any(|n| have.contains_key(n)))
 }
 
 /// The servers seatwise has wired into the seat.
-fn recorded(seat: &str) -> Result<Vec<String>> {
-    Ok(crate::store::read_json(&record_file(seat))?.unwrap_or_default())
+fn recorded(seat: &Seat) -> Result<Vec<String>> {
+    let file = crate::kept::find(&records(), seat, ".json", |old| about(seat, old))?;
+    Ok(crate::store::read_json(&file)?.unwrap_or_default())
 }
 
 /// Write down the servers seatwise has wired into the seat.
-fn record(seat: &str, names: &[String]) -> Result<()> {
-    let f = record_file(seat);
+fn record(seat: &Seat, names: &[String]) -> Result<()> {
+    let f = crate::kept::take(&records(), seat, ".json", |old| about(seat, old))?;
     if names.is_empty() {
         let _ = std::fs::remove_file(f);
         return Ok(());
@@ -155,7 +161,7 @@ pub enum Wire {
 pub fn state(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<(String, Wire)>> {
     let want = desired(cfg, seat, exe);
     let have = present(seat)?;
-    let mine = recorded(&seat.name)?;
+    let mine = recorded(seat)?;
     let mut out: Vec<(String, Wire)> = want
         .iter()
         .map(|(n, w)| {
@@ -239,13 +245,13 @@ fn remove(seat: &Seat, name: &str) -> Result<()> {
 /// Bring the seat's wiring in line with the config: add what's missing or outdated, remove what seatwise added and
 /// is no longer wanted. Cheap when nothing changed (it only reads the agent's file).
 pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
-    let mine = recorded(&seat.name)?;
+    let mine = recorded(seat)?;
     let want = desired(cfg, seat, exe);
     if want.is_empty() && mine.is_empty() {
         return Ok(Vec::new());
     }
-    let _lock = crate::store::lock(&record_file(&seat.name))?;
-    let mut known = recorded(&seat.name)?;
+    let _lock = crate::store::lock(&records().join(format!("{}.json", crate::kept::key(seat))))?;
+    let mut known = recorded(seat)?;
     let mut notes = Vec::new();
     let mut wired = Vec::new();
     for (name, state) in state(cfg, seat, exe)? {
@@ -256,12 +262,12 @@ pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
                 let new = !known.contains(&name);
                 if new {
                     known.push(name.clone());
-                    record(&seat.name, &known)?;
+                    record(seat, &known)?;
                 }
                 if let Err(e) = add(seat, &name, &want[&name]) {
                     if new {
                         known.retain(|n| n != &name);
-                        record(&seat.name, &known)?;
+                        record(seat, &known)?;
                     }
                     return Err(e);
                 }
@@ -284,7 +290,7 @@ pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
             )),
         }
     }
-    record(&seat.name, &wired)?;
+    record(seat, &wired)?;
     Ok(notes)
 }
 

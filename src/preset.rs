@@ -215,6 +215,9 @@ pub fn add_hook(session: &mut Value, event: &str, entry: Value) {
 struct Written {
     /// The folder it was written for: the preset is taken back once it no longer applies there as `project`.
     from: PathBuf,
+    /// The config whose preset it is. Another one has nothing to say about it. Not in records of 0.21.1 and before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    config: Option<String>,
     /// Newest first. Two only while a write is under way: if it is cut short, both are taken back.
     writes: Vec<Write>,
 }
@@ -228,6 +231,15 @@ fn record_file(root: &Path) -> PathBuf {
     paths::data_dir()
         .join("preset")
         .join(format!("{name}.json"))
+}
+
+impl Written {
+    /// Whether another config, which is still there, put it in.
+    fn of_another(&self) -> bool {
+        self.config
+            .as_ref()
+            .is_some_and(|c| crate::kept::config(c) == crate::kept::Config::Another)
+    }
 }
 
 /// What a start did to the project's local settings.
@@ -254,6 +266,11 @@ pub fn settle_projects(cfg: &Config) -> (Vec<String>, Vec<String>) {
                 .filter(|p| p.extension().is_some_and(|x| x == "json"))
             {
                 match crate::store::read_json::<Written>(&path) {
+                    // One that doesn't say whose it is counts where this config has a folder.
+                    Ok(Some(w))
+                        if w.of_another()
+                            || (w.config.is_none()
+                                && crate::folders::owner_of(cfg, &w.from).is_none()) => {}
                     Ok(Some(w)) => todo.extend(any_claude.map(|seat| (w.from, seat))),
                     Ok(None) => {}
                     Err(e) => failed.push(format!("{e:#}")),
@@ -328,7 +345,7 @@ pub fn settle_project(
     let Some(w) = crate::store::read_json::<Written>(&record)? else {
         return Ok(None);
     };
-    if as_project(&resolve(cfg, seat, &w.from)) {
+    if w.of_another() || as_project(&resolve(cfg, seat, &w.from)) {
         return Ok(None);
     }
     let path = crate::settings::local_file(&root);
@@ -371,6 +388,7 @@ fn write_project(
         }
         let w = Written {
             from: from.to_path_buf(),
+            config: Some(crate::kept::this_config()),
             writes: writes.to_vec(),
         };
         crate::store::write_json(record, &serde_json::to_value(&w)?)

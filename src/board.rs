@@ -278,8 +278,8 @@ pub struct Task {
     /// Done, with the chain's next step not on the board yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub step_due: bool,
-    /// Kuayle was asked for the issue (no `remote` yet) or to take the result, and its answer isn't on record: it may
-    /// have done it.
+    /// Kuayle was asked for the issue (no `remote` yet) or to take the result (`result`, whatever the status), and its
+    /// answer isn't on record: it may have done it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked: bool,
     pub at: u64,
@@ -384,7 +384,11 @@ pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
     let record = task_file(&t.id);
     let mut before: Option<Task> = store::read_json(&record)?;
     t.board = Some(k.board());
-    t.asked = false;
+    // A result that was asked for and not answered stays on record until the task is finished.
+    let pending = before
+        .as_ref()
+        .is_some_and(|b| b.asked && b.remote.is_some());
+    t.asked = pending && !matches!(t.status, Status::Done | Status::Failed);
     // Each thing asked of Kuayle is on record before, and as done after: whatever fails, or if its answer is lost,
     // asking again goes on from there and doesn't do it twice.
     let id = match &t.remote {
@@ -414,7 +418,7 @@ pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
         told.remote = t.remote.clone();
         told.board = t.board.clone();
         if let Some(r) = t.result.as_deref().filter(|r| !r.is_empty())
-            && told.result.as_deref() != Some(r)
+            && (told.asked || told.result.as_deref() != Some(r))
         {
             let text = format!(
                 "{} ({}): {r}",
@@ -423,6 +427,7 @@ pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
             );
             if !(told.asked && k.has_comment(&id, &text)?) {
                 told.asked = true;
+                told.result = t.result.clone();
                 store::write_json(&record, &told)?;
                 k.comment(&id, &text)?;
             }
@@ -480,14 +485,21 @@ pub fn tasks(cfg: &crate::config::Config) -> Result<Vec<Task>> {
     let Some(k) = remote(cfg)? else {
         return Ok(local.into_iter().filter(of_this_board).collect());
     };
-    // An identifier means something on its own board only. (A record from before boards were noted counts as this one's.)
-    let board = k.board();
-    let (mut local, others): (Vec<Task>, Vec<Task>) = local
-        .into_iter()
-        .partition(|t| t.board.as_ref().is_none_or(|b| *b == board));
-    let mut out = Vec::new();
     let issues = k.issues()?;
-    // An issue it was asked for and whose answer didn't come: the one that reads the same and is nobody's yet.
+    // An identifier means something on its own board only. A record from before boards were noted (0.21.1) is this
+    // one's if the issue of that name still says what the task does.
+    let board = k.board();
+    let (mut local, others): (Vec<Task>, Vec<Task>) =
+        local
+            .into_iter()
+            .partition(|t| match (&t.board, &t.remote) {
+                (Some(b), _) => *b == board,
+                (None, None) => true,
+                (None, Some(id)) => issues.iter().any(|i| i.identifier == *id && i.may_be(t)),
+            });
+    let mut out = Vec::new();
+    // An issue it was asked for and whose answer didn't come: the first that names the task. (One copied from it by
+    // hand does too.)
     let known = |local: &[Task], id: &str| {
         local
             .iter()
@@ -498,7 +510,8 @@ pub fn tasks(cfg: &crate::config::Config) -> Result<Vec<Task>> {
             && local[n].remote.is_none()
             && let Some(i) = issues
                 .iter()
-                .find(|i| i.reads_as(&local[n]) && !known(&local, &i.identifier))
+                .filter(|i| i.is_of(&local[n].id) && !known(&local, &i.identifier))
+                .min_by_key(|i| i.number())
         {
             local[n].remote = Some(i.identifier.clone());
         }

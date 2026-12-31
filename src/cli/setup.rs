@@ -191,15 +191,6 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             // Only the name ties these to a seat, and an earlier one may have been another account's.
             let left = seatwise::remove::leftovers(&name)?;
             let taken = Config::load().is_ok_and(|c| c.seat_named(&name).is_ok());
-            if !taken && let Some(theirs) = left.of_another_config() {
-                bail!(
-                    seatwise::error::UserError::new(format!(
-                        "a seat '{name}' of another config that uses the same data folder has secrets ({theirs}), which \
-                         a new seat of that name would get"
-                    ))
-                    .resolution("Take another name")
-                );
-            }
             if !left.is_empty() && !taken && leftovers.is_none() {
                 bail!(
                     seatwise::error::UserError::new(format!(
@@ -216,7 +207,8 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             let folder = paths::from_home(&dir);
             let existed = folder.is_dir();
             let had_settings = folder.join("settings.json").symlink_metadata().is_ok();
-            let (cfg, source) = write_config(|file| {
+            let mut dropped = false;
+            let added = write_config(|file| {
                 file.add_seat(&name, &dir, &aliases)?;
                 if agent != seatwise::config::Agent::Claude {
                     file.set_seat(&name, "agent", agent.as_str())?;
@@ -232,13 +224,34 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 // Once the seat is known to be one that can be added, and before it is there: it must never start
                 // with what should be gone.
                 if !left.is_empty() && leftovers.as_deref() == Some("drop") {
+                    if seatwise::remove::leftovers(&name)? != left {
+                        bail!(
+                            seatwise::error::UserError::new(format!(
+                                "what the earlier seat '{name}' left changed meanwhile, so nothing was deleted or added"
+                            ))
+                            .resolution("Run it again")
+                        );
+                    }
                     left.drop_all().context(
                         "nothing was added: what the earlier seat left couldn't all be deleted",
                     )?;
+                    dropped = true;
                     outln!("deleted from the earlier seat '{name}': {}", left.text());
                 }
+                // What is kept about a folder that isn't there any more isn't about the one to be made.
+                if !existed && let Some(seat) = cfg.seat(&name) {
+                    seatwise::kept::forget(seat)?;
+                }
                 Ok((cfg, source))
-            })?;
+            });
+            let (cfg, source) = match added {
+                Err(e) if dropped => {
+                    return Err(e.context(format!(
+                        "seat '{name}' wasn't added; what the earlier one left is already deleted"
+                    )));
+                }
+                r => r?,
+            };
             if !left.is_empty() && leftovers.as_deref() != Some("drop") {
                 outln!("kept from the earlier seat '{name}': {}", left.text());
             }
@@ -315,12 +328,21 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     seatwise::vault::names(&gone)
                 );
             }
-            if !stay.is_empty() {
+            let (unknown, others): (Vec<_>, Vec<_>) = stay
+                .iter()
+                .partition(|h| h.whose == seatwise::vault::Whose::Unknown);
+            for h in unknown {
                 outln!(
-                    "  kept: values of secrets not known to be this config's seat's: {} (`seat vault unset <name> \
-                     --seat {}` before the removal deletes one; later `seat add` asks about them)",
-                    seatwise::vault::names(&stay),
-                    seat.name
+                    "  kept: a value of {}, from before seatwise recorded whose it is (before the removal, `{}` \
+                     deletes it)",
+                    h.name,
+                    seatwise::vault::unset_command(&cfg, h)
+                );
+            }
+            if !others.is_empty() {
+                outln!(
+                    "  kept: another config's values of secrets: {}",
+                    seatwise::vault::names(others)
                 );
             }
             if !dry_run {

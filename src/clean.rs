@@ -350,8 +350,10 @@ fn leftover_state(cfg: &Config) -> Vec<Item> {
     .flat_map(|d| entries(d))
     .filter(|p| p.extension().is_some_and(|x| x == "json"))
     .filter(|p| {
-        p.file_stem()
-            .is_some_and(|s| cfg.seat(&s.to_string_lossy()).is_none())
+        p.file_stem().is_some_and(|s| {
+            cfg.seat(crate::kept::name_of(&s.to_string_lossy()))
+                .is_none()
+        })
     })
     .map(|p| Item {
         kind: "state",

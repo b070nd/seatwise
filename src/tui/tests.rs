@@ -1482,3 +1482,25 @@ fn live_write_child() {
         serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     assert_eq!(v, serde_json::json!({ "model": "keep-me" }));
 }
+
+#[test]
+fn a_revealed_value_is_gone_when_its_time_is_up() {
+    let (_t, mut a) = app(&TEAM.replace(
+        "[vault.TOKEN]\n",
+        "[vault.TOKEN]\nkind = \"placeholder\"\nvalue = \"plain\"\n",
+    ));
+    goto(&mut a, Tab::Vault);
+    a.select(&ItemId::Vault("TOKEN".into()));
+    let card = |a: &App| -> String { a.card().iter().map(|l| l.to_string() + "\n").collect() };
+    let value = (
+        "TOKEN".to_string(),
+        vec![("shared".into(), "s3cret".into())],
+    );
+    // The card is drawn once before, once while it shows, and once after, with nothing else changed.
+    assert!(!card(&a).contains("s3cret"));
+    let now = std::time::Instant::now();
+    a.revealed = Some((value.clone(), now));
+    assert!(card(&a).contains("s3cret"), "{}", card(&a));
+    a.revealed = Some((value, now - model::REVEAL_FOR));
+    assert!(!card(&a).contains("s3cret"), "{}", card(&a));
+}

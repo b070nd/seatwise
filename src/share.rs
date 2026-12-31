@@ -75,13 +75,7 @@ impl Bounds {
         {
             return Some(w.clone());
         }
-        // Likewise a project inside the seat's folder.
-        if inside
-            && folders::folder_of(cfg, &end).is_none_or(|f| {
-                let f = crate::paths::from_home(&f.path);
-                folders::key(&folders::normalize(&f, &home)).len() <= base.len()
-            })
-        {
+        if inside && !self.nested(cfg, &end, base) {
             return None;
         }
         match folders::owner_of(cfg, &end)? {
@@ -91,6 +85,14 @@ impl Bounds {
             crate::config::Owner::Nobody => Some("a folder closed to every seat".into()),
             _ => None,
         }
+    }
+
+    /// Whether the config has a folder of its own for `end`, inside `base`: the inner one counts there too.
+    fn nested(&self, cfg: &Config, end: &Path, base: &[String]) -> bool {
+        folders::folder_of(cfg, end).is_some_and(|f| {
+            let f = folders::normalize(&crate::paths::from_home(&f.path), &crate::paths::home());
+            folders::key(&f).len() > base.len()
+        })
     }
 }
 
@@ -150,11 +152,18 @@ pub fn copy_to_seat(cfg: &Config, seat: &Seat, src: &Path, dst: &Path) -> Result
                 left.push((src.join(&name), dst.join(&name)));
             }
         } else {
-            // Where the content comes from: a link can lead out of the shared folder to another seat's file.
-            let from = folders::key(&real(&src));
-            if !from.starts_with(&source)
+            // Where the content comes from: a link can lead out of the shared folder to another seat's file, and
+            // another seat's project can lie in it.
+            let from = real(&src);
+            if (!folders::key(&from).starts_with(&source) || bounds.nested(cfg, &from, &source))
                 && let Some(whose) = bounds.whose(cfg, &src, &source)
             {
+                if folders::key(&from).starts_with(&source) {
+                    bail!(
+                        "{} is in {whose}, so it isn't copied: keep that project outside the shared folder",
+                        src.display()
+                    );
+                }
                 bail!(
                     "{} leads to {whose}, so it isn't copied: replace the link with a file of its own",
                     src.display()

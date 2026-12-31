@@ -38,7 +38,7 @@ How every command reads its arguments:
 | Command | What it does |
 |---|---|
 | `seat init [--print] [--force]` | Finds the Claude Code config folders on this machine (a folder with `projects/` or a Claude Code or Codex state file; other tools' folders and `*-backup` are skipped) and proposes a config: one seat per folder, each one's account, and folders taken from each seat's transcripts and prompt history. Writes it when there's no config yet. `--print` only shows it; `--force` replaces an existing config, which is kept beside it as `config.toml.bak` (then `.bak.2`, ...) |
-| `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex] [--leftovers keep\|drop]` | Adds a seat. When an earlier seat of that name left secrets, team mail or handoffs, it says so and stops: `--leftovers keep` gives them to the new seat, `drop` deletes them, and when that fails no seat is added. It is refused when the secrets were set with another config that uses the same data folder. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. A relative `--config-dir` is taken from the current folder and written in full. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands, output styles and plugins; its login and plugin data stay behind, and what an adopted folder already has stays as it is and is named ([what that covers](security.md#mcp-servers-plugins-and-their-tokens)). It also installs the seatwise skills and the guard hooks, and prints the seat's shell commands (`claude-<name>`, one per alias) |
+| `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex] [--leftovers keep\|drop]` | Adds a seat. When an earlier seat of that name left secrets, team mail or handoffs, it says so and stops: `--leftovers keep` gives them to the new seat, `drop` deletes them, and when that fails no seat is added. Secrets another config on the same data folder set for its own seat of that name stay with that config. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. A relative `--config-dir` is taken from the current folder and written in full. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands, output styles and plugins; its login and plugin data stay behind, and what an adopted folder already has stays as it is and is named ([what that covers](security.md#mcp-servers-plugins-and-their-tokens)). It also installs the seatwise skills and the guard hooks, and prints the seat's shell commands (`claude-<name>`, one per alias) |
 | `seat login <seat> [--desktop]` | Runs `claude auth login` in the seat's environment, then pins the account if none is pinned yet, and offers the usage profile that fits the plan. `--desktop` then opens the seat's desktop app, which has a login of its own, to sign in there with the same account ([both on one account](desktop.md#one-account-for-the-app-and-the-command-line); macOS) |
 | `seat pin <seat>` | Records the org and email the seat is signed into, so a later login to the wrong one is caught |
 | `seat config-path` | Prints where the config file is |
@@ -396,7 +396,7 @@ the agent's own sandbox setting. It doesn't stop the session reading other seats
 
 | Level | Claude Code | Codex |
 |---|---|---|
-| `read` | sandbox on; commands can't write in your home folder or the seat's folders; Edit, Write and NotebookEdit denied | `read-only` |
+| `read` | sandbox on; commands can write temporary files, not in your home folder or the seat's folders; Edit, Write and NotebookEdit denied | `read-only` |
 | `write` | sandbox on; commands write in the session's folder and the temp folder only | `workspace-write` |
 | `full` | sandbox off | `danger-full-access` |
 
@@ -424,10 +424,11 @@ $ seat sandbox frontier write        # or read, full, off
   `--with` profiles. Sandbox settings seatwise doesn't pass, such as a project's list of commands excluded from the
   sandbox, still apply.
 - **Nothing you set yourself is lost.** Unset, the agent's own sandbox setting is left alone. Set `off`, or remove the
-  level, and seatwise takes back exactly what it wrote. Your own settings, such as allowed network hosts, stay.
+  level, and seatwise takes back exactly what it wrote. Your own settings, such as allowed network hosts, stay, and so
+  does a value you changed since.
 - **Settings are checked.** A seat whose sandbox settings can't be written doesn't start. `seat doctor` reports a seat
   whose settings don't match, and `--fix` puts them back. This is about the settings only: seatwise doesn't tell Claude
-  Code to refuse to run where its sandbox can't start (native Windows has none).
+  Code to refuse to run where its sandbox can't start. Native Windows has none: there only the permission rules hold.
 - **Only a person changes it.** `seat sandbox <seat> <level>` is refused from inside a session. A team seat that needs
   more can ask with the `request` tool (see [Requests](teams.md#requests)).
 - **The sandbox is the agent's.** Claude Code's sandbox covers Bash and the commands it starts. Its file tools follow
@@ -799,6 +800,9 @@ Sessions ran `/model` and answered "always allow" one too many times, and the se
 seat sync restore acme                # back to the last snapshot
 seat sync restore acme                # changed your mind: swap again
 ```
+
+The copies are kept in seatwise's data folder, readable only by you, for the seat's name and folder together: a new seat
+of an old name starts without any. Files that hold a login are never copied, even when `track` names them.
 
 ## For tools and scripts
 

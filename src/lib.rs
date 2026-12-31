@@ -31,6 +31,7 @@ pub mod home;
 pub mod hybrid;
 pub mod init;
 pub mod intent;
+pub mod kept;
 pub mod kuayle;
 pub mod launch;
 pub mod link;

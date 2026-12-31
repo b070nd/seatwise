@@ -160,7 +160,7 @@ impl Plan {
 }
 
 /// What a seat called `name` left behind that a new one of that name would get: its secrets, mail and handoffs.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Leftovers {
     name: String,
     secrets: Vec<crate::vault::Held>,
@@ -171,7 +171,11 @@ pub struct Leftovers {
 pub fn leftovers(name: &str) -> Result<Leftovers> {
     Ok(Leftovers {
         name: name.into(),
-        secrets: crate::vault::secrets_of(&[name.to_string()])?,
+        // Another config's are for a seat of its own: a new one here doesn't get them.
+        secrets: crate::vault::secrets_of(&[name.to_string()])?
+            .into_iter()
+            .filter(|h| h.whose != crate::vault::Whose::AnotherConfig)
+            .collect(),
         mail: crate::board::has_mail(name)?,
         handoffs: crate::handoff::ids_of(name)?,
     })
@@ -180,17 +184,6 @@ pub fn leftovers(name: &str) -> Result<Leftovers> {
 impl Leftovers {
     pub fn is_empty(&self) -> bool {
         self.secrets.is_empty() && !self.mail && self.handoffs.is_empty()
-    }
-
-    /// The secrets that were set with another config on the same data folder: they aren't left over, that config has
-    /// a seat of the name (or had one). Not this one's to give away or delete.
-    pub fn of_another_config(&self) -> Option<String> {
-        let theirs: Vec<_> = self
-            .secrets
-            .iter()
-            .filter(|h| h.whose == crate::vault::Whose::AnotherConfig)
-            .collect();
-        (!theirs.is_empty()).then(|| crate::vault::names(theirs))
     }
 
     pub fn text(&self) -> String {
@@ -209,7 +202,9 @@ impl Leftovers {
 
     pub fn drop_all(&self) -> Result<()> {
         crate::vault::forget_all(&self.secrets)?;
-        crate::board::drop_mail(&self.name)?;
+        if self.mail {
+            crate::board::drop_mail(&self.name)?;
+        }
         for id in &self.handoffs {
             crate::handoff::delete(id)?;
         }
@@ -444,6 +439,7 @@ pub fn purge(plan: &Plan, seat: &Seat, after: &Config) -> Result<Vec<String>> {
             )),
         }
         delete(&plan.config_dir)?;
+        crate::kept::forget(seat)?;
         notes.push(format!("deleted {}", paths::contract(&plan.config_dir)));
     }
     if let Some(d) = &plan.desktop_dir {

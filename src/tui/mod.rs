@@ -59,7 +59,8 @@ struct Cursor {
 }
 
 /// A card is cached for one item at one state.
-type CardKey = (Key, Option<ItemId>);
+/// With whether a revealed value shows: a card with one is never drawn again after its time.
+type CardKey = (Key, Option<ItemId>, bool);
 type Key = (usize, u64, u64);
 
 /// Work that runs in the background while the screen goes on: the desktop update, which takes minutes.
@@ -384,13 +385,13 @@ impl App {
 
     fn card(&self) -> Vec<Line<'static>> {
         let id = self.selected();
-        let key = (self.key_now(), id.clone());
+        let ctx = self.ctx();
+        let key = (self.key_now(), id.clone(), ctx.revealed.is_some());
         if let Some((k, lines)) = self.card_cache.borrow().as_ref()
             && *k == key
         {
             return lines.clone();
         }
-        let ctx = self.ctx();
         let lines = match &id {
             Some(id) => self.pane().card(&ctx, id),
             None => self.pane().empty(&ctx),
@@ -1560,16 +1561,16 @@ pub fn run(exe: &Path) -> Result<()> {
             let mut wait = app.snap.world_at.map_or(snapshot::EVERY, |t| {
                 snapshot::EVERY.saturating_sub(t.elapsed())
             });
-            // A job running: the throbber turns, and what it says shows as it comes.
-            if app.job.is_some() {
-                wait = wait.min(std::time::Duration::from_millis(100));
-            }
             // A revealed value goes when its time is up, without waiting for a key.
             if let Some((_, at)) = &app.revealed {
                 match model::REVEAL_FOR.checked_sub(at.elapsed()) {
-                    Some(left) => wait = wait.min(left + std::time::Duration::from_millis(50)),
+                    Some(left) => wait = left + std::time::Duration::from_millis(50),
                     None => app.revealed = None,
                 }
+            }
+            // A job running: the throbber turns, and what it says shows as it comes.
+            if app.job.is_some() {
+                wait = wait.min(std::time::Duration::from_millis(100));
             }
             if event::poll(wait)? {
                 // Take what is queued (a mouse sweep is many events) before drawing again.
@@ -1584,7 +1585,8 @@ pub fn run(exe: &Path) -> Result<()> {
             }
             app.tick();
             // The board and what runs, on their own clock, whatever the input does.
-            if app.snap.stale() {
+            // Not while a value is revealed: a Kuayle that doesn't answer would keep it on the screen.
+            if app.snap.stale() && app.revealed.is_none() {
                 app.world();
             }
         }

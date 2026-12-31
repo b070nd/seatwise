@@ -260,7 +260,10 @@ token = "KUAYLE_TOKEN"        # a vault secret: seat vault add KUAYLE_TOKEN, the
   board before isn't mixed in. An issue whose name is taken by one of those is listed with a short suffix, and still
   answers to its name.
 - **A result Kuayle doesn't take** leaves the task claimed: finish it again. The comment isn't posted twice, and a
-  chain's next step that didn't get there is put in then.
+  chain's next step that didn't get there is put in then. When Kuayle was given the result and its answer never came,
+  the result is on record here, and finishing without one uses it.
+- **The line `(seatwise task t-...)`** at the end of an issue is how seatwise knows an issue it made when Kuayle's
+  answer was lost. It isn't shown in the task.
 - **What stays on this computer:** which processes a claim rests on (so a claim whose session is gone still turns
   failed), a chain's next steps and the folder to work in.
 - **Kuayle out of reach is said**, never shown as an empty board: `seat team tasks` and the `task` tool fail with
@@ -365,11 +368,13 @@ values = { "#k7m2" = "eu-central-1" }
   file only: one it didn't write, or that was changed since, stays unless you say `--force` (not from an agent
   session), and so do pulled secrets when `--all` is missing. A link is never written through.
   `--all` adds the secrets in plain text, so it is refused unless git ignores the file, and from an agent session. They
-  are written to a file in the repository's git folder first, so a pull that is killed leaves nothing git could pick up.
+  are written to a file of a new name first, where git can't pick it up. If the pull is killed, the next one removes it.
 - **A value on record that its store no longer has** stops what needs it, and says so: the shared value isn't used in its
   place. Set it again, or unset it to do without.
-- **Several configs on one data folder** (`SEATWISE_CONFIG`) share the vault, mail and handoffs, by the seats' names.
-  seatwise records which config a seat's or scope's secret was set with, and `seat remove` deletes only its own config's.
+- **Several configs on one data folder** (`SEATWISE_CONFIG`) share mail, handoffs and
+  the shared secrets. A seat's or scope's own secret belongs to the config it was set with: another one doesn't read,
+  replace or delete it, and can have its own. After you move a config file, set such secrets again. Those set by 0.21.1
+  and before have no config on record, so every config has them.
 
 ## Limits of teams
 

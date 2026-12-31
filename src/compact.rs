@@ -168,9 +168,16 @@ impl Change {
 
 /// Keep the seat's settings.json at the enforced window, or take an earlier one back when none is enforced.
 pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<Change>> {
-    let record = crate::paths::data_dir()
-        .join("compact")
-        .join(format!("{}.json", seat.name));
+    if seat.agent != Agent::Claude {
+        return Ok(None);
+    }
+    let path = crate::settings::file(seat);
+    let record = crate::kept::take(
+        &crate::paths::data_dir().join("compact"),
+        seat,
+        ".json",
+        |old| Ok(crate::store::read_json::<Written>(old)?.is_some_and(|w| w.file == path)),
+    )?;
     enforce_with(cfg, seat, &record)
 }
 

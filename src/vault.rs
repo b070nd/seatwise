@@ -329,10 +329,17 @@ pub fn held_by(e: &Entry, name: &str) -> Result<Vec<String>> {
     Ok(match e.kind {
         Kind::Placeholder => e.values.keys().cloned().collect(),
         Kind::Secret => {
-            let prefix = format!("{name}@");
-            index()?
+            let (idx, owners) = (index()?, owners()?);
+            let holders: std::collections::BTreeSet<&str> = idx
                 .iter()
-                .filter_map(|a| a.strip_prefix(&prefix).map(str::to_string))
+                .filter_map(|a| parts(a))
+                .filter(|(n, _)| *n == name)
+                .map(|(_, h)| h)
+                .collect();
+            holders
+                .into_iter()
+                .filter(|h| matches!(slot(name, Some(h), &idx, &owners), Slot::Here(a) if idx.contains(&a)))
+                .map(String::from)
                 .collect()
         }
         Kind::Connector => Vec::new(),
@@ -475,6 +482,9 @@ struct Pulled {
     digest: String,
     /// With secrets in it.
     all: bool,
+    /// Where it was being written: still there if that was cut off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    staged: Option<PathBuf>,
 }
 
 fn pulled_file() -> PathBuf {
@@ -561,6 +571,15 @@ pub fn pull(
     let _held = store::lock(&record)?;
     let mut pulled: BTreeMap<String, Pulled> = store::read_json(&record)?.unwrap_or_default();
     let key = crate::folders::key_string(&file);
+    // What a pull that was killed left: on record, so it is seatwise's.
+    if let Some(left) = pulled.get(&key).and_then(|p| p.staged.as_ref()) {
+        match std::fs::remove_file(left) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing {}", paths::contract(left)));
+            }
+            _ => {}
+        }
+    }
     let there = store::read(&file)?;
     // It reads the same already. Whoever wrote it, there is nothing to do, and nothing to call seatwise's own.
     if !force
@@ -596,20 +615,26 @@ pub fn pull(
         }
     }
     // On record first: stopped in between, its own file is taken for the user's, never the other way round.
+    let staged = if all { Some(staging(&root)?) } else { None };
     pulled.insert(
-        key,
+        key.clone(),
         Pulled {
             digest: digest(body.as_bytes()),
             all,
+            staged: staged.clone(),
         },
     );
     store::write_json(&record, &pulled)?;
-    if all {
-        store::write_private_from(&file, body, &staging(&root)?).with_context(|| {
-            format!(
-                "if the repository's git folder is on another drive, git has to ignore {STAGED} next to the file too"
-            )
+    if let Some(staged) = &staged {
+        store::write_private_from(&file, body, staged).with_context(|| {
+            "if the repository's git folder is on another drive, git has to ignore .env.local.seatwise.*.tmp next to \
+             the file too"
         })?;
+        if let Some(p) = pulled.get_mut(&key) {
+            p.staged = None;
+        }
+        // The file is written. Left on record, the name leads to nothing at the next pull.
+        let _ = store::write_json(&record, &pulled);
     } else {
         store::write(&file, body)?;
     }
@@ -626,18 +651,28 @@ fn ignored(root: &std::path::Path, name: &str) -> Result<bool> {
         .success())
 }
 
-/// What `.env.local` is called while it is being written.
-const STAGED: &str = ".env.local.seatwise.tmp";
-
-/// Where secrets on their way into a project's `.env.local` are written first. Killed halfway, the file stays: so it
-/// lies where git can't pick it up, next to its place if that is ignored too, else in the git folder itself.
+/// Where secrets on their way into a project's `.env.local` are written first, under a name nothing else has. Killed
+/// halfway, the file stays until the next pull: so it lies where git can't pick it up, next to its place if that is
+/// ignored too, else in the git folder itself.
 fn staging(root: &std::path::Path) -> Result<PathBuf> {
-    if ignored(root, STAGED)? {
-        return Ok(root.join(STAGED));
+    let name = format!(".env.local.seatwise.{}.tmp", unique());
+    if ignored(root, &name)? {
+        return Ok(root.join(name));
     }
     let dir = crate::git::read(root, &["rev-parse", "--absolute-git-dir"])
         .context("git doesn't say where the repository's git folder is")?;
-    Ok(PathBuf::from(dir).join(STAGED))
+    Ok(PathBuf::from(dir).join(name))
+}
+
+/// A short text that isn't given out twice.
+fn unique() -> String {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    crate::kept::tag(&format!(
+        "{} {} {:?}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        std::time::SystemTime::now()
+    ))
 }
 
 // ---- where secret values live ----
@@ -671,8 +706,9 @@ fn service() -> Result<String> {
     Ok(store::read_json(&service_file())?.unwrap_or_else(|| SERVICE.to_string()))
 }
 
-/// [`service`], decided at the first value stored in a data folder that isn't the default one.
-fn service_to_write(idx: &[String]) -> Result<String> {
+/// Decide on [`service`] at the first value stored in a data folder that isn't the default one, wherever that value
+/// goes: the keychain may be used later.
+fn name_service(idx: &[String]) -> Result<()> {
     if idx.is_empty() && !service_file().exists() && std::env::var_os("SEATWISE_DATA").is_some() {
         use sha2::{Digest as _, Sha256};
         let seed = format!(
@@ -688,21 +724,59 @@ fn service_to_write(idx: &[String]) -> Result<String> {
             .collect();
         store::write_json(&service_file(), &format!("{SERVICE}-{own}"))?;
     }
-    service()
+    Ok(())
 }
 
-/// Whose values the seats' and scopes' are: the config they were set with, by account. Several configs can use one data
-/// folder, each with a seat of the same name.
+/// Who set a seat's or scope's value, by account. Several configs can use one data folder, each with a seat of the same
+/// name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct Owner {
+    config: String,
+    /// Another one each time the value is set.
+    rev: String,
+}
+
+type Owners = BTreeMap<String, Owner>;
+
 fn owners_file() -> PathBuf {
     vault_dir().join("owners.json")
 }
 
-fn owners() -> Result<BTreeMap<String, String>> {
+fn owners() -> Result<Owners> {
     Ok(store::read_json(&owners_file())?.unwrap_or_default())
 }
 
-fn this_config() -> String {
-    crate::folders::key_string(&paths::config_file())
+/// The name and the holder in an account.
+fn parts(account: &str) -> Option<(&str, &str)> {
+    let (name, rest) = account.split_once('@')?;
+    Some((name, rest.split_once('@').map_or(rest, |(h, _)| h)))
+}
+
+/// Where this config keeps a holder's value.
+enum Slot {
+    /// This account, whether or not a value is there.
+    Here(String),
+    /// The holder's account has another config's value, and this one has none. Its own would go to this account.
+    Apart(String, Owner),
+}
+
+/// The first config to set a holder's value has the account of its name; another one's gets an account of its own.
+fn slot(name: &str, holder: Option<&str>, idx: &[String], owners: &Owners) -> Slot {
+    let plain = account(name, holder);
+    if holder.is_none() {
+        return Slot::Here(plain);
+    }
+    let this = crate::folders::key_string(&paths::config_file());
+    let own = format!("{plain}@{}", crate::kept::tag(&this));
+    if idx.contains(&own) {
+        return Slot::Here(own);
+    }
+    match owners.get(&plain) {
+        Some(o) if crate::kept::config(&o.config) != crate::kept::Config::This => {
+            Slot::Apart(own, o.clone())
+        }
+        _ => Slot::Here(plain),
+    }
 }
 
 /// The keychain prints a value with anything but plain characters in it as hex, which can't be told from a value that
@@ -761,34 +835,46 @@ fn write_file_store(map: &BTreeMap<String, String>) -> Result<()> {
 
 /// Keep a secret's value (the seat's own, or the shared one).
 pub fn store(name: &str, seat: Option<&str>, value: &str) -> Result<()> {
-    let acct = account(name, seat);
     let _held = store::lock(&index_file())?;
+    // Everything that is on record is read before anything is changed.
     let mut idx = index()?;
-    let service = if keychain() {
-        service_to_write(&idx)?
-    } else {
-        String::new()
-    };
-    // In the index before it is stored: stopped in between, the value is said to be missing. The other way round the
-    // shared one would be used in its place, and nothing would know of the stored one.
+    let owners = owners()?;
+    let (Slot::Here(acct) | Slot::Apart(acct, _)) = slot(name, seat, &idx, &owners);
+    if cfg!(target_os = "macos") {
+        name_service(&idx)?;
+    }
+    let service = service()?;
+    // In the index, and whose it is, before it is stored: stopped in between, the value is said to be missing, or an
+    // older one to be this config's. The other way round the shared one would be used in its place, and nothing would
+    // know of the stored one.
     let new = !idx.contains(&acct);
     if new {
         idx.push(acct.clone());
         save_index(idx.clone())?;
     }
-    let stored = put(&service, &acct, value);
-    if stored.is_err() && new {
-        idx.retain(|a| *a != acct);
-        save_index(idx)?;
+    let stored = (|| {
+        if seat.is_some() {
+            let mut owners = owners.clone();
+            let owner = Owner {
+                config: crate::kept::this_config(),
+                rev: unique(),
+            };
+            owners.insert(acct.clone(), owner);
+            store::write_json(&owners_file(), &owners)?;
+        }
+        put(&service, &acct, value)
+    })();
+    if stored.is_err() {
+        // The index first: what is in it and not stored is an error at every use.
+        if new {
+            idx.retain(|a| *a != acct);
+            save_index(idx)?;
+        }
+        if seat.is_some() {
+            store::write_json(&owners_file(), &owners)?;
+        }
     }
-    stored?;
-    // After the value: one that couldn't be written over stays its config's.
-    if seat.is_some() {
-        let mut owners = owners()?;
-        owners.insert(acct.clone(), this_config());
-        store::write_json(&owners_file(), &owners)?;
-    }
-    Ok(())
+    stored
 }
 
 fn put(service: &str, acct: &str, value: &str) -> Result<()> {
@@ -828,13 +914,29 @@ fn put(service: &str, acct: &str, value: &str) -> Result<()> {
 /// A secret's value, read only where it is used (a connector starting, an exported variable). One that is on record but
 /// not in its store is an error: another value must not take its place unsaid.
 fn fetch(name: &str, seat: Option<&str>) -> Result<Option<String>> {
-    let acct = account(name, seat);
-    if !index()?.contains(&acct) {
+    let idx = index()?;
+    let of = seat.map_or_else(|| "the shared".to_string(), |s| format!("{s}'s"));
+    let flag = seat.map_or_else(String::new, |s| format!(" --seat {s}"));
+    let acct = match slot(name, seat, &idx, &owners()?) {
+        Slot::Here(acct) => acct,
+        Slot::Apart(_, o) if crate::kept::config(&o.config) == crate::kept::Config::Another => {
+            return Ok(None);
+        }
+        // This config under its old name, maybe: not to be passed over for the shared value unsaid.
+        Slot::Apart(_, o) => bail!(
+            UserError::new(format!(
+                "{of} value of {name} was set with the config {}, which isn't there now",
+                paths::contract(std::path::Path::new(&o.config))
+            ))
+            .resolution(format!(
+                "If that config is this one, moved, set the value again: seat vault set {name}{flag}"
+            ))
+        ),
+    };
+    if !idx.contains(&acct) {
         return Ok(None);
     }
     let gone = || {
-        let of = seat.map_or_else(|| "the shared".to_string(), |s| format!("{s}'s"));
-        let flag = seat.map_or_else(String::new, |s| format!(" --seat {s}"));
         UserError::new(format!("{of} value of {name} is on record, but {} doesn't have it", if keychain() { "the keychain" } else { "seatwise's own file" }))
             .resolution(format!(
                 "Set it again (seat vault set {name}{flag}), or do without it (seat vault unset {name}{flag}). A value \
@@ -876,17 +978,22 @@ pub fn shared_secret(name: &str) -> Result<Option<String>> {
     fetch(name, None)
 }
 
-/// Drop a value; true when there was one.
+/// Drop this config's value; true when there was one.
 pub fn forget(name: &str, seat: Option<&str>) -> Result<bool> {
-    let acct = account(name, seat);
     let _held = store::lock(&index_file())?;
-    let mut idx = index()?;
-    if !idx.contains(&acct) {
-        return Ok(false);
+    let idx = index()?;
+    match slot(name, seat, &idx, &owners()?) {
+        Slot::Here(acct) if idx.contains(&acct) => drop_value(&acct, idx).map(|()| true),
+        _ => Ok(false),
     }
+}
+
+/// Delete the value of an account that is in the index `idx`. The caller holds the index's lock.
+fn drop_value(acct: &str, mut idx: Vec<String>) -> Result<()> {
+    let mut owners = owners()?;
     if keychain() {
         let out = std::process::Command::new("/usr/bin/security")
-            .args(["delete-generic-password", "-s", &service()?, "-a", &acct])
+            .args(["delete-generic-password", "-s", &service()?, "-a", acct])
             .stdout(std::process::Stdio::null())
             .output()
             .context("running security")?;
@@ -899,16 +1006,15 @@ pub fn forget(name: &str, seat: Option<&str>) -> Result<bool> {
         }
     } else {
         let mut map = read_file_store()?;
-        map.remove(&acct);
+        map.remove(acct);
         write_file_store(&map)?;
     }
     idx.retain(|a| *a != acct);
     save_index(idx)?;
-    let mut owners = owners()?;
-    if owners.remove(&acct).is_some() {
+    if owners.remove(acct).is_some() {
         store::write_json(&owners_file(), &owners)?;
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Which config a stored value was set with.
@@ -916,7 +1022,7 @@ pub fn forget(name: &str, seat: Option<&str>) -> Result<bool> {
 pub enum Whose {
     ThisConfig,
     AnotherConfig,
-    /// Stored before seatwise kept that.
+    /// Stored before seatwise kept that. Every config on the data folder has it.
     Unknown,
 }
 
@@ -926,6 +1032,18 @@ pub struct Held {
     pub name: String,
     pub holder: String,
     pub whose: Whose,
+    account: String,
+    /// Which setting of the value this is ([`Owner::rev`]).
+    rev: Option<String>,
+}
+
+/// The `seat vault unset` that deletes a value.
+pub fn unset_command(cfg: &Config, h: &Held) -> String {
+    let whose = match cfg.scopes.iter().find(|s| s.reference == h.holder) {
+        Some(s) => format!("--scope {}", crate::quote::typed(&label(cfg, s))),
+        None => format!("--seat {}", h.holder),
+    };
+    format!("seat vault unset {} {whose}", h.name)
 }
 
 /// The names in `held`, each once, for a person.
@@ -937,31 +1055,51 @@ pub fn names<'a>(held: impl IntoIterator<Item = &'a Held>) -> String {
 
 /// The secrets with a value held by one of `holders` (seats, or scope references).
 pub fn secrets_of(holders: &[String]) -> Result<Vec<Held>> {
-    let (owners, here) = (owners()?, this_config());
+    let owners = owners()?;
     let mut out: Vec<Held> = index()?
         .iter()
-        .filter_map(|a| a.split_once('@').map(|(n, h)| (a, n, h)))
+        .filter_map(|a| parts(a).map(|(n, h)| (a, n, h)))
         .filter(|(_, _, h)| holders.iter().any(|x| x == h))
-        .map(|(a, n, h)| Held {
-            name: n.into(),
-            holder: h.into(),
-            whose: match owners.get(a) {
-                Some(o) if *o == here => Whose::ThisConfig,
-                Some(_) => Whose::AnotherConfig,
-                None => Whose::Unknown,
-            },
-        })
+        .map(|(a, n, h)| held(a, n, h, &owners))
         .collect();
     out.sort();
     Ok(out)
 }
 
-/// Drop these values, all of them that can be. An error names the ones still stored.
+fn held(account: &str, name: &str, holder: &str, owners: &Owners) -> Held {
+    let owner = owners.get(account);
+    Held {
+        name: name.into(),
+        holder: holder.into(),
+        whose: match owner.map(|o| crate::kept::config(&o.config)) {
+            Some(crate::kept::Config::This) => Whose::ThisConfig,
+            Some(_) => Whose::AnotherConfig,
+            None => Whose::Unknown,
+        },
+        account: account.into(),
+        rev: owner.map(|o| o.rev.clone()),
+    }
+}
+
+/// Drop a value if it is still the one `h` was made of.
+fn forget_held(h: &Held) -> Result<()> {
+    let _held = store::lock(&index_file())?;
+    let idx = index()?;
+    if !idx.contains(&h.account) {
+        return Ok(());
+    }
+    if held(&h.account, &h.name, &h.holder, &owners()?) != *h {
+        bail!("it was set again meanwhile");
+    }
+    drop_value(&h.account, idx)
+}
+
+/// Drop these values, all of them that can be and are as they were. An error names the ones still stored.
 pub fn forget_all(held: &[Held]) -> Result<()> {
     let mut left = Vec::new();
     let mut why = String::new();
     for h in held {
-        if let Err(e) = forget(&h.name, Some(&h.holder)) {
+        if let Err(e) = forget_held(h) {
             left.push(h);
             why = format!("{e:#}");
         }
@@ -983,7 +1121,7 @@ pub enum Has {
     Missing,
     /// Connectors have no value of their own.
     NotNeeded,
-    /// The record of which values exist is damaged or cannot be read.
+    /// The record of which values exist is damaged or cannot be read, or the value is of a config that isn't there.
     Unreadable,
 }
 
@@ -1012,10 +1150,16 @@ pub fn has(e: &Entry, name: &str, seat: Option<&str>) -> Has {
             }
         }
         Kind::Secret => {
-            let Ok(idx) = index() else {
+            let (Ok(idx), Ok(owners)) = (index(), owners()) else {
                 return Has::Unreadable;
             };
-            if seat.is_some_and(|s| idx.contains(&account(name, Some(s)))) {
+            let slot = slot(name, seat, &idx, &owners);
+            if let Slot::Apart(_, o) = &slot
+                && crate::kept::config(&o.config) == crate::kept::Config::Gone
+            {
+                return Has::Unreadable;
+            }
+            if seat.is_some() && matches!(&slot, Slot::Here(a) if idx.contains(a)) {
                 Has::Own
             } else if idx.contains(&account(name, None)) {
                 Has::Shared
@@ -1383,7 +1527,9 @@ mod tests {
         let at = staging(&root).unwrap();
         assert!(at.starts_with(root.join(".git")), "{}", at.display());
         std::fs::write(root.join(".gitignore"), ".env*\n").unwrap();
-        assert_eq!(staging(&root).unwrap(), root.join(STAGED));
+        let at = staging(&root).unwrap();
+        assert_eq!(at.parent(), Some(root.as_path()));
+        assert_ne!(staging(&root).unwrap(), at);
     }
 
     #[test]

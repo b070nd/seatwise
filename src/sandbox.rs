@@ -22,7 +22,7 @@ use crate::store;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A sandbox level, strictest first: `Read < Write < Full`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -52,7 +52,7 @@ impl Level {
     /// What the level lets a session do.
     pub fn what(self) -> &'static str {
         match self {
-            Level::Read => "reads, writes nothing",
+            Level::Read => "no writing outside temporary files",
             Level::Write => "writes in its folder and the temp folder only",
             Level::Full => "no sandbox",
         }
@@ -156,6 +156,9 @@ struct Applied {
     /// Codex: `sandbox_mode` before seatwise set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codex_before: Option<String>,
+    /// Codex: what seatwise set it to; while a new level is being written, the old one too. Another value is the user's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    codex_wrote: Vec<String>,
     /// Records from before `writes`: the settings added, and what earlier changes added.
     #[serde(default, skip_serializing)]
     claude: Value,
@@ -164,6 +167,15 @@ struct Applied {
 }
 
 impl Applied {
+    /// The values of `sandbox_mode` that are seatwise's, an older record's included.
+    fn codex_wrote(&self) -> Vec<String> {
+        if !self.codex_wrote.is_empty() {
+            return self.codex_wrote.clone();
+        }
+        let level = self.level.map(|l| l.codex_mode().to_string());
+        level.into_iter().collect()
+    }
+
     /// The Claude Code writes on record, an older record's included (it kept no values from before).
     fn claude_writes(&self) -> Vec<Write> {
         if !self.writes.is_empty() {
@@ -180,14 +192,34 @@ impl Applied {
     }
 }
 
-fn record_file(seat: &str) -> PathBuf {
-    crate::paths::data_dir()
-        .join("sandbox")
-        .join(format!("{seat}.json"))
+fn records() -> PathBuf {
+    crate::paths::data_dir().join("sandbox")
 }
 
-fn record(seat: &str) -> Result<Option<Applied>> {
-    store::read_json(&record_file(seat))
+/// Whether a record kept by the seat's name alone is about this seat's files: what it says seatwise wrote is there.
+/// For Codex that is one word, which another seat can have set itself: so only while the seat has a level, and never to
+/// take a sandbox back.
+fn about(cfg: &Config, seat: &Seat, old: &Path) -> Result<bool> {
+    let Some(had) = store::read_json::<Applied>(old)? else {
+        return Ok(false);
+    };
+    Ok(match seat.agent {
+        Agent::Claude => {
+            let now = crate::settings::read(&crate::settings::file(seat))?;
+            had.claude_writes()
+                .iter()
+                .any(|w| crate::settings::holds(&now, &w.added))
+        }
+        Agent::Codex => {
+            of(cfg, seat).is_some()
+                && codex_mode(seat)?.is_some_and(|now| had.codex_wrote().contains(&now))
+        }
+    })
+}
+
+fn record(cfg: &Config, seat: &Seat) -> Result<Option<Applied>> {
+    let file = crate::kept::find(&records(), seat, ".json", |old| about(cfg, seat, old))?;
+    store::read_json(&file)
 }
 
 fn codex_file(seat: &Seat) -> PathBuf {
@@ -225,9 +257,9 @@ pub enum State {
 
 pub fn state(cfg: &Config, seat: &Seat) -> State {
     let want = of(cfg, seat).map(|e| e.level);
-    let had = match record(&seat.name) {
+    let had = match record(cfg, seat) {
         Ok(had) => had,
-        Err(e) => return State::Unknown(e.to_string()),
+        Err(e) => return State::Unknown(format!("{e:#}")),
     };
     match want {
         None if had.is_some() => State::Leftover,
@@ -255,17 +287,16 @@ pub fn state(cfg: &Config, seat: &Seat) -> State {
 
 /// Bring the seat's settings to its level, taking back an earlier one. A note when it changed something.
 pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
+    // Before anything else: an old record of a level that is in place would else stay, and nothing take it back.
+    let file = crate::kept::take(&records(), seat, ".json", |old| about(cfg, seat, old))?;
     if state(cfg, seat) == State::Current {
         return Ok(None);
     }
     let want = of(cfg, seat);
-    let first = record(&seat.name)?;
-    let fresh = first.is_none();
-    let had = first.unwrap_or_default();
+    let _lock = store::lock(&file)?;
+    let had: Applied = store::read_json(&file)?.unwrap_or_default();
     match seat.agent {
         Agent::Claude => {
-            let _lock = store::lock(&record_file(&seat.name))?;
-            let had = record(&seat.name)?.unwrap_or_default();
             let want_settings = want
                 .as_ref()
                 .map(|e| claude_settings(cfg, seat, e.level))
@@ -273,7 +304,7 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
             let (writes, _) =
                 crate::settings::own(cfg, seat, &had.claude_writes(), &want_settings, |w| {
                     save(
-                        &seat.name,
+                        &file,
                         Some(Applied {
                             writes: w.to_vec(),
                             ..Applied::default()
@@ -281,7 +312,7 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
                     )
                 })?;
             save(
-                &seat.name,
+                &file,
                 want.as_ref().map(|e| Applied {
                     level: Some(e.level),
                     writes,
@@ -295,37 +326,38 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
             let mut doc: toml_edit::DocumentMut = text
                 .parse()
                 .with_context(|| format!("{} is not valid TOML; fix it first", path.display()))?;
-            let before = if fresh {
-                doc.get("sandbox_mode")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-            } else {
-                had.codex_before.clone()
-            };
-            match &want {
-                Some(e) => {
-                    doc["sandbox_mode"] = toml_edit::value(e.level.codex_mode());
+            let now = doc
+                .get("sandbox_mode")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            // A value that isn't the one seatwise wrote is the user's, and what a level is taken back to.
+            let wrote = had.codex_wrote();
+            let ours = now.as_ref().is_some_and(|n| wrote.contains(n));
+            let before = if ours { had.codex_before } else { now };
+            let level = want.as_ref().map(|e| e.level.codex_mode().to_string());
+            match level.as_ref().or(before.as_ref()) {
+                Some(mode) => doc["sandbox_mode"] = toml_edit::value(mode.as_str()),
+                None => {
+                    doc.remove("sandbox_mode");
                 }
-                None => match &before {
-                    Some(b) => doc["sandbox_mode"] = toml_edit::value(b.as_str()),
-                    None => {
-                        doc.remove("sandbox_mode");
-                    }
-                },
             }
             save(
-                &seat.name,
+                &file,
                 Some(Applied {
                     codex_before: before.clone(),
+                    codex_wrote: wrote.into_iter().chain(level.clone()).collect(),
                     ..Applied::default()
                 }),
             )?;
-            store::write(&path, doc.to_string())?;
+            if doc.to_string() != text {
+                store::write(&path, doc.to_string())?;
+            }
             save(
-                &seat.name,
+                &file,
                 want.as_ref().map(|e| Applied {
                     level: Some(e.level),
                     codex_before: before,
+                    codex_wrote: level.into_iter().collect(),
                     ..Applied::default()
                 }),
             )?;
@@ -342,25 +374,29 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
     }))
 }
 
-fn save(seat: &str, a: Option<Applied>) -> Result<()> {
-    let path = record_file(seat);
+fn save(record: &Path, a: Option<Applied>) -> Result<()> {
     match a {
-        Some(a) => store::write_json(&path, &a),
-        None => match std::fs::remove_file(&path) {
+        Some(a) => store::write_json(record, &a),
+        None => match std::fs::remove_file(record) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         },
     }
 }
 
-/// One line for a seat: "read (reads, writes nothing), set by role 'reviewer'" or "not managed".
+/// One line for a seat: "read (no writing outside temporary files), set by role 'reviewer'" or "not managed".
 pub fn label(cfg: &Config, seat: &Seat) -> String {
     match of(cfg, seat) {
         Some(e) => format!(
-            "{} ({}), set by {}",
+            "{} ({}), set by {}{}",
             e.level.as_str(),
             e.level.what(),
-            e.from
+            e.from,
+            if cfg!(windows) && seat.agent == Agent::Claude && e.level != Level::Full {
+                "; Claude Code has no sandbox on Windows itself, only its permission rules hold"
+            } else {
+                ""
+            }
         ),
         None => "not managed".into(),
     }

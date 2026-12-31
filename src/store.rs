@@ -110,12 +110,9 @@ fn replace(path: &Path, data: &[u8], private: bool) -> Result<()> {
     replace_from(path, data, private, &tmp)
 }
 
-/// [`write_private`] with the unfinished file at `staged`, on the same drive, instead of next to `path`. One writer at a
-/// time: what an earlier one left there is replaced.
+/// [`write_private`] with the unfinished file at `staged`, on the same drive, instead of next to `path`. A file that is
+/// there already is somebody's: an error.
 pub fn write_private_from(path: &Path, data: impl AsRef<[u8]>, staged: &Path) -> Result<()> {
-    if there(staged)? {
-        fs::remove_file(staged).with_context(|| format!("removing {}", staged.display()))?;
-    }
     replace_from(path, data.as_ref(), true, staged)
 }
 
@@ -167,6 +164,7 @@ fn beside(path: &Path) -> Result<PathBuf> {
 
 fn replace_from(path: &Path, data: &[u8], private: bool, tmp: &Path) -> Result<()> {
     let path = target(path);
+    let mut made = false;
     let written = (|| -> std::io::Result<()> {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -175,6 +173,7 @@ fn replace_from(path: &Path, data: &[u8], private: bool, tmp: &Path) -> Result<(
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         }
         let mut file = options.open(tmp)?;
+        made = true;
         if !private && let Ok(old) = fs::metadata(&path) {
             // A rename would go straight through the protection someone put on the file.
             if old.permissions().readonly() {
@@ -187,7 +186,7 @@ fn replace_from(path: &Path, data: &[u8], private: bool, tmp: &Path) -> Result<(
         drop(file);
         fs::rename(tmp, &path)
     })();
-    if written.is_err() {
+    if written.is_err() && made {
         let _ = fs::remove_file(tmp);
     }
     written.with_context(|| format!("writing {}", path.display()))

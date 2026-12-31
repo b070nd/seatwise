@@ -32,6 +32,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   deleted. `seat add` stops when an earlier
   seat of that name left secrets, team mail or handoffs, until you say `--leftovers keep` or `--leftovers drop`. A new
   seat used to get them without a word.
+- Files that hold a login (`.credentials.json`, `.claude.json`, `auth.json`) are no longer snapshotted when they are in
+  `track`; a start says so. Copies an earlier seatwise made stay in `snapshots` and `history` in the data folder until
+  you delete them.
+- Snapshots, sandbox, compaction and wiring records are kept by a seat's name and its folder. The ones of 0.21.1 and
+  before are taken over when they fit the seat's files, and otherwise stay unused.
+- An issue seatwise makes in Kuayle ends with a line that names its task, so that it is known again when the answer to
+  its making was lost.
 - `[tasks] url` has to be `https://`, unless the Kuayle server is on this computer: the token went out unencrypted.
 - `seat desktop` doesn't open a seat whose desktop data folder another seat uses too, and `seat doctor` reports it:
   the two would share one login. `seat desktop --quit` doesn't quit an app there that may be the other seat's.
@@ -41,6 +48,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A seat got the snapshots of another seat of its name (one removed before, or one of another config on the same data
+  folder): a file that was missing came back as the other seat's.
+- `seat sync restore` could put the history of `my-notes.md` into `notes.md`, and called a history it couldn't read
+  none.
+- Taking back a Codex seat's sandbox could loosen it: another seat of that name brought its earlier value along, and a
+  `sandbox_mode` you had changed yourself was written over.
+- Two configs on one data folder read, replaced and deleted each other's secrets of a seat's name. Each now has its own.
+  Only secrets from before seatwise recorded whose they are stay common to them.
+- `seat vault set` replaced a secret before it found that it couldn't record whose it is.
+- A secret set again while `seat remove` asked was deleted with the seat.
+- `seat add --leftovers drop` deleted what had come since it looked, and didn't say what was already gone when the seat
+  wasn't added after all.
+- A config took back the project preset another config had applied.
+- A project of another seat inside the shared folder was copied to every seat that shares it.
+- Team mail counted as read when the tasks couldn't be read and the session never saw it.
+- With Kuayle, a task whose issue wasn't made was taken for any issue with the same title and text. A result given to
+  Kuayle without an answer wasn't on record.
+- A value revealed in `seat tui` could stay on the screen after its 15 seconds.
+- The sandbox level `read` was described as "writes nothing"; commands can write temporary files. On Windows itself
+  Claude Code has no sandbox, and `seat sandbox` now says so.
 - `seat vault pull --all`, killed halfway, could leave the secrets in a file next to `.env.local` that git doesn't ignore,
   and a `GIT_DIR` in the environment made it ask another repository whether `.env.local` is ignored.
 - The keychain gave back a secret with a tab, a line break or an accented letter in it as hex. Such secrets have to be set

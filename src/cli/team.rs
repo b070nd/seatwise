@@ -382,14 +382,6 @@ pub(crate) fn team_cmd(cmd: Option<TeamCmd>, json: bool, exe: &std::path::Path) 
             }
             Ok(0)
         }
-        Some(TeamCmd::Done { id, result }) | Some(TeamCmd::Fail { id, result })
-            if result.is_empty() =>
-        {
-            bail!(
-                seatwise::error::UserError::new(format!("say what came of task {id}"))
-                    .resolution(format!("seat team done {id} <result>"))
-            )
-        }
         Some(TeamCmd::Done { id, result }) => {
             outln!(
                 "{}",

@@ -61,7 +61,8 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
 
 11. **Is a name the thing?** A new seat got the secrets and mail of an earlier one of its name; `SW-1` on another board
    took over the folder of the first `SW-1`; a data folder made anew passed for the old one. Record what tells two
-   things of one name apart, or ask.
+   things of one name apart, or ask. Then look at every other record kept by a name: a fix for secrets left the
+   snapshots and the sandbox record of the same seat as they were (`kept::key`).
 12. **Is it gone, or can't it be seen from here?** `seat doctor --fix` forgot the folders of a drive that wasn't plugged
    in. What only looks gone is reported, and removed when a person says so.
 13. **Which step comes last?** An issue was marked done before its result was posted, and then nothing could post it. Do
@@ -104,8 +105,8 @@ states, who moves it, and how it gets out of each one.
 | Machine | States | Where |
 |---|---|---|
 | Task | open → claimed → done, failed or cancelled; with `[tasks] store = "kuayle"` the status is the issue's (failed: cancelled + label `failed`), the claim's processes stay local. A claim whose processes (with no record: its seat's tool servers) are gone → failed and lost, when the board is next read; the seat that lost it may claim it again until someone reopens, reassigns or cancels it | `board`, `team`, `kuayle` |
-| Putting a task into Kuayle | on record here as asked → issue made → linked; when the answer is lost, linked to the issue that reads the same | `board::save_task`, `board::tasks` |
-| Finishing a task in Kuayle | claimed → on record as asked → result posted, on record here with the next step due → issue moved → next step due → next step on the board; a failure leaves it at the last one, and finishing again goes on | `board::save_task`, `team::finish` |
+| Putting a task into Kuayle | on record here as asked → issue made → linked; when the answer is lost, linked to the issue that names the task | `board::save_task`, `board::tasks` |
+| Finishing a task in Kuayle | claimed → on record as asked, with the result → result posted, on record here with the next step due → issue moved → next step due → next step on the board; a failure leaves it at the last one, and finishing again goes on | `board::save_task`, `team::finish` |
 | Task worktree | none → made → committed or left → removed | `worktree`, `commit` |
 | Mail | new → read, by moving the file once the answer carrying it is written out | `board::mark_read`, `mcp` |
 | Presence | beating, or silent past the limit | `board`, `mcp` |
@@ -115,15 +116,15 @@ states, who moves it, and how it gets out of each one.
 | Guard | off, warn or strict | `config`, `guard` |
 | Hooks | missing, current, stale, or unknown while the settings file can't be read | `claude`, `settings` |
 | Team and connector wiring | current, missing, stale, extra or taken | `wiring` |
-| Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since | `sandbox`, `settings::own` |
-| Pulled `.env.local` | none → as seatwise wrote it (digest on record, with or without secrets) → changed or foreign, which only `--force` replaces | `vault::pull` |
+| Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since (Codex too: what was written is on record). A record from before folders were in its name is taken over if it fits the files, for Codex only while a level is set | `sandbox`, `settings::own`, `kept` |
+| Pulled `.env.local` | none → being written (the name of the unfinished file on record) → as seatwise wrote it (digest on record, with or without secrets) → changed or foreign, which only `--force` replaces | `vault::pull` |
 | Vault grant | placeholder → stored → granted → wired | `vault`, `wiring` |
-| Stored secret | none → in the index → stored → its config on record (seats' and scopes' only) → deleted, then out of the index. In the index and not stored is an error, never "none" | `vault::store`, `vault::forget` |
+| Stored secret | none → in the index → its config on record (seats' and scopes' only; a second config gets an account of its own) → stored → deleted, then out of the index. In the index and not stored is an error, never "none", and so is the value of a config that isn't there any more | `vault::store`, `vault::forget` |
 | Vault scope | none → made by the first value set for it → dropped, with its values in the config, when its seat is removed or its project unlinked | `vault`, `edit` |
 | Config settling | written → each seat brought in line by one list; a start (`seat run`, the desktop app) runs the same list and refuses a strict seat whose hooks can't be put back, or a seat without its sandbox | `intent::line_up` |
-| Preset | resolved → applied to a session, or merged into the project, on record (at a config change in a git project, else at a start there) → taken back at the next config change or start there | `preset`, `launch`, `intent::settle`, `settings::own_in` |
+| Preset | resolved → applied to a session, or merged into the project, on record (at a config change in a git project, else at a start there) → taken back at the next config change or start there, by the config that applied it, or any once that is gone | `preset`, `launch`, `intent::settle`, `settings::own_in` |
 | Compact window | unset → enforced in the seat's settings, on record → taken back | `compact`, `settings::own` |
-| Settings snapshot | taken → drifted → restored or accepted | `sync` |
+| Settings snapshot | none → taken, for the seat's name and folder → drifted → restored or accepted → gone with `--purge`, or when a seat is made in a new folder of that place; never of a login | `sync`, `kept` |
 | Session move | listed → staged → recorded → in the other seat → resumed by `seat session resume`; the record is pruned at the next move once the seat or its copy is gone (damaged: nothing moves or resumes) | `session`, `start` |
 | Callback comments | edited → asked for → given | `comments` |
 | Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged; its secrets deleted, if this config set them → the other seats settled. Mail and handoffs of its name stay until `seat add` asks about them | `edit`, `remove`, `intent::transact_then` |
@@ -147,14 +148,21 @@ Open as of 2026-12-31. Remove a line only with the fix and its test.
   vault's file), and a scope of the same name would find it again.
 - Only `seat add` asks about what an earlier seat of a name left. A seat put into the config by hand, by `seat init` or
   by `seat team quickstart` gets it unasked.
-- Records of Kuayle tasks from before boards were kept (0.21.1 and earlier) count as the board's that is set now.
 - That the desktop app tells its sessions its email and organization in every version isn't known. If one doesn't, a
   seat with that pinned is refused there (`strict`).
-- Configs that share a data folder share mail and handoffs of a seat's name: only secrets have their config on record, and
-  those set by 0.21.1 and earlier don't.
+- Configs that share a data folder share mail, handoffs and the pause of a seat's name, and the secrets set by 0.21.1
+  and earlier, which have no config on record.
+- A config file that is on a drive that isn't there counts as gone: its project presets can be taken back by another
+  config on the same data folder.
+- Turning from the keychain to the vault's file and back can bring up an older value of a secret: both stores keep
+  theirs.
+- Copies of login files that 0.21.1 and earlier made (`track`) stay in the data folder until a person deletes them; a
+  start names the folders while `track` still lists the file.
+- A Codex sandbox record from before folders were in its name isn't used once the level is out of the config: the seat
+  keeps the stricter value.
 - The vault's use of the macOS keychain has no test with a real keychain.
-- An issue or comment whose answer was lost is found again by its text. That Kuayle gives the text back so that it can be
-  recognized is from its documentation, not seen.
+- An issue whose answer was lost is found again by the task it names, a comment by its text. That Kuayle gives both back
+  so that they can be recognized is from its documentation, not seen.
 - Kuayle as the task store is tested against a fake server built from its OpenAPI document (v0.2.40), not a live
   instance; two seats claiming one issue at the same moment are kept apart by the local lock only, so seats on two
   computers can both claim it.

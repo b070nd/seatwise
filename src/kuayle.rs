@@ -105,10 +105,26 @@ impl Issue {
             .find_map(|l| l.name.strip_prefix(prefix).map(str::to_string))
     }
 
-    /// Whether this is the issue the task was put in as.
-    pub fn reads_as(&self, t: &Task) -> bool {
-        same_text(&self.title, &t.title)
-            && same_text(self.description.as_deref().unwrap_or_default(), &t.body)
+    /// Whether this is the issue the task of that id was put in as: it says so itself.
+    pub fn is_of(&self, id: &str) -> bool {
+        let text = plain(self.description.as_deref().unwrap_or_default()).replace('\\', "");
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.windows(3).any(|w| {
+            w[0].ends_with("(seatwise") && w[1] == "task" && w[2].trim_end_matches(')') == id
+        })
+    }
+
+    /// Whether this can be the issue of a record that doesn't say on which board it is: the title or the text is
+    /// still the task's. Another board has issues of the same names.
+    pub fn may_be(&self, t: &Task) -> bool {
+        let body = unmarked(self.description.as_deref().unwrap_or_default());
+        same_text(&self.title, &t.title) || (!t.body.trim().is_empty() && same_text(&body, &t.body))
+    }
+
+    /// The number in its name: a copy of an issue has a higher one.
+    pub fn number(&self) -> u64 {
+        let (_, n) = self.identifier.rsplit_once('-').unwrap_or_default();
+        n.parse().unwrap_or(u64::MAX)
     }
 
     fn has(&self, name: &str) -> bool {
@@ -129,7 +145,7 @@ impl Issue {
     /// The issue's truth laid over what this computer knows of the task.
     pub fn onto(&self, t: &mut Task) {
         t.title = self.title.clone();
-        t.body = self.description.clone().unwrap_or_default();
+        t.body = unmarked(self.description.as_deref().unwrap_or_default());
         t.status = self.status();
         if let Some(to) = self.label(TO) {
             t.to = to;
@@ -173,24 +189,50 @@ impl Issue {
     }
 }
 
+/// What an issue's text ends with, so that it is known again when Kuayle's answer to its making was lost: Kuayle takes
+/// no key of ours for a request, and people write the same words twice.
+fn marked(t: &Task) -> String {
+    format!("{}\n\n(seatwise task {})", t.body.trim_end(), t.id)
+        .trim_start()
+        .into()
+}
+
+/// An issue's text without what [`marked`] put there.
+fn unmarked(text: &str) -> String {
+    match text.rfind("(seatwise task ") {
+        Some(at) => {
+            let before = text[..at].trim_end().trim_end_matches('\\').trim_end();
+            // In the editor's HTML it is a paragraph.
+            before
+                .strip_suffix("<p>")
+                .unwrap_or(before)
+                .trim_end()
+                .into()
+        }
+        None => text.into(),
+    }
+}
+
+/// A text without anything that looks like a tag.
+fn plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        out.push(' ');
+        match rest[at..].find('>') {
+            Some(end) => rest = &rest[at + end + 1..],
+            None => rest = &rest[at + 1..],
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whether two texts say the same. Kuayle takes Markdown or HTML and sanitizes it, and doesn't say what comes back: so
 /// only letters and digits count, outside anything that looks like a tag.
 fn same_text(a: &str, b: &str) -> bool {
-    fn bare(s: &str) -> String {
-        let mut out = String::new();
-        let mut rest = s;
-        while let Some(at) = rest.find('<') {
-            out.push_str(&rest[..at]);
-            match rest[at..].find('>') {
-                Some(end) => rest = &rest[at + end + 1..],
-                None => {
-                    rest = &rest[at + 1..];
-                }
-            }
-        }
-        out.push_str(rest);
-        out.chars().filter(|c| c.is_alphanumeric()).collect()
-    }
+    let bare = |s: &str| -> String { plain(s).chars().filter(|c| c.is_alphanumeric()).collect() };
     bare(a) == bare(b)
 }
 
@@ -469,7 +511,7 @@ impl Client {
         let body = json!({
             "title": t.title,
             "team_id": team,
-            "description": t.body,
+            "description": marked(t),
             "status_id": self.status_id(&team, category(t.status))?,
             "label_ids": self.label_ids(&labels_of(t))?,
         });
@@ -530,6 +572,40 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_issue_is_known_by_the_task_it_names() {
+        let mut t: Task = serde_json::from_value(json!({
+            "id": "t-6b36", "from": "a", "to": "dev", "title": "x", "body": "do it", "status": "open", "at": 0,
+            "updated": 0
+        }))
+        .unwrap();
+        let issue = |text: &str| -> Issue {
+            serde_json::from_value(json!({
+                "id": "i", "identifier": "SW-1", "title": "x", "description": text,
+                "status_info": { "category": "unstarted" }, "labels": []
+            }))
+            .unwrap()
+        };
+        for text in [
+            marked(&t),
+            "<p>do it</p><p>(seatwise task t-6b36)</p>".into(),
+            "do it\n\n\\(seatwise task t-6b36\\)".into(),
+        ] {
+            let i = issue(&text);
+            assert!(i.is_of("t-6b36"), "{text}");
+            assert!(!i.is_of("t-6b3") && !i.is_of("t-6b361"), "{text}");
+        }
+        assert!(!issue("do it").is_of("t-6b36"));
+        issue(&marked(&t)).onto(&mut t);
+        assert_eq!(t.body, "do it");
+        assert_eq!(
+            unmarked("<p>do it</p><p>(seatwise task t-6b36)</p>"),
+            "<p>do it</p>"
+        );
+        t.body.clear();
+        assert_eq!(unmarked(&marked(&t)), "");
+    }
 
     #[test]
     fn the_same_text_is_known_in_the_form_a_server_gives_it_back() {

@@ -157,6 +157,8 @@ fn answer(seat: &str, line: &str, mail: &mut Vec<board::Message>) -> Option<Valu
             let (text, failed) = match call(seat, name, &args, mail) {
                 Ok(t) => (t, false),
                 Err(e) => {
+                    // What the answer doesn't carry hasn't been read.
+                    mail.clear();
                     let (lines, _) = crate::error::render(&e);
                     let text = lines
                         .iter()
@@ -349,7 +351,14 @@ pub fn call(
                     m.body.trim()
                 );
             }
-            let tasks = board::tasks(&cfg)?;
+            // The mail is here, whatever becomes of the tasks.
+            let tasks = match board::tasks(&cfg) {
+                Ok(t) => t,
+                Err(e) => {
+                    out += &format!("The tasks can't be read, so none are listed: {e:#}\n");
+                    return Ok(out);
+                }
+            };
             let waiting: Vec<_> = tasks
                 .iter()
                 .filter(|t| t.status == Status::Open && team::for_seat(&cfg, t, seat))
@@ -522,7 +531,7 @@ fn task_call(cfg: &Config, seat: &str, me: &Caller, args: &Value) -> Result<Stri
             cfg,
             me,
             need(args, "id")?,
-            need(args, "result")?,
+            arg(args, "result").unwrap_or_default(),
             a == "done",
         ),
         a @ ("cancel" | "reopen") => team::task_set_open(cfg, me, need(args, "id")?, a == "reopen"),

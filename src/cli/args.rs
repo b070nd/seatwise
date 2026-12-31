@@ -214,9 +214,9 @@ pub(crate) enum Cmd {
         seat: Option<String>,
         value: Option<String>,
     },
-    /// How far each seat's sessions may reach, kept in the agent's own sandbox: read (writes nothing), write (its
-    /// folder and the temp folder only) or full (no sandbox); off leaves the agent's setting alone. A seat's roles
-    /// can only make it stricter. Without a level, show it
+    /// How far each seat's sessions may reach, kept in the agent's own sandbox: read (no writing outside temporary
+    /// files), write (its folder and the temp folder only) or full (no sandbox); off leaves the agent's setting
+    /// alone. A seat's roles can only make it stricter. Without a level, show it
     Sandbox {
         /// A seat (without it: every seat)
         seat: Option<String>,

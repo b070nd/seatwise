@@ -814,7 +814,20 @@ pub fn task_finish(
     ok: bool,
 ) -> Result<String> {
     let (_held, task) = locked_task(cfg, id)?;
+    if result.trim().is_empty() && !unheard(&task) {
+        bail!(
+            UserError::new(format!("say what came of task {id}")).resolution(format!(
+                "seat team {} {id} <result> (in a session: the task tool's 'result')",
+                if ok { "done" } else { "fail" }
+            ))
+        );
+    }
     finish(cfg, caller, task, result, ok)
+}
+
+/// Whether Kuayle was given the task's result and its answer never came: the result is on record.
+fn unheard(task: &Task) -> bool {
+    task.asked && task.remote.is_some() && task.result.is_some()
 }
 
 /// [`task_finish`] for the worker that claimed it: nothing happens to a task taken from it meanwhile.
@@ -865,7 +878,9 @@ fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool)
             ))
         })?;
     }
-    let recorded = task.result.clone().filter(|_| resumed);
+    // Also what an earlier try gave Kuayle without hearing back, if this one brings nothing.
+    let unheard = result.trim().is_empty() && unheard(&task);
+    let recorded = task.result.clone().filter(|_| resumed || unheard);
     let result = recorded.as_deref().unwrap_or(result);
     if !resumed {
         task.status = if ok { Status::Done } else { Status::Failed };
