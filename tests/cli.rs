@@ -13296,7 +13296,9 @@ fn update_upgrades_claude_code_and_leaves_the_clean_up_to_homebrew() {
         "1.0.0",
         "echo '2.0.0 (Claude Code)'",
     );
+    // GitHub's Macs set it.
     let t = ok(&with_path(&e, "brew/bin", &["update", "--yes"])
+        .env_remove("HOMEBREW_NO_INSTALL_CLEANUP")
         .output()
         .unwrap());
     assert!(t.contains("updated from 1.0.0 to 2.0.0"), "{t}");
