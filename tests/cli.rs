@@ -2558,6 +2558,80 @@ fn seat_check_runs_every_check_by_hand_and_changes_nothing() {
 }
 
 #[test]
+fn seat_check_does_not_call_an_ended_login_signed_in() {
+    let e = setup();
+    let login = |auth: &str| {
+        let out = e
+            .seat("proj-a", &["check", "a"])
+            .env("SEATWISE_FAKE_AUTH", auth)
+            .output()
+            .unwrap();
+        let t = text(&out);
+        assert!(!t.contains("who@example.com"), "whose it is: {t}");
+        t.lines()
+            .find(|l| l.contains(" login "))
+            .unwrap_or_else(|| panic!("{t}"))
+            .to_string()
+    };
+    // The access token on disk is still good in all of these; that alone says nothing about the login.
+    let l = login(
+        r#"{"authMethod":"claude.ai","email":"who@example.com","loginExpiresAt":"2026-01-02T03:04:05.000Z"}"#,
+    );
+    assert!(
+        l.starts_with("fail") && l.contains("2026-01-02 03:04 UTC") && l.contains("seat login a"),
+        "{l}"
+    );
+    // A stored item Claude Code can't use: it exits with 1 and says so.
+    let l = login(r#"{"authMethod":"none","loginExpiresAt":null}"#);
+    assert!(l.starts_with("fail") && l.contains("seat login a"), "{l}");
+
+    let l = login(
+        r#"{"authMethod":"claude.ai","email":"who@example.com","loginExpiresAt":"2999-01-02T03:04:05.000Z"}"#,
+    );
+    assert!(
+        l.starts_with("ok") && l.contains("signed in") && l.contains("2999-01-02"),
+        "{l}"
+    );
+    // Before 2.1.318, or for a login without a date: no claim about its end.
+    for auth in [
+        r#"{"authMethod":"claude.ai"}"#,
+        r#"{"authMethod":"claude.ai","loginExpiresAt":null}"#,
+        r#"{"authMethod":"claude.ai","loginExpiresAt":"soon"}"#,
+    ] {
+        let l = login(auth);
+        assert!(l.starts_with("ok") && l.contains("doesn't say"), "{l}");
+    }
+    // No answer to go by is neither signed in nor signed out.
+    for auth in ["Usage: claude who@example.com", "{}", ""] {
+        let l = login(auth);
+        assert!(l.starts_with("warn") && l.contains("unknown"), "{l}");
+        assert!(!l.contains("signed in"), "{l}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn seat_check_gives_up_on_a_login_answer_that_does_not_come() {
+    let e = setup();
+    let agent = e.home.join("agent.sh");
+    executable(
+        &agent,
+        "#!/bin/sh\n[ \"$1\" = auth ] && exec sleep 60\necho 2.1.358\n",
+    );
+    let t = text(
+        &e.seat("proj-a", &["check", "a"])
+            .env("SEATWISE_CLAUDE", &agent)
+            .output()
+            .unwrap(),
+    );
+    let l = t.lines().find(|l| l.contains(" login ")).unwrap();
+    assert!(
+        l.starts_with("warn") && l.contains("did not answer within"),
+        "{t}"
+    );
+}
+
+#[test]
 fn seat_check_prefers_the_sessions_seat_and_creates_nothing() {
     let e = setup();
     let out = e
@@ -11637,7 +11711,11 @@ fn a_start_notices_a_sign_out_within_the_check_interval() {
     usage_logins(&e);
     let start = || text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
     let t = start();
-    assert!(t.contains("signed in") && !t.contains("no login"), "{t}");
+    // It only looks whether there is one: asking Claude Code would hold up the start.
+    assert!(
+        t.contains("a login is stored") && !t.contains("signed in") && !t.contains("no login"),
+        "{t}"
+    );
     fs::remove_file(e.home.join(".seat-a/.credentials.json")).unwrap();
     let t = start();
     assert!(t.contains("no login for its config folder"), "{t}");

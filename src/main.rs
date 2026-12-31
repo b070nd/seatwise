@@ -26,6 +26,14 @@ fn real_main() -> ExitCode {
             .is_some_and(|s| s == "fake-claude" || s == "fake-codex")
     }) {
         let var = |k: &str| std::env::var(k).unwrap_or_default();
+        // `claude auth status`: JSON, and exit code 1 without a login. With the account's address, as the real one.
+        if argv.get(1..).is_some_and(|a| a == ["auth", "status"]) {
+            let said = std::env::var("SEATWISE_FAKE_AUTH").unwrap_or_else(|_| {
+                r#"{"authMethod":"claude.ai","email":"who@example.com","loginExpiresAt":"2999-01-02T03:04:05.000Z"}"#.into()
+            });
+            println!("{said}");
+            return ExitCode::from(u8::from(said.contains("none")));
+        }
         println!("CFG={}", var("CLAUDE_CONFIG_DIR"));
         println!("CODEX={}", var("CODEX_HOME"));
         println!("SEAT={}", var("SEATWISE_SEAT"));

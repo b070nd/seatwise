@@ -21,8 +21,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 const BUDGET: Duration = Duration::from_millis(50);
 /// A result that isn't ok is looked at again after this, even within the interval: it may have been fixed since.
 const RECHECK: u64 = 5 * 60;
-/// An agent that hasn't printed its version by then is given up on.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+/// An agent that hasn't printed its version, or what it knows of its login, by then is given up on.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -89,6 +89,8 @@ struct Context<'a> {
     dir: &'a Path,
     with: &'a [String],
     exe: &'a Path,
+    /// A start: nothing that takes time unless its result is cached.
+    start: bool,
 }
 
 /// What a remembered result stands for: this version looking at the config as it is.
@@ -279,7 +281,18 @@ fn login(c: &Context) -> (Status, String) {
         return (Status::Skipped, "Claude Code seats only".into());
     }
     if usage::has_login(c.seat) {
-        return (Status::Ok, "signed in".into());
+        // The access token's own expiry says nothing: Claude Code renews it while the login lasts.
+        return if c.start {
+            (
+                Status::Ok,
+                format!(
+                    "a login is stored (`seat check {}` asks whether it still lasts)",
+                    c.seat.name
+                ),
+            )
+        } else {
+            stored_login(c.seat)
+        };
     }
     match claude::account(c.seat) {
         Ok(None) => (
@@ -293,6 +306,56 @@ fn login(c: &Context) -> (Status, String) {
                 "no login for its config folder (`seat login {}`)",
                 c.seat.name
             ),
+        ),
+    }
+}
+
+/// What Claude Code says of the login it has stored (`claude auth status`). Its answer names the account too, so
+/// nothing of it is repeated but the end date.
+fn stored_login(seat: &Seat) -> (Status, String) {
+    let name = &seat.name;
+    let unknown = |why: String| {
+        (
+            Status::Warn,
+            format!("a login is stored; whether it still works is unknown: {why}"),
+        )
+    };
+    let answer = launch::seat_command(seat).and_then(|mut cmd| {
+        cmd.args(["auth", "status"]);
+        printed(cmd, "claude auth status", ANSWER_TIMEOUT)
+    });
+    let text = match answer {
+        // Without a login it exits with 1, and still answers.
+        Ok((_, text)) => text,
+        Err(e) => return unknown(format!("{e:#}")),
+    };
+    let v: Value = serde_json::from_str(&text).unwrap_or_default();
+    match v["authMethod"].as_str() {
+        None => return unknown("`claude auth status` gave no answer to go by".into()),
+        Some("none") => {
+            return (
+                Status::Fail,
+                format!("a login is stored, but Claude Code can't use it (`seat login {name}`)"),
+            );
+        }
+        Some(_) => {}
+    }
+    // The latest day it can end, in Claude Code 2.1.318 and later; it may be refused before.
+    let end = v["loginExpiresAt"]
+        .as_str()
+        .and_then(|t| Some((usage::epoch(t)?, usage::short_time(t))));
+    match end {
+        Some((at, day)) if at <= sentinel::now() as i64 => (
+            Status::Fail,
+            format!("the login has ended, on {day} at the latest (`seat login {name}`)"),
+        ),
+        Some((_, day)) => (
+            Status::Ok,
+            format!("signed in; ends on {day} at the latest"),
+        ),
+        None => (
+            Status::Ok,
+            "signed in; Claude Code doesn't say when the login ends".into(),
         ),
     }
 }
@@ -327,7 +390,7 @@ fn agent_version(c: &Context) -> anyhow::Result<Option<String>> {
     printed_version(
         &launch::agent_binary(c.seat.agent)?,
         Some(c.seat),
-        VERSION_TIMEOUT,
+        ANSWER_TIMEOUT,
     )
 }
 
@@ -342,8 +405,15 @@ pub(crate) fn printed_version(
     if let Some(seat) = seat {
         cmd.env(seat.agent.home_var(), seat.config_dir());
     }
+    cmd.arg("--version");
+    let what = format!("{} --version", seat.map_or("claude", |s| s.agent.binary()));
+    let (ok, text) = printed(cmd, &what, limit)?;
+    Ok(ok.then_some(text))
+}
+
+/// Whether `cmd` succeeded, and what it printed within `limit`; `what` names it when it didn't answer in time.
+fn printed(mut cmd: Command, what: &str, limit: Duration) -> anyhow::Result<(bool, String)> {
     let mut child = cmd
-        .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -367,11 +437,7 @@ pub(crate) fn printed_version(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            anyhow::bail!(
-                "`{} --version` did not answer within {} s",
-                seat.map_or("claude", |s| s.agent.binary()),
-                limit.as_secs()
-            );
+            anyhow::bail!("`{what}` did not answer within {} s", limit.as_secs());
         }
         std::thread::sleep(Duration::from_millis(5));
     };
@@ -383,9 +449,7 @@ pub(crate) fn printed_version(
             break;
         }
     }
-    Ok(status
-        .success()
-        .then(|| String::from_utf8_lossy(&out).into_owned()))
+    Ok((status.success(), String::from_utf8_lossy(&out).into_owned()))
 }
 
 fn numbers(version: &str) -> Vec<u32> {
@@ -532,6 +596,7 @@ pub fn now_for(cfg: &Config, seat: &Seat, dir: &Path, exe: &Path) -> Vec<Line> {
         dir,
         with: &[],
         exe,
+        start: false,
     };
     run(&c, &options(cfg, seat, dir).checks, None)
 }
@@ -613,6 +678,7 @@ pub fn on_start(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Vec<S
         dir,
         with,
         exe: &exe,
+        start: true,
     };
     let lines = run(&c, &options.checks, Some(every));
     let mut shown = Vec::new();

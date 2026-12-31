@@ -18,6 +18,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   seen with real ones).
 - `seat doctor` says that the guard doesn't cover Claude Duet, when it is installed and a seat is guarded.
 
+### Fixed
+
+- `seat check` said "signed in" for a login that had ended: it only looked whether one was stored. It now asks Claude
+  Code (`claude auth status`), fails for a login that has ended or can't be used, and says when it ends at the latest.
+  The check at a start still only looks for a stored login, and now says just that.
+
 ## [0.21.1] - 2026-12-31
 
 ### Fixed

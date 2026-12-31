@@ -96,7 +96,7 @@ preset_apply = "session"
 # [check]
 # enabled = true                     # default false
 # output = "summary"                 # quiet (only problems) | summary | full
-# interval = "1h"                    # how long slow results (login, version, doctor, sentinel) are reused
+# interval = "1h"                    # how long slow results (version, doctor, sentinel) are reused
 # checks = ["seat", "folder", "identity", "login", "skills", "version", "hooks", "settings", "doctor", "sentinel"]
 # A seat can override it in its [[seat]]: check = { enabled = false }, and a folder group in its [[group]] for its
 # folders only (`seat group check on`), over the seat.
