@@ -78,6 +78,7 @@ fn seat_doc(cfg: &Config, seat: &Seat, exe: &Path) -> Value {
         "config_dir": seat.config_dir().display().to_string(),
         "signed_in": st.account.is_some() && st.identity != Identity::LoggedOut,
         "identity": identity,
+        "desktop_account": st.desktop.as_ref().map(|d| d.as_str()),
         "pinned": seat.org_uuid.is_some() || seat.email.is_some(),
         "plan": st.plan_label(),
         "enforcement": st.enforcement.as_str(),

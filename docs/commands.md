@@ -39,7 +39,7 @@ How every command reads its arguments:
 |---|---|
 | `seat init [--print] [--force]` | Finds the Claude Code config folders on this machine (a folder with `projects/` or a Claude Code or Codex state file; other tools' folders and `*-backup` are skipped) and proposes a config: one seat per folder, each one's account, and folders taken from each seat's transcripts and prompt history. Writes it when there's no config yet. `--print` only shows it; `--force` replaces an existing config, which is kept beside it as `config.toml.bak` (then `.bak.2`, ...) |
 | `seat add <name> [--config-dir d] [--alias a]... [--from seat] [--agent claude\|codex]` | Adds a seat. Its config folder defaults to `~/.claude-<name>`, and an existing folder is adopted as is. A relative `--config-dir` is taken from the current folder and written in full. `--from` copies another seat's settings, `CLAUDE.md`, skills, agents, commands, output styles and plugins; its login and plugin data stay behind, and what an adopted folder already has stays as it is and is named ([what that covers](security.md#mcp-servers-plugins-and-their-tokens)). It also installs the seatwise skills and the guard hooks, and prints the seat's shell commands (`claude-<name>`, one per alias) |
-| `seat login <seat>` | Runs `claude auth login` in the seat's environment, then pins the account if none is pinned yet, and offers the usage profile that fits the plan |
+| `seat login <seat> [--desktop]` | Runs `claude auth login` in the seat's environment, then pins the account if none is pinned yet, and offers the usage profile that fits the plan. `--desktop` then opens the seat's desktop app, which has a login of its own, to sign in there with the same account ([both on one account](desktop.md#one-account-for-the-app-and-the-command-line); macOS) |
 | `seat pin <seat>` | Records the org and email the seat is signed into, so a later login to the wrong one is caught |
 | `seat config-path` | Prints where the config file is |
 | `seat enable <target>` / `seat disable <target>` | Turns a seat (`acme`), agent (`agent:codex`), preset (`preset:review`), folder group (`group:legacy`), one of your commands (`command:cq`) or the `sentinel` on or off. The config stays |
@@ -461,6 +461,9 @@ In the `IDENTITY` column:
 - `ok`: the seat is signed into its pinned org and email.
 - `WRONG`: it is signed into a different one.
 - `not pinned`: `seat pin` hasn't run yet.
+
+Once a seat has desktop app data, a `DESKTOP` column says whether the app is on the command line's account: `same`,
+`DIFFERENT` or `not known` ([how it knows](desktop.md#one-account-for-the-app-and-the-command-line)).
 
 `HOOKS` shows `MISSING` or `stale` when the guard can't do its job, and `UNKNOWN` when the seat's settings file
 can't be read (`seat doctor` names it).

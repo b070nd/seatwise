@@ -2,6 +2,7 @@
 
 use crate::claude::HookState;
 use crate::config::{Agent, Config, Enforcement, Link, Owner};
+use crate::desktop::login::Match;
 use crate::quote;
 use crate::status::{Identity, SeatStatus};
 use crate::{claude, folders, home, launch, paths, shim};
@@ -198,6 +199,17 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 format!("seat '{n}': which account is signed in is unknown: {e}"),
             )),
             Identity::Ok => {}
+        }
+        match &st.desktop {
+            Some(d @ Match::Different) => out.push(finding(
+                Level::Warn,
+                format!("seat '{n}': the desktop app {}", d.text(seat)),
+            )),
+            Some(d @ Match::Unknown(_)) => out.push(finding(
+                Level::Info,
+                format!("seat '{n}': the desktop app {}", d.text(seat)),
+            )),
+            Some(Match::Same) | None => {}
         }
         // A Claude seat's hooks live in its settings.json: when that can't be read, `seat_settings` says so in one line.
         let said = seat.agent == Agent::Claude && matches!(st.hooks, HookState::Unknown(_));

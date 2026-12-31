@@ -14,6 +14,7 @@ use crate::config::{Agent, Config, Seat};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
+pub mod login;
 mod update;
 pub(crate) use update::newer;
 pub use update::{
@@ -527,7 +528,7 @@ fn adopted(cfg: &Config, i: &Instance, adopt: Option<&str>) -> bool {
 
 /// What can refuse to start a seat's desktop app, as far as it shows without changing anything. [`restart`] asks
 /// before it quits, so a refusal doesn't leave the app closed.
-fn openable(cfg: &Config, seat: &Seat) -> Result<()> {
+pub fn openable(cfg: &Config, seat: &Seat) -> Result<()> {
     if seat.agent != crate::config::Agent::Claude {
         bail!(
             "seat '{}' runs Codex, which has no desktop app here",

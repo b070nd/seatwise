@@ -332,6 +332,9 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 },
                 |after| {
                     outln!("seat '{}' removed", seat.name);
+                    if let Err(e) = seatwise::desktop::login::forget(&seat.name) {
+                        outln!("{e:#}");
+                    }
                     if !purge || plan.default_location {
                         for note in seatwise::remove::detach(after, &seat, &exe) {
                             outln!("{note}");
@@ -460,9 +463,13 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             );
             Ok(i32::from(failed > 0))
         }
-        Cmd::Login { seat } => {
+        Cmd::Login { seat, desktop } => {
             let cfg = Config::load()?;
             let seat = cfg.seat_named(&seat)?;
+            if desktop {
+                // Before the sign-in: a refusal after it would leave half of what was asked.
+                seatwise::desktop::openable(&cfg, seat)?;
+            }
             let code = launch::login(seat)?;
             if code == 0
                 && seat.org_uuid.is_none()
@@ -473,6 +480,9 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             }
             if code == 0 && seat.profile.is_none() {
                 offer_profile(&cfg, seat)?;
+            }
+            if code == 0 && desktop {
+                login_desktop(&seat.name, &exe)?;
             }
             Ok(code)
         }
@@ -636,4 +646,28 @@ pub(crate) fn pin(seat: &Seat) -> Result<String> {
         .join(", "),
         paths::config_file().display()
     ))
+}
+
+/// The second half of `seat login --desktop`: the app takes no login from the command line, so a person signs in there.
+fn login_desktop(name: &str, exe: &std::path::Path) -> Result<()> {
+    use seatwise::desktop::login::Match;
+    // Read again: signing in can have pinned the account.
+    let cfg = Config::load()?;
+    let seat = cfg.seat_named(name)?;
+    for line in seatwise::desktop::open(&cfg, seat, exe)? {
+        outln!("{line}");
+    }
+    let st = seatwise::status::SeatStatus::of(&cfg, seat, exe);
+    let who = st.account_label();
+    let then = "Then send a prompt in its Code tab: seat compares the two accounts there";
+    match st.desktop {
+        Some(Match::Same) => {
+            outln!("the desktop app is on the same account, nothing to sign in to")
+        }
+        Some(Match::Different) => outln!(
+            "the desktop app was last seen on another account. Sign out there, then sign in as {who}. {then}"
+        ),
+        _ => outln!("if it asks, sign in there with the same account: {who}. {then}"),
+    }
+    Ok(())
 }

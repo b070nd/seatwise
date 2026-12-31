@@ -59,6 +59,7 @@ one file per command area.
 | `clean` | `seat clean`: the report, moving to the trash, pruning a project's allow list (`--project`; never the home folder's or a seat's own), and the keychain audit (item names only) |
 | `remove` | `seat remove`: what removing a seat touches, the config edit, and `--purge` (sign-out, then deleting its folders) |
 | `term`, `hybrid`, `skills`, `home` | The desktop app and terminal side by side, the installed skills, home repos |
+| `desktop::login` | Whether the desktop app is on the command line's account: the prompt hook keeps a digest of the account the app tells its sessions, and `status` compares it with the seat's state file. A cache: nothing is allowed or refused by it |
 | `desktop`, `desktop::update` | `seat desktop`: one desktop app instance per seat (start, quit, restart, finding windows without a seat), and in `desktop/update.rs` the app's updater: what it has downloaded and installed, and `--update`, which takes the seats' instances through one update in turns, with a note of what it quit |
 | `update`, `duet` | `seat update`: what installed each `claude` on `PATH`, told by where it lies before anything is run, what speaks against updating it, and its own update. It only looks at seats and the desktop app. `duet` only finds the Claude Duet app and whether it is open |
 | `share`, `sync` | Copying setup between seats, and settings snapshots |

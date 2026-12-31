@@ -3,6 +3,7 @@
 
 use crate::claude::{self, Account, HookState};
 use crate::config::{Config, Enforcement, Link, Seat};
+use crate::desktop::login::{self, Match};
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,12 +25,15 @@ pub struct SeatStatus<'a> {
     pub identity: Identity,
     pub enforcement: Enforcement,
     pub hooks: HookState,
+    /// The desktop app's account against this one; `None` when the seat has no desktop app to compare.
+    pub desktop: Option<Match>,
 }
 
 impl<'a> SeatStatus<'a> {
     pub fn of(cfg: &Config, seat: &'a Seat, exe: &Path) -> Self {
         let read = claude::account(seat);
         let unreadable = read.as_ref().err().map(|e| format!("{e:#}"));
+        let unreadable_why = unreadable.clone();
         let account = read.ok().flatten();
         // A Claude Code seat can keep its account in `.claude.json` after its login is gone.
         let logged_out = account.is_some()
@@ -48,7 +52,13 @@ impl<'a> SeatStatus<'a> {
                 }
             }
         };
+        let desktop = match &unreadable_why {
+            // Which account the command line is on is unknown, not none.
+            Some(why) => login::state(seat, None).map(|_| Match::Unknown(why.clone())),
+            None => login::state(seat, account.as_ref().filter(|_| !logged_out)),
+        };
         SeatStatus {
+            desktop,
             seat,
             identity,
             enforcement: cfg.enforcement_of(seat),
@@ -115,6 +125,15 @@ impl<'a> SeatStatus<'a> {
         }
     }
 
+    pub fn desktop_label(&self) -> &'static str {
+        match &self.desktop {
+            None => "-",
+            Some(Match::Same) => "same",
+            Some(Match::Different) => "DIFFERENT",
+            Some(Match::Unknown(_)) => "not known",
+        }
+    }
+
     pub fn hooks_label(&self) -> &'static str {
         match (self.enforcement, &self.hooks) {
             (_, HookState::Unknown(_)) => "UNKNOWN",
@@ -156,8 +175,8 @@ pub fn table(rows: &[Vec<String>]) -> String {
 pub fn list(cfg: &Config, exe: &Path) -> String {
     let mut rows = vec![
         [
-            "SEAT", "CONFIG", "ACCOUNT", "PLAN", "IDENTITY", "ENFORCE", "HOOKS", "LINKS",
-            "PROFILE", "FOLDERS",
+            "SEAT", "CONFIG", "ACCOUNT", "PLAN", "IDENTITY", "DESKTOP", "ENFORCE", "HOOKS",
+            "LINKS", "PROFILE", "FOLDERS",
         ]
         .map(String::from)
         .to_vec(),
@@ -181,12 +200,20 @@ pub fn list(cfg: &Config, exe: &Path) -> String {
             st.account_label(),
             st.plan_label(),
             st.identity_label().into(),
+            st.desktop_label().into(),
             st.enforcement.as_str().into(),
             st.hooks_label().into(),
             st.link_label(),
             seat.profile.clone().unwrap_or_else(|| "-".into()),
             cfg.folders_of(&seat.name).len().to_string(),
         ]);
+    }
+    // Only for those who use the desktop app.
+    const DESKTOP: usize = 5;
+    if rows[1..].iter().all(|r| r[DESKTOP] == "-") {
+        for r in &mut rows {
+            r.remove(DESKTOP);
+        }
     }
     let mut out = table(&rows);
     let open: Vec<&str> = cfg

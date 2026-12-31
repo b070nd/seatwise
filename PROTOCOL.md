@@ -115,6 +115,7 @@ states, who moves it, and how it gets out of each one.
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install` writes over the third | `skills` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
+| Desktop login | no app data → not known → same or different, kept by the prompt hook of the app's sessions and compared with the command line's account of now; not known again once the data folder changes; removed with its seat | `desktop::login` |
 | Desktop update | staged → noted → all quit → one runs alone → updated → others restarted, note removed. Killed on the way: the note stays until `--update --yes` has started what is closed | `desktop::update` |
 | Shim and shared copies | absent, current or out of date | `shim`, `share` |
 | Start check and sentinel | result cached or stamped → fresh → due | `check`, `sentinel` |
@@ -150,6 +151,8 @@ Open as of 2026-12-05. Remove a line only with the fix and its test.
   seat can't be named any more: `seat add <name> --config-dir <folder>` takes it back, to remove it again.
 - `seat team quickstart` looks for a Codex login in `auth.json` only; Codex can also keep it in the system's credential
   store, and such a seat is called not signed in.
+- That the desktop app's account differs from the command line's is read from what the app sets for its sessions
+  (`CLAUDE_CODE_ACCOUNT_UUID` and others). The names were seen in a live desktop session, the comparison only in tests.
 - The desktop app gets the seat's guard hooks and shared files before it opens, as `seat run` does. Not yet seen in a
   live desktop session.
 

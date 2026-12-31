@@ -5,6 +5,7 @@
 //! and orders the same way.
 
 use crate::config::{Agent, Apply, Config, Owner, Seat};
+use crate::desktop::login::Match;
 use crate::status::{Identity, SeatStatus};
 use crate::{catalog, paths, preset};
 use serde::Serialize;
@@ -217,6 +218,17 @@ pub fn seat(
                 }
             },
             id_health,
+        ),
+        fact(
+            "desktop app",
+            st.desktop
+                .as_ref()
+                .map_or_else(|| "no data of its own yet".into(), |d| d.text(seat)),
+            match &st.desktop {
+                None => Health::Off,
+                Some(Match::Same) => Health::Good,
+                Some(_) => Health::Notice,
+            },
         ),
         fact(
             "isolation",

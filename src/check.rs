@@ -3,6 +3,7 @@
 use crate::config::{
     Agent, CheckKind, CheckOutput, Config, Enforcement, Owner, Seat, parse_interval,
 };
+use crate::desktop::login::Match;
 use crate::guard::Unassigned;
 use crate::{
     catalog, claude, doctor, errln, guard, launch, machine, paths, preset, runlog, sentinel,
@@ -205,7 +206,7 @@ fn one(c: &Context, kind: CheckKind) -> Line {
     let (status, detail) = match kind {
         CheckKind::Seat => seat_line(c),
         CheckKind::Folder => folder(c),
-        CheckKind::Identity => identity(c),
+        CheckKind::Identity => with_desktop(c, identity(c)),
         CheckKind::Login => login(c),
         CheckKind::Skills => skill_state(c),
         CheckKind::Version => version(c),
@@ -247,6 +248,25 @@ fn folder(c: &Context) -> (Status, String) {
         None => "is not assigned to a seat",
     };
     (Status::Ok, format!("{here} {whose}"))
+}
+
+/// The account check, with the desktop app's own login when the seat has one.
+fn with_desktop(c: &Context, (status, detail): (Status, String)) -> (Status, String) {
+    let account = claude::account(c.seat).ok().flatten();
+    match crate::desktop::login::state(c.seat, account.as_ref()) {
+        // Signed out or unreadable is the news then.
+        Some(d) if account.is_some() => {
+            let status = match (&d, status) {
+                (Match::Different, Status::Ok) => Status::Warn,
+                (_, s) => s,
+            };
+            (
+                status,
+                format!("{detail}; the desktop app {}", d.text(c.seat)),
+            )
+        }
+        _ => (status, detail),
+    }
 }
 
 fn identity(c: &Context) -> (Status, String) {

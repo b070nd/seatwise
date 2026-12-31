@@ -187,7 +187,12 @@ pub(crate) enum Cmd {
     #[command(subcommand)]
     Skills(SkillsCmd),
     /// Sign a seat in (`claude auth login` in the seat's environment), then pin the account if nothing is pinned
-    Login { seat: String },
+    Login {
+        seat: String,
+        /// Then open the seat's desktop app, to sign in there with the same account (macOS)
+        #[arg(long)]
+        desktop: bool,
+    },
     /// Record the org and email a seat is signed into, so a login to the wrong one is caught
     Pin { seat: String },
     /// A seat's plan and usage profile: without a name, show the profile that fits the plan; with one, apply it

@@ -160,6 +160,8 @@ impl Env {
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CLAUDE_PROJECT_DIR")
             .env_remove("CLAUDE_CODE_ORGANIZATION_UUID")
+            .env_remove("CLAUDE_CODE_ACCOUNT_UUID")
+            .env_remove("CLAUDE_CODE_USER_EMAIL")
             // A fake claude that prints its environment must not show this machine's.
             .env_remove("BROWSER");
         cmd
@@ -14162,4 +14164,215 @@ fn a_relative_config_folder_doesnt_depend_on_where_seat_runs() {
     let c = fs::read_to_string(&e.config).unwrap();
     assert!(c.contains("\"~/start/accounts/r\""), "{c}");
     assert!(e.home.join("start/accounts/r").is_dir());
+}
+
+/// Signs seat `a`'s command line in as `account` in `org-a`, with an email of the same name.
+fn command_line_account(e: &Env, account: &str) {
+    fs::write(
+        e.home.join(".seat-a/.claude.json"),
+        serde_json::json!({ "oauthAccount": {
+            "accountUuid": account,
+            "organizationUuid": "org-a",
+            "organizationName": "Org org-a",
+            "emailAddress": format!("{account}@example.com"),
+        }})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// A prompt in a Code session of seat `a`'s desktop app, whose window is signed in as `account`.
+fn desktop_prompt(e: &Env, account: &str, session: &str) -> Output {
+    use std::io::Write;
+    let data = e.home.join("Library/Application Support/Claude-a");
+    fs::create_dir_all(&data).unwrap();
+    let mut child = e
+        .seat("proj-a", &["hook", "prompt", "a"])
+        .env_remove("SEATWISE_REVEAL")
+        .env("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
+        .env("SEATWISE_SEAT", "a")
+        .env("CLAUDE_CODE_ACCOUNT_UUID", account)
+        .env("CLAUDE_CODE_ORGANIZATION_UUID", "org-a")
+        .env("CLAUDE_CODE_USER_EMAIL", format!("{account}@example.com"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = serde_json::json!({ "session_id": session, "prompt": "hi" });
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn seat_a_of(e: &Env) -> serde_json::Value {
+    let t = ok(&e.seat("", &["list", "--json"]).output().unwrap());
+    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+    v["seats"][0].clone()
+}
+
+#[test]
+fn a_desktop_app_on_another_account_than_the_command_line_is_told_once_a_session() {
+    let e = setup();
+    command_line_account(&e, "acct-one");
+    // Never opened: nothing to compare, and nothing is claimed.
+    assert_eq!(seat_a_of(&e)["desktop_account"], serde_json::Value::Null);
+    fs::create_dir_all(e.home.join("Library/Application Support/Claude-a")).unwrap();
+    assert_eq!(seat_a_of(&e)["desktop_account"], "unknown");
+
+    let t = ok(&desktop_prompt(&e, "acct-one", "s1"));
+    assert_eq!(t.trim(), "", "the same account needs no word");
+    assert_eq!(seat_a_of(&e)["desktop_account"], "same");
+    let list = ok(&e.seat("", &["list"]).output().unwrap());
+    assert!(list.contains("DESKTOP") && list.contains("same"), "{list}");
+
+    // Same organization, another person: no pin of the org would notice.
+    let t = ok(&desktop_prompt(&e, "acct-two", "s1"));
+    assert!(
+        t.contains("systemMessage") && t.contains("another account") && t.contains("seat login a"),
+        "{t}"
+    );
+    assert!(!t.contains("acct-"), "nobody is named: {t}");
+    assert_eq!(ok(&desktop_prompt(&e, "acct-two", "s1")).trim(), "");
+    assert!(ok(&desktop_prompt(&e, "acct-two", "s2")).contains("another account"));
+
+    assert_eq!(seat_a_of(&e)["desktop_account"], "different");
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(
+        t.contains("seat 'a': the desktop app is signed in with another account"),
+        "{t}"
+    );
+    let t = text(&e.seat("proj-a", &["check", "a"]).output().unwrap());
+    assert!(t.contains("another account"), "{t}");
+    // What is kept names nobody either.
+    let kept = read(&e.home.join("data/desktop-login/a.json"));
+    assert!(!kept.contains("acct-") && !kept.contains("org-a"), "{kept}");
+
+    // The command line follows: compared with what is signed in now, not then.
+    command_line_account(&e, "acct-two");
+    assert_eq!(seat_a_of(&e)["desktop_account"], "same");
+}
+
+#[test]
+fn what_was_seen_of_a_desktop_login_ends_with_its_data() {
+    let e = setup();
+    command_line_account(&e, "acct-one");
+    ok(&desktop_prompt(&e, "acct-one", "s1"));
+    let record = e.home.join("data/desktop-login/a.json");
+    let data = e.home.join("Library/Application Support/Claude-a");
+
+    // A damaged record is no answer, breaks nothing, and the next prompt replaces it.
+    fs::write(&record, "{").unwrap();
+    assert_eq!(seat_a_of(&e)["desktop_account"], "unknown");
+    ok(&desktop_prompt(&e, "acct-one", "s1"));
+    assert_eq!(seat_a_of(&e)["desktop_account"], "same");
+
+    // Signed out on the command line: neither the same nor another.
+    fs::remove_file(e.home.join(".seat-a/.credentials.json")).unwrap();
+    assert_eq!(seat_a_of(&e)["desktop_account"], "unknown");
+    sign_in(&e.home.join(".seat-a"));
+
+    // The app's data went, and its login with it.
+    fs::remove_dir_all(&data).unwrap();
+    assert_eq!(seat_a_of(&e)["desktop_account"], serde_json::Value::Null);
+    fs::create_dir_all(&data).unwrap();
+    ok(&desktop_prompt(&e, "acct-one", "s1"));
+
+    let config = read(&e.config);
+    for args in [
+        &["remove", "a", "--yes"][..],
+        &["remove", "a", "--yes", "--purge"],
+    ] {
+        fs::write(&e.config, &config).unwrap();
+        command_line_account(&e, "acct-one");
+        ok(&desktop_prompt(&e, "acct-one", "s1"));
+        assert!(record.exists());
+        ok(&e.seat("", args).output().unwrap());
+        assert!(
+            !record.exists(),
+            "a removed seat leaves no record: {args:?}"
+        );
+    }
+}
+
+#[test]
+fn a_session_outside_the_desktop_app_says_nothing_about_its_login() {
+    let e = setup();
+    command_line_account(&e, "acct-one");
+    fs::create_dir_all(e.home.join("Library/Application Support/Claude-a")).unwrap();
+    ok(&e.hook(
+        "prompt",
+        "a",
+        serde_json::json!({ "cwd": e.home.join("proj-a") }),
+    ));
+    assert_eq!(seat_a_of(&e)["desktop_account"], "unknown");
+}
+
+#[test]
+fn a_pinned_email_holds_for_the_desktop_app_too() {
+    let e = setup();
+    command_line_account(&e, "acct-one");
+    reconfigure(
+        &e,
+        "org_uuid = \"org-a\"",
+        "org_uuid = \"org-a\"\nemail = \"acct-one@example.com\"",
+    );
+    ok(&desktop_prompt(&e, "acct-one", "s1"));
+    let out = desktop_prompt(&e, "acct-two", "s1");
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(2), "{t}");
+    assert!(t.contains("in the desktop app"), "{t}");
+    assert!(!t.contains("acct-"), "{t}");
+}
+
+#[test]
+fn login_with_desktop_signs_in_both() {
+    let e = setup_with("");
+    command_line_account(&e, "acct-one");
+    let login = |args: &[&str]| {
+        e.seat("", args)
+            .env("SEATWISE_OPEN", &e.fake_claude)
+            .output()
+            .unwrap()
+    };
+    let t = ok(&login(&["login", "a", "--desktop"]));
+    let (cli, app) = (t.find("ARGS=auth login"), t.find("ARGS=-n -a"));
+    assert!(cli.is_some() && cli < app, "the command line first: {t}");
+    assert!(t.contains("sign in there with the same account"), "{t}");
+    assert!(!ok(&login(&["login", "a"])).contains("ARGS=-n -a"));
+
+    // Already there: nothing to sign in to.
+    ok(&desktop_prompt(&e, "acct-one", "s1"));
+    let t = ok(&login(&["login", "a", "--desktop"]));
+    assert!(
+        t.contains("same account") && !t.contains("sign in there"),
+        "{t}"
+    );
+    // On another one: it has to be left first.
+    ok(&desktop_prompt(&e, "acct-two", "s1"));
+    let t = ok(&login(&["login", "a", "--desktop"]));
+    assert!(t.contains("Sign out there"), "{t}");
+}
+
+#[test]
+fn login_with_desktop_is_refused_before_anyone_signs_in() {
+    let e = setup_with("");
+    reconfigure(
+        &e,
+        "config_dir = \"~/.seat-b\"",
+        "config_dir = \"~/.seat-b\"\nagent = \"codex\"",
+    );
+    let out = e
+        .seat("", &["login", "b", "--desktop"])
+        .env("SEATWISE_OPEN", &e.fake_claude)
+        .env("SEATWISE_CODEX", &e.fake_claude)
+        .output()
+        .unwrap();
+    let t = text(&out);
+    assert!(!out.status.success(), "{t}");
+    assert!(t.contains("no desktop app") && !t.contains("ARGS="), "{t}");
 }

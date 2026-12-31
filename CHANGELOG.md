@@ -15,12 +15,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   seats follow different release channels. The desktop app, Claude Duet, seats and projects aren't changed; it says
   which seats have outdated hooks or skills. Cleaning up is left to the installer. Without `--yes` it only says what it
   would do (tested with stand-ins for the installers, not yet seen with real ones).
+- `seat login <seat> --desktop` signs the command line in and then opens the seat's desktop app to sign in there with the
+  same account; the two keep separate logins (macOS). A Code session in the app says once when they are on different
+  accounts, and `seat list` (also `--json`: `desktop_account`), `seat show`, `seat check` and `seat doctor` show it. Not
+  yet seen in a live desktop session.
 - `seat check --login` also asks Claude Code (`claude auth status`) whether the stored login still lasts and when it
   ends at the latest. Claude Code may renew the login on the way, so it is never cut off and a session can't ask.
 - `seat doctor` says that the guard doesn't cover Claude Duet, when it is installed and a seat is guarded.
 
 ### Fixed
 
+- A pinned email was compared with the command line's account only, so the desktop app could be on another one in the
+  same organization. With `strict`, such a prompt is now refused.
 - `seat check` said "signed in" for a login that had ended: it only looks whether one is stored, and now says just that.
   A login file or keychain that can't be read is no longer reported as "no login".
 - `seat doctor --fix`, `seat hybrid` and `seat add` no longer write over a skill you edited, nor remove an old loose

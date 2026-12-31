@@ -301,8 +301,22 @@ impl Verdict {
     }
 }
 
+/// [`check_account`] for a session of the desktop app, which has a login of its own: that one has to match the pin too.
+fn check_desktop(seat: &Seat, told: &crate::desktop::login::Told) -> Result<(), Refusal> {
+    check_identity(seat, told.org.as_deref(), told.email.as_deref()).map_err(|r| {
+        r.resolve("Sign out in the desktop app and sign in there with the pinned account.".into())
+    })?;
+    check_account(seat, told.org.as_deref())
+}
+
 /// UserPromptSubmit: prompts in a folder or org that isn't this seat's.
 pub fn hook_prompt(cfg: &Config, seat: &Seat, input: &Value) -> Verdict {
+    use crate::desktop::login;
+    let told = login::told();
+    // Before anything can refuse the prompt: what is kept has to follow the app also when it is on the wrong account.
+    let differs = told
+        .as_ref()
+        .and_then(|t| login::note(seat, t, input["session_id"].as_str()));
     // No SEATWISE_FORCE here: a session must not be able to lift its own guard.
     let level = cfg.enforcement_of(seat);
     if level == Enforcement::Off {
@@ -318,10 +332,15 @@ pub fn hook_prompt(cfg: &Config, seat: &Seat, input: &Value) -> Verdict {
     let org = std::env::var("CLAUDE_CODE_ORGANIZATION_UUID")
         .ok()
         .filter(|o| !o.is_empty());
-    Verdict::at(
-        level,
-        start.and_then(|()| check_account(seat, org.as_deref())),
-    )
+    let account = || match &told {
+        Some(t) => check_desktop(seat, t),
+        None => check_account(seat, org.as_deref()),
+    };
+    match (Verdict::at(level, start.and_then(|()| account())), differs) {
+        // Said, never refused: only a pin says which account it has to be.
+        (Verdict::Allow, Some(m)) => Verdict::Warn(m),
+        (verdict, _) => verdict,
+    }
 }
 
 /// PreToolUse: file tools and shell commands that reach into another seat's folders.
