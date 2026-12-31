@@ -16356,7 +16356,8 @@ fn an_older_secret_that_comes_back_when_a_new_one_goes_is_named() {
             .1
             .contains("old-value")
     );
-    let (done, t) = with_config(&e, &e.config, "", &unset);
+    let all = [&unset[..], &["--every-config"]].concat();
+    let (done, t) = with_config(&e, &e.config, "", &all);
     assert!(done && !t.contains("used again"), "{t}");
     assert!(!with_config(&e, &e.config, "", &reveal).0);
 }
@@ -16767,13 +16768,11 @@ fn what_you_added_to_a_wired_server_survives_its_update() {
     ok(&e.seat("", &["team", "sync"]).output().unwrap());
     let mut def = servers(&e, "a")["seatwise"].clone();
     def["command"] = "/old/seat".into();
-    def["env"] = serde_json::json!({"MINE": "1"});
     def["timeout"] = 5.into();
     set_server(&e, "a", "seatwise", def);
     ok(&e.seat("", &["team", "sync"]).output().unwrap());
     let now = servers(&e, "a")["seatwise"].clone();
     assert_ne!(now["command"], "/old/seat", "{now}");
-    assert_eq!(now["env"]["MINE"], "1", "{now}");
     assert_eq!(now["timeout"], 5, "{now}");
 }
 
@@ -16918,8 +16917,11 @@ fn unset_deletes_no_older_secret_while_whose_the_newer_one_is_isnt_known() {
     // That said that this config has none of its own: the one all configs have is used.
     let (done, t) = run(&reveal);
     assert!(done && t.contains("old-value"), "{t}");
-    // Now it is that one's turn, and that it was everyone's is said.
+    // Asked again it deletes nothing either: that one is everyone's, and goes only when that is said.
     let (done, t) = run(&unset);
+    assert!(!done && t.contains("--every-config"), "{t}");
+    assert!(read(&e.home.join("data/vault/secrets.json")).contains("old-value"));
+    let (done, t) = run(&[&unset[..], &["--every-config"]].concat());
     assert!(done && t.contains("every config"), "{t}");
     assert!(!read(&e.home.join("data/vault/secrets.json")).contains("old-value"));
 }
@@ -17212,4 +17214,449 @@ fn a_second_name_of_a_login_file_is_not_snapshotted() {
     assert!(t.contains("notes.json holds a login"), "{t}");
     let kept = files_under(&e.home.join("data/snapshots"));
     assert!(kept.is_empty(), "{kept:?}");
+}
+
+#[test]
+fn a_vault_export_doesnt_choose_the_account() {
+    let e = setup_with("");
+    let c = read(&e.config);
+    let entry = |name: &str| {
+        format!(
+            "{c}\n[vault.{name}]\nkind = \"placeholder\"\nvalue = \"/elsewhere\"\nexport = true\ngrant = [\"a\"]\n"
+        )
+    };
+    for name in [
+        "CLAUDE_CONFIG_DIR",
+        "SEATWISE_CONFIG",
+        "ANTHROPIC_API_KEY",
+        "HOME",
+    ] {
+        fs::write(&e.config, entry(name)).unwrap();
+        let out = e.seat("proj-a", &["run", "a"]).output().unwrap();
+        ok_not(&out);
+        let t = text(&out);
+        assert!(t.contains(name) && !t.contains("SEAT=a"), "{t}");
+        let t = text(&e.seat("", &["doctor"]).output().unwrap());
+        assert!(t.contains(name) && t.contains("export"), "{t}");
+        // Who doesn't get it starts as before.
+        ok(&e.seat("proj-b", &["run", "b"]).output().unwrap());
+    }
+    fs::write(&e.config, entry("REGION")).unwrap();
+    ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+}
+
+/// A URL connector `docs` for seat b.
+const DOCS_URL: &str =
+    "[vault.docs]\nkind = \"connector\"\nurl = \"https://example.com/mcp\"\ngrant = [\"b\"]\n";
+
+#[cfg(unix)]
+#[test]
+fn a_codex_connector_that_changes_from_a_command_to_an_address_stays_valid() {
+    let (e, codex, file) = codex_team();
+    let c = read(&e.config);
+    let ours = |more: &str, env: &str| {
+        format!(
+            "[mcp_servers.docs]\ncommand = \"/x/seat\"\nargs = [\"vault\", \"run\", \"docs\", \"--seat\", \"b\"]\n\
+             {more}env = {{ SEATWISE_SEAT = \"b\"{env} }}\n"
+        )
+    };
+    let sync = || {
+        ok(&e
+            .seat("", &["team", "sync"])
+            .env("SEATWISE_CODEX", &codex)
+            .output()
+            .unwrap())
+    };
+    executable(&codex, "#!/bin/sh\nexit 0\n");
+    let server = || -> toml::Value {
+        let t: toml::Table = read(&file).parse().unwrap();
+        t["mcp_servers"]["docs"].clone()
+    };
+    fs::write(&e.config, format!("{c}\n{DOCS_URL}")).unwrap();
+    fs::write(&file, ours("enabled = false\n", "")).unwrap();
+    sync();
+    let s = server();
+    assert_eq!(s["url"].as_str(), Some("https://example.com/mcp"), "{s}");
+    // Codex refuses its whole config when an address has one of these.
+    for k in ["command", "args", "env"] {
+        assert!(s.get(k).is_none(), "{k}: {s}");
+    }
+    assert_eq!(s["enabled"].as_bool(), Some(false), "{s}");
+    // What you added and an address can't have: nothing is changed, and why is said.
+    let yours = ours("cwd = \"/mine\"\n", ", MINE = \"1\"");
+    fs::write(&file, &yours).unwrap();
+    let t = sync();
+    assert_eq!(read(&file), yours);
+    assert!(
+        t.contains("'docs'") && t.contains("cwd") && t.contains("env"),
+        "{t}"
+    );
+    // The other way round.
+    let yours =
+        "[mcp_servers.docs]\nurl = \"https://example.com/mcp\"\nbearer_token_env_var = \"X\"\n";
+    fs::write(&file, "").unwrap();
+    sync(); // on record as an address
+    fs::write(&file, yours).unwrap();
+    fs::write(&e.config, format!("{c}\n{DOCS}")).unwrap();
+    let t = sync();
+    assert_eq!(read(&file), yours);
+    assert!(t.contains("bearer_token_env_var"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_seat_doesnt_start_with_the_tools_of_another_seat() {
+    let (e, codex, file) = codex_team();
+    executable(&codex, "#!/bin/sh\necho \"codex ran $@\"\n");
+    let start = || {
+        e.seat("proj-b", &["run", "b"])
+            .env("SEATWISE_CODEX", &codex)
+            .output()
+            .unwrap()
+    };
+    let old = |more: &str| {
+        format!(
+            "[mcp_servers.seatwise]\ncommand = \"/x/seat\"\nargs = [\"mcp\", \"--seat\", \"old\"]\n{more}\
+             env = {{ SEATWISE_SEAT = \"old\" }}\n"
+        )
+    };
+    fs::write(&file, old("")).unwrap();
+    let out = start();
+    ok_not(&out);
+    let t = text(&out);
+    assert!(t.contains("'seatwise'") && t.contains("config.toml"), "{t}");
+    assert!(!t.contains("codex ran"), "{t}");
+    // It isn't seatwise's to change, and one that is off is no danger.
+    assert_eq!(read(&file), old(""));
+    fs::write(&file, old("enabled = false\n")).unwrap();
+    let t = ok(&start());
+    assert!(t.contains("codex ran"), "{t}");
+    // Whose the tools are can't be told.
+    fs::write(&file, "[mcp_servers").unwrap();
+    let out = start();
+    ok_not(&out);
+    assert!(text(&out).contains("config.toml"), "{}", text(&out));
+    assert!(!text(&out).contains("codex ran"), "{}", text(&out));
+}
+
+#[test]
+fn variables_you_added_to_a_claude_server_are_put_on_no_command_line() {
+    let e = team_env();
+    ok(&e.seat("", &["team", "sync"]).output().unwrap());
+    let mut def = servers(&e, "a")["seatwise"].clone();
+    def["command"] = "/old/seat".into();
+    def["env"] = serde_json::json!({"MINE": "private-marker"});
+    set_server(&e, "a", "seatwise", def.clone());
+    let t = ok(&e.seat("", &["team", "sync"]).output().unwrap());
+    assert_eq!(servers(&e, "a")["seatwise"], def, "{t}");
+    assert!(t.contains("'seatwise'") && t.contains("env"), "{t}");
+    assert!(!t.contains("private-marker"), "{t}");
+    let t = text(&e.seat("", &["doctor"]).output().unwrap());
+    assert!(t.contains("'seatwise'") && t.contains("env"), "{t}");
+}
+
+#[test]
+fn a_revoked_address_you_added_to_is_yours_now() {
+    let e = team_env();
+    let c = read(&e.config);
+    fs::write(&e.config, format!("{c}\n{DOCS_URL}")).unwrap();
+    let sync = || ok(&e.seat("", &["team", "sync"]).output().unwrap());
+    sync();
+    let plain = servers(&e, "b")["docs"].clone();
+    assert_eq!(plain["url"], "https://example.com/mcp");
+    let mut mine = plain.clone();
+    mine["headers"] = serde_json::json!({"Authorization": "private-marker"});
+    set_server(&e, "b", "docs", mine.clone());
+    fs::write(&e.config, &c).unwrap();
+    let t = sync();
+    assert_eq!(servers(&e, "b")["docs"], mine, "{t}");
+    assert!(t.contains("'docs'") && t.contains("headers"), "{t}");
+    assert!(!t.contains("private-marker"), "{t}");
+    // One you added nothing to goes.
+    fs::write(&e.config, format!("{c}\n{DOCS_URL}")).unwrap();
+    set_server(&e, "b", "docs", serde_json::Value::Null);
+    let file = e.home.join(".seat-b/.claude.json");
+    let mut v: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+    v["mcpServers"].as_object_mut().unwrap().remove("docs");
+    fs::write(&file, v.to_string()).unwrap();
+    sync();
+    fs::write(&e.config, &c).unwrap();
+    sync();
+    assert!(servers(&e, "b")["docs"].is_null());
+}
+
+/// Claude Code asked to take a server out, while the person puts one of their own in its place.
+#[cfg(unix)]
+#[test]
+fn a_server_changed_while_seatwise_works_isnt_written_over() {
+    let e = team_env();
+    let c = read(&e.config);
+    fs::write(&e.config, format!("{c}\n{DOCS}")).unwrap();
+    ok(&e.seat("", &["team", "sync"]).output().unwrap());
+    for name in ["docs", "seatwise"] {
+        let mut def = servers(&e, "a")[name].clone();
+        if def.is_null() {
+            continue;
+        }
+        def["command"] = "/old/seat".into();
+        set_server(&e, "a", name, def);
+    }
+    // 'docs' and 'seatwise' are both old; when the first is changed, the second becomes the person's.
+    let mut docs = serde_json::json!({"type": "stdio", "command": "/old/seat", "args": ["vault", "run", "docs", "--seat", "a"]});
+    docs["timeout"] = 1.into();
+    set_server(&e, "a", "docs", docs);
+    let state = e.home.join(".seat-a/.claude.json");
+    let theirs = e.home.join("theirs.json");
+    let mut v: serde_json::Value = serde_json::from_str(&read(&state)).unwrap();
+    v["mcpServers"] = serde_json::json!({"seatwise": {"type": "stdio", "command": "mine"}});
+    fs::write(&theirs, v.to_string()).unwrap();
+    let claude = e.home.join("claude.sh");
+    executable(
+        &claude,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = mcp ] && cp '{}' '{}'\nexit 0\n",
+            theirs.display(),
+            state.display()
+        ),
+    );
+    let out = e
+        .seat("", &["team", "sync"])
+        .env("SEATWISE_CLAUDE", &claude)
+        .output()
+        .unwrap();
+    assert_eq!(
+        servers(&e, "a")["seatwise"]["command"],
+        "mine",
+        "{}",
+        text(&out)
+    );
+    assert!(text(&out).contains("changed"), "{}", text(&out));
+}
+
+#[test]
+fn what_a_config_said_about_one_secret_holds_for_that_one_only() {
+    let e = secret_env();
+    set_secret(&e, &["TOKEN"], "shared-value");
+    let (first, second) = (e.home.join("first.toml"), e.home.join("second.toml"));
+    let mine = e.home.join("mine.toml");
+    for f in [&first, &second, &mine] {
+        fs::copy(&e.config, f).unwrap();
+    }
+    let set = |config: &Path| {
+        use std::io::Write;
+        let mut child = e
+            .seat("", &["vault", "set", "TOKEN", "--seat", "b"])
+            .env("SEATWISE_CONFIG", config)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"own").unwrap();
+        assert!(child.wait().unwrap().success());
+    };
+    let reveal = || with_config(&e, &mine, "", &["vault", "reveal", "TOKEN", "--seat", "b"]);
+    let unset = || with_config(&e, &mine, "", &["vault", "unset", "TOKEN", "--seat", "b"]);
+    set(&first);
+    fs::remove_file(&first).unwrap();
+    assert!(!reveal().0);
+    assert!(unset().0);
+    // Another one whose config goes later could be this one's again.
+    set(&second);
+    fs::remove_file(&second).unwrap();
+    let (done, t) = reveal();
+    assert!(!done && t.contains("second.toml"), "{t}");
+}
+
+#[test]
+fn an_older_secret_every_config_has_goes_only_when_that_is_said() {
+    let e = secret_env();
+    old_secret(&e, "old-value");
+    let unset = ["vault", "unset", "TOKEN", "--seat", "b"];
+    let stored = || read(&e.home.join("data/vault/secrets.json"));
+    for _ in 0..2 {
+        let out = e.seat("", &unset).output().unwrap();
+        ok_not(&out);
+        assert!(text(&out).contains("--every-config"), "{}", text(&out));
+        assert!(stored().contains("old-value"));
+    }
+    let t = ok(&e
+        .seat("", &[&unset[..], &["--every-config"]].concat())
+        .output()
+        .unwrap());
+    assert!(t.contains("every config"), "{t}");
+    assert!(!stored().contains("old-value"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_desktop_update_belongs_to_its_config_even_on_the_same_app_data() {
+    let (e, vars) = updater_env();
+    let other = e.home.join("other.toml");
+    // The same seats, on the same app data.
+    fs::write(&other, read(&e.config)).unwrap();
+    let record = e.home.join("data/desktop/update.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let left = serde_json::json!([
+        {"name": "b", "data": p(&e.home.join("desk/b")), "config": p(&other)}
+    ]);
+    fs::write(&record, left.to_string()).unwrap();
+    let run = |config: &Path| {
+        let mut c = e.seat("", &["desktop", "--update", "--yes"]);
+        c.env("SEATWISE_CONFIG", config);
+        vars.iter().for_each(|(k, v)| {
+            c.env(k, v);
+        });
+        text(&c.output().unwrap())
+    };
+    let opened = || read(&e.home.join("opened.txt"));
+    let t = run(&e.config);
+    assert_eq!(opened(), "", "{t}");
+    assert!(t.contains("other.toml") && record.exists(), "{t}");
+    let t = run(&other);
+    assert!(opened().contains("desk/b"), "{t}");
+    assert!(!record.exists(), "{t}");
+    // A name on an old record is said, also by a config that has no such seat.
+    fs::write(&record, "[\"elsewhere\"]").unwrap();
+    let t = run(&e.config);
+    assert!(t.contains("elsewhere"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_updates_path_is_read_as_the_address_it_is() {
+    let (e, vars) = updater_env();
+    let state = e.home.join("shipit/ShipItState.plist");
+    let bundle = e.home.join("shipit/update.é x/Claude.app/Contents");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(
+        bundle.join("Info.plist"),
+        "<dict><key>CFBundleShortVersionString</key><string>2.0.0</string></dict>",
+    )
+    .unwrap();
+    let run = |url: &str, more: &[&str]| {
+        fs::write(
+            &state,
+            serde_json::json!({ "updateBundleURL": url }).to_string(),
+        )
+        .unwrap();
+        let mut c = e.seat("", &[&["desktop", "--update"], more].concat());
+        vars.iter().for_each(|(k, v)| {
+            c.env(k, v);
+        });
+        c.output().unwrap()
+    };
+    let at = format!(
+        "file://{}/shipit/update.%C3%A9%20x/Claude.app/",
+        e.home.display()
+    );
+    let t = ok(&run(&at, &[]));
+    assert!(t.contains("version 2.0.0 is downloaded"), "{t}");
+    let out = run("file:///x/%ZZ/", &[]);
+    ok_not(&out);
+    // Not known is not "none", also when it goes on.
+    let t = ok(&run("file:///x/%ZZ/", &["--anyway"]));
+    assert!(
+        t.contains("can't be told") && !t.contains("no update is downloaded"),
+        "{t}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_moved_session_on_a_drive_that_isnt_there_stays_on_record() {
+    let e = session_env();
+    ok(&e
+        .seat("", &["session", "move", SID, "--to", "c"])
+        .output()
+        .unwrap());
+    fs::rename(e.home.join(".seat-c"), e.home.join("unplugged")).unwrap();
+    transcript(&e, "a", TWO, &["start"]);
+    ok(&e
+        .seat("", &["session", "move", TWO, "--to", "b", "--force"])
+        .output()
+        .unwrap());
+    fs::rename(e.home.join("unplugged"), e.home.join(".seat-c")).unwrap();
+    let t = ok(&e.seat("", &["session", "resume", SID]).output().unwrap());
+    assert!(t.contains("ACCOUNTDIALOG=1"), "{t}");
+}
+
+#[test]
+fn clean_leaves_what_another_config_goes_by() {
+    let e = team_env();
+    ok(&e.seat("", &["team", "sync"]).output().unwrap());
+    let wired = || files_under(&e.home.join("data/team/wired"));
+    let before: Vec<String> = wired()
+        .into_iter()
+        .filter(|f| f.contains(".json"))
+        .collect();
+    assert!(!before.is_empty());
+    let other = e.home.join("other.toml");
+    fs::write(
+        &other,
+        "[[seat]]\nname = \"z\"\nconfig_dir = \"~/.seat-z\"\n",
+    )
+    .unwrap();
+    let (done, t) = with_config(&e, &other, "", &["clean", "--apply", "--yes"]);
+    assert!(done, "{t}");
+    let after = wired();
+    for f in &before {
+        assert!(after.contains(f), "{f}: {after:?}\n{t}");
+    }
+}
+
+#[test]
+fn a_session_doesnt_quit_a_seats_desktop_app() {
+    let e = setup_with("");
+    for what in ["--quit", "--restart"] {
+        let out = e
+            .seat("", &["desktop", "b", what])
+            .env("CLAUDECODE", "1")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+        assert!(text(&out).contains("by a person"), "{}", text(&out));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_installer_sees_another_seat_of_the_same_version() {
+    let e = setup_with("");
+    let repo = e.home.join("checkout");
+    fs::create_dir_all(repo.join("scripts")).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install.sh");
+    executable(&repo.join("scripts/install.sh"), read(&script));
+    fs::write(repo.join("Cargo.toml"), "version = \"9.9.9\"\n").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "first"]);
+    let (bin, cargo) = (e.home.join("bin"), e.home.join("cargo"));
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(cargo.join("bin")).unwrap();
+    executable(&bin.join("cargo"), "#!/bin/sh\nexit 0\n");
+    for dir in [&bin, &cargo.join("bin")] {
+        executable(&dir.join("seat"), "#!/bin/sh\necho 'seat 9.9.9'\n");
+    }
+    let run = || {
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = Command::new("bash")
+            .arg(repo.join("scripts/install.sh"))
+            .arg(".")
+            .env("PATH", path)
+            .env("CARGO_HOME", &cargo)
+            .env_remove("CARGO_INSTALL_ROOT")
+            .output()
+            .unwrap();
+        ok(&out)
+    };
+    let t = run();
+    assert!(
+        t.contains("warning") && t.contains(&p(&bin.join("seat"))),
+        "{t}"
+    );
+    // A link to it is the same one.
+    fs::remove_file(bin.join("seat")).unwrap();
+    std::os::unix::fs::symlink(cargo.join("bin/seat"), bin.join("seat")).unwrap();
+    let t = run();
+    assert!(!t.contains("warning"), "{t}");
 }

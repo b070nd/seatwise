@@ -129,11 +129,27 @@ fn staged_bundle(dir: &Path) -> Result<Option<PathBuf>> {
     let path = state["updateBundleURL"]
         .as_str()
         .and_then(|url| url.strip_prefix("file://"))
-        .map(|path| PathBuf::from(path.replace("%20", " ")))
+        .and_then(unescaped)
+        .map(PathBuf::from)
         .context("it names no update in a way seatwise knows")
         .with_context(unknown)?;
     // Installed or thrown away since.
     Ok(crate::store::there(&path.join("Contents/Info.plist"))?.then_some(path))
+}
+
+/// The path of an address, its `%XX` read as the bytes they are.
+fn unescaped(path: &str) -> Option<String> {
+    let mut parts = path.split('%');
+    let mut out = parts.next()?.as_bytes().to_vec();
+    for p in parts {
+        let hex = p.get(..2)?;
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        out.push(u8::from_str_radix(hex, 16).ok()?);
+        out.extend_from_slice(&p.as_bytes()[2..]);
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The version of the downloaded update waiting to be installed: `None` when nothing waits, or what waits is not
@@ -321,7 +337,8 @@ struct Left<'a> {
     down: Vec<&'a Seat>,
     /// Those of other configs, which only these can start.
     theirs: Vec<Noted>,
-    /// Data folders of apps whose config isn't there any more: named once, for a person to open.
+    /// Data folders of apps no config starts again: it isn't there any more, or this one has no such seat now or has
+    /// it disabled. Named once, for a person to open.
     gone: Vec<PathBuf>,
     /// Names from an old record.
     names: Vec<String>,
@@ -336,33 +353,31 @@ fn left_closed<'a>(cfg: &'a Config, record: &Path, running: &[Instance]) -> Resu
     for n in noted {
         match &n {
             Noted::Name(name) => {
-                if cfg
-                    .seat(name)
-                    .is_some_and(|s| cfg.is_enabled(s) && !is_up(s))
-                {
+                if !cfg.seat(name).is_some_and(is_up) {
                     left.names.push(name.clone());
                 }
             }
-            Noted::Instance { data, config, .. } => {
-                let ours = cfg.seats.iter().find(|s| {
-                    s.agent == crate::config::Agent::Claude
-                        && same_dir(&data_dir_or_default(s), data)
-                });
-                if let Some(s) = ours {
-                    if cfg.is_enabled(s) && !is_up(s) {
-                        left.down.push(s);
-                    }
-                } else if !running
+            // It runs again, whoever started it.
+            Noted::Instance { data, .. }
+                if running
                     .iter()
-                    .any(|i| same_dir(&i.data_dir_or_default(), data))
-                {
-                    match crate::kept::config(config) {
-                        crate::kept::Config::This => {}
-                        crate::kept::Config::Another => left.theirs.push(n),
-                        crate::kept::Config::Gone => left.gone.push(data.clone()),
+                    .any(|i| same_dir(&i.data_dir_or_default(), data)) => {}
+            // Whose it is first: another config can have a seat on the same app data.
+            Noted::Instance { data, config, .. } => match crate::kept::config(config) {
+                crate::kept::Config::Another => left.theirs.push(n),
+                crate::kept::Config::Gone => left.gone.push(data.clone()),
+                crate::kept::Config::This => {
+                    let seat = cfg.seats.iter().find(|s| {
+                        s.agent == crate::config::Agent::Claude
+                            && cfg.is_enabled(s)
+                            && same_dir(&data_dir_or_default(s), data)
+                    });
+                    match seat {
+                        Some(s) => left.down.push(s),
+                        None => left.gone.push(data.clone()),
                     }
                 }
-            }
+            },
         }
     }
     Ok(left)
@@ -391,7 +406,7 @@ impl Left<'_> {
                 .collect();
             out.push(format!(
                 "an earlier `seat desktop --update` was interrupted and left closed the desktop app on {}. The config \
-                 it was started with isn't there now, so open it yourself",
+                 it was started with isn't there now, or has no enabled seat for it, so open it yourself",
                 at.join(", ")
             ));
         }
@@ -532,9 +547,11 @@ pub fn update(
         bail!("can't read the version of {}", app.display());
     };
     let minutes = timeout.as_secs() / 60;
+    let mut unknown = false;
     let staged = match machine.staged(&app) {
         Err(e) if anyway => {
             say(format!("whether an update is downloaded can't be told: {e:#}"));
+            unknown = true;
             None
         }
         r => r.context(
@@ -544,6 +561,7 @@ pub fn update(
     };
     match &staged {
         Some(v) => say(format!("version {v} is downloaded and waits to replace {before}")),
+        None if unknown => say("--anyway: letting one seat run alone, so the app can install or fetch one".into()),
         None if anyway => say(
             "no update is downloaded yet; --anyway: letting one seat run alone so the app can fetch one".into(),
         ),

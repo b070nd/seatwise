@@ -319,6 +319,8 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 "'{name}' is the seat's own MCP server, so {}",
                 crate::wiring::left_out(&name)
             )),
+            crate::wiring::Wire::Held(why) => Some(crate::wiring::held_note(&name, &why)),
+            crate::wiring::Wire::Yours(what) => Some(crate::wiring::yours_note(&name, &what)),
             crate::wiring::Wire::Headerless => Some(crate::wiring::headerless_note(&name)),
         })
         .collect();
@@ -350,6 +352,15 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 ),
                 fix: Some(Fix::Sandbox(n.clone())),
             }),
+        }
+        for name in crate::vault::steering(cfg, n) {
+            out.push(finding(
+                    Level::Error,
+                    format!(
+                        "seat '{n}' doesn't start: vault entry '{name}' is exported to it, and that variable decides \
+                         which account, config or folder a session works with. Rename the entry or turn its export off"
+                    ),
+                ));
         }
         if crate::team::is_member(cfg, n) {
             for (name, e) in crate::vault::of_seat(cfg, n) {

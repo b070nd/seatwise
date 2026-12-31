@@ -56,6 +56,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `--leftovers keep` or `drop`. They went without being asked about.
 - A session moved with 0.21.1 or before isn't resumed by `seat session resume`: its record doesn't say which folder it
   went to. The refusal has the `seat run` line that resumes it.
+- A seat doesn't start while a vault entry exported to it has the name of a variable that decides which account, config or
+  folder a session works with: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `HOME`, `SEATWISE_…`, or an agent's login such as
+  `ANTHROPIC_API_KEY`. The entry took effect after the account was checked. `seat doctor` names it.
+- `seat vault unset` deletes a secret set with 0.21.1 or before only with `--every-config`: every config on the data
+  folder has it.
+- `seat desktop <seat> --quit` and `--restart` are for a person: from an agent session they are refused.
+- `seat clean` leaves the records of which MCP servers seatwise wired, since another config can go by them.
 
 ### Fixed
 
@@ -63,14 +70,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `seat team sync`, or a start, replaced or removed an MCP server you had put in place of one of seatwise's, or that was
   called `seatwise`. It now stays, and is named.
 - An update of a wired MCP server dropped what you had added to it: variables, tool lists, and for Codex that it was off.
-- A Codex seat started with tool servers of another seatwise setup in it when Codex couldn't change them. It now refuses.
+  Where keeping it would show it on a command line (Claude Code), or it can't go with a connector's change from a command
+  to an address or back, the server stays as it is and is named. A plain address you added to stays when its grant goes.
+- An MCP server changed while seatwise was at it isn't written over.
+- A Codex seat started with the tool servers of another seat or another seatwise setup in it. It now refuses, unless they
+  are turned off, and also when Codex's config can't be read.
 - A connector whose address needs headers was wired into Codex without them. It isn't wired now, and `seat doctor` says so.
 - `seat vault unset` could delete the older secret every config has when a newer one's config was gone. It now deletes
   nothing then, and records that this config has none of its own. That also ends the error a config got that had always
   used the shared value.
 - `seat add --leftovers drop` deleted what an earlier seat left before it found that the seat's drive isn't there.
 - `seat desktop --update` started the seats of one config for an update that another config's run had left half done.
-- `seat desktop --update` said there was nothing to update when it couldn't read what the app's updater had downloaded.
+- `seat desktop --update` said there was nothing to update when it couldn't read what the app's updater had downloaded, or
+  when its path had characters other than plain ones.
 - `seat session move` dropped the moved sessions of another config from the record, and `seat session resume` could take
   them for this one's.
 - The start of a session id was taken for the only match when a seat's sessions couldn't be read.

@@ -774,12 +774,17 @@ pub(crate) fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
             );
             Ok(0)
         }
-        VaultCmd::Unset { name, seat, scope } => {
+        VaultCmd::Unset {
+            name,
+            seat,
+            scope,
+            every_config,
+        } => {
             owner_only()?;
             let e = entry(&name)?;
             let seat = vault::holder_named(&cfg, seat.as_deref(), scope.as_deref())?;
             let done = match e.kind {
-                Kind::Secret => vault::forget(&name, seat.as_deref())?,
+                Kind::Secret => vault::forget(&name, seat.as_deref(), every_config)?,
                 Kind::Placeholder => {
                     write_config(|file| {
                         match &seat {

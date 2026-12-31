@@ -12,7 +12,7 @@ use crate::edit::ConfigFile;
 use crate::error::UserError;
 use crate::sandbox::Level;
 use crate::team::Action;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 /// A plain config value.
@@ -584,7 +584,7 @@ pub fn now(cfg: &Config, i: &Intent, ctx: &Ctx) -> Result<String> {
             match value {
                 Some(v) if v.0.is_empty() => bail!(UserError::new("nothing typed; not set")),
                 Some(v) => crate::vault::store(n, seat.as_deref(), &v.0).map(|()| i.describe()),
-                None => match crate::vault::forget(n, seat.as_deref())? {
+                None => match crate::vault::forget(n, seat.as_deref(), false)? {
                     crate::vault::Forgot::Nothing => {
                         bail!(UserError::new(format!("{n} has no such value")))
                     }
@@ -705,21 +705,36 @@ fn line_up(
         // The team tools and the vault connectors granted to the seat; a failure is said, a start goes on.
         match crate::wiring::ensure(cfg, seat, exe) {
             Ok(notes) => notes.into_iter().for_each(&mut *say),
-            Err(e) if starting => {
-                // Tools that aren't there or are old are no reason to stop; ones that work with another setup's mail,
-                // tasks and secrets are.
-                let theirs = crate::wiring::of_another_setup(seat).unwrap_or_default();
-                if !theirs.is_empty() {
-                    let names: Vec<String> = theirs.iter().map(|n| format!("'{n}'")).collect();
-                    return Err(e.context(format!(
-                        "seat '{name}': its tool server(s) {} work with another seatwise config or data folder and \
-                         couldn't be changed, so not started",
-                        names.join(", ")
-                    )));
-                }
-                say(format!("team wiring not updated: {e:#}"));
-            }
+            Err(e) if starting => say(format!("team wiring not updated: {e:#}")),
             Err(e) => failed.push(format!("seat '{name}': team wiring not updated: {e:#}")),
+        }
+        // Tools that aren't there or are old are no reason to stop. Ones that work with another seat's or another
+        // setup's mail, tasks and secrets are, whoever put them there.
+        if starting {
+            let file = crate::paths::contract(&seat.config_dir().join("config.toml"));
+            let others = crate::wiring::of_others(seat).with_context(|| {
+                format!(
+                    "seat '{name}': whose tools it would start with can't be told, so not started"
+                )
+            })?;
+            if !others.is_empty() {
+                let names: Vec<String> = others.iter().map(|n| format!("'{n}'")).collect();
+                bail!(
+                    UserError::new(format!(
+                        "seat '{name}': its MCP server(s) {} work for another seat, or with another seatwise config \
+                         or data folder, so not started",
+                        names.join(", ")
+                    ))
+                    .resolution(match seat.agent {
+                        crate::config::Agent::Codex => format!(
+                            "Take them out of {file}, or turn them off there (enabled = false)"
+                        ),
+                        crate::config::Agent::Claude => {
+                            "Take out the SEATWISE_ variables in their env, or the servers: claude mcp remove".into()
+                        }
+                    })
+                );
+            }
         }
     }
     let file = seat.hooks_file().display().to_string();

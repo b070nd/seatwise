@@ -74,8 +74,12 @@ cargo install --locked --force --path "$src"
 hash -r
 first="$(command -v seat || true)"
 now="$([ -n "$first" ] && "$first" --version 2>/dev/null || echo 'nothing')"
+new="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/seat"
 echo "installed: seat $version (was: $before)"
-if [ "$now" != "seat $version" ]; then
+# Another build can have the same version, so the file counts. Cargo's own settings can put it elsewhere: then the version.
+if [ -e "$new" ] && ! [ "$first" -ef "$new" ]; then
+    echo "warning: \`seat\` on your PATH is ${first:-not there} ($now), not $new, which was just installed" >&2
+elif [ "$now" != "seat $version" ]; then
     echo "warning: \`seat\` on your PATH is ${first:-not there} ($now), not the $version just installed" >&2
 fi
 echo "next: \`seat doctor --fix\` updates the seats' skills and leaves those you edited; \`seat skills install\` replaces them all"

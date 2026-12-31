@@ -109,22 +109,23 @@ fn is_ours(seat: &Seat, name: &str, have: &Value, recorded: &Wired) -> bool {
         || seatwises(seat, name, have)
 }
 
+fn is_seat(program: &str) -> bool {
+    Path::new(program.trim_matches(['"', '\'']))
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("seat"))
+}
+
+fn args(def: &Value) -> Vec<&str> {
+    let args = def["args"].as_array().into_iter().flatten();
+    args.filter_map(Value::as_str).collect()
+}
+
 /// Whether a definition is one only seatwise makes: `seat` serving this seat under this name. So one from before
 /// records had the seat's folder in their name is known without them, and so is one of another setup.
 fn seatwises(seat: &Seat, name: &str, def: &Value) -> bool {
-    let is_seat = |program: &str| {
-        Path::new(program.trim_matches(['"', '\'']))
-            .file_stem()
-            .is_some_and(|s| s.eq_ignore_ascii_case("seat"))
-    };
     let runs_seat = def["command"].as_str().is_some_and(is_seat);
     let seat = seat.name.as_str();
-    let args: Vec<&str> = def["args"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let args = args(def);
     (runs_seat && name == CORE && args == ["mcp", "--seat", seat])
         || (runs_seat && args == ["vault", "run", name, "--seat", seat])
         || def["headersHelper"]
@@ -133,22 +134,47 @@ fn seatwises(seat: &Seat, name: &str, def: &Value) -> bool {
             .is_some_and(is_seat)
 }
 
-/// The seat's servers that serve another config or data folder than the one in use. Only Codex's definitions say which.
-pub fn of_another_setup(seat: &Seat) -> Result<Vec<String>> {
-    if seat.agent != Agent::Codex {
-        return Ok(Vec::new());
-    }
+/// The seat's servers that would work for another seat, or with another config or data folder than the one in use.
+/// This says nothing about who may change them. Codex gives a server only what its definition says, Claude Code the
+/// session's variables under it. One that is off isn't started.
+pub fn of_others(seat: &Seat) -> Result<Vec<String>> {
     let paths = ["SEATWISE_HOME", "SEATWISE_CONFIG", "SEATWISE_DATA"];
     let here = crate::paths::chosen();
+    let codex = seat.agent == Agent::Codex;
+    let present = match present(seat) {
+        // Claude Code's servers have the session's variables: an unreadable file is no sign of anything else.
+        Err(_) if !codex => return Ok(Vec::new()),
+        p => p?,
+    };
     let elsewhere = |def: &Value| {
         paths.iter().any(|k| {
             let want = here.iter().find(|(h, _)| h == k).map(|(_, v)| v.as_str());
-            def["env"][k].as_str() != want
+            let have = def["env"][k].as_str();
+            have != want && (codex || have.is_some())
         })
     };
-    Ok(present(seat)?
+    let names_another = |def: &Value| {
+        let args = args(def);
+        let named = args
+            .iter()
+            .position(|a| *a == "--seat")
+            .and_then(|i| args.get(i + 1).copied());
+        [named, def["env"]["SEATWISE_SEAT"].as_str()]
+            .into_iter()
+            .flatten()
+            .any(|s| s != seat.name)
+    };
+    let serves = |def: &Value| {
+        def["command"].as_str().is_some_and(is_seat)
+            && (args(def).first() == Some(&"mcp") || args(def).starts_with(&["vault", "run"]))
+    };
+    Ok(present
         .into_iter()
-        .filter(|(n, d)| seatwises(seat, n, d) && elsewhere(d))
+        .filter(|(_, d)| serves(d) && d["enabled"].as_bool() != Some(false))
+        // Claude Code's own `--seat` is held against the session's seat by the server itself.
+        .filter(|(_, d)| {
+            elsewhere(d) || (names_another(d) && (codex || d["env"]["SEATWISE_SEAT"].is_string()))
+        })
         .map(|(n, _)| n)
         .collect())
 }
@@ -177,20 +203,123 @@ fn present(seat: &Seat) -> Result<BTreeMap<String, Value>> {
             let Some(text) = crate::store::read_text(&file)? else {
                 return Ok(BTreeMap::new());
             };
-            let table: toml::Table = text
-                .parse()
-                .with_context(|| format!("{} is not valid TOML", file.display()))?;
-            match table.get("mcp_servers") {
-                None => serde_json::Map::new(),
-                Some(toml::Value::Table(t)) => t
-                    .iter()
-                    .map(|(k, v)| Ok((k.clone(), serde_json::to_value(v)?)))
-                    .collect::<Result<_>>()?,
-                Some(_) => bail!("{}: mcp_servers is not a table", file.display()),
-            }
+            return codex_servers(&text, &file);
         }
     };
     Ok(servers.into_iter().collect())
+}
+
+fn codex_servers(text: &str, file: &Path) -> Result<BTreeMap<String, Value>> {
+    let table: toml::Table = text
+        .parse()
+        .with_context(|| format!("{} is not valid TOML", file.display()))?;
+    match table.get("mcp_servers") {
+        None => Ok(BTreeMap::new()),
+        Some(toml::Value::Table(t)) => t
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), serde_json::to_value(v)?)))
+            .collect(),
+        Some(_) => bail!("{}: mcp_servers is not a table", file.display()),
+    }
+}
+
+/// That the seat's server is still the one it was judged to be: the agent and people change that file too.
+fn unchanged(name: &str, was: Option<&Value>, is: Option<&Value>) -> Result<()> {
+    if was != is {
+        bail!(
+            "the MCP server '{name}' changed while seatwise was at it, so it was left as it is now; run it again"
+        );
+    }
+    Ok(())
+}
+
+/// What you added to a server seatwise wired: the names of the fields, never what is in them.
+fn added(agent: Agent, have: &Value) -> Vec<(String, Value)> {
+    let nothing = |v: &Value| {
+        v.is_null()
+            || v.as_array().is_some_and(Vec::is_empty)
+            || v.as_object().is_some_and(serde_json::Map::is_empty)
+    };
+    let fields = fields(agent);
+    have.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| !fields.contains(&k.as_str()))
+        .map(|(k, v)| match v.as_object() {
+            Some(env) if k == "env" => {
+                let yours = env.iter().filter(|(k, _)| !k.starts_with("SEATWISE_"));
+                (
+                    k.clone(),
+                    Value::Object(yours.map(|(k, v)| (k.clone(), v.clone())).collect()),
+                )
+            }
+            _ => (k.clone(), v.clone()),
+        })
+        .filter(|(_, v)| !nothing(v))
+        .collect()
+}
+
+fn listed(added: &[(String, Value)]) -> String {
+    let names: Vec<&str> = added.iter().map(|(k, _)| k.as_str()).collect();
+    names.join(", ")
+}
+
+/// What a command's definition can have and an address's can't. Codex refuses its whole config over one of these.
+const COMMAND_ONLY: [&str; 3] = ["env", "env_vars", "cwd"];
+/// The other way round, for Claude Code and Codex.
+const ADDRESS_ONLY: [&str; 11] = [
+    "headers",
+    "http_headers",
+    "env_http_headers",
+    "http_headers_helper",
+    "http_headers_helper_env_vars",
+    "bearer_token",
+    "bearer_token_env_var",
+    "oauth",
+    "oauth_resource",
+    "auth",
+    "scopes",
+];
+
+/// Why a server of seatwise's that isn't as it should be can't be brought up to date without losing or showing what
+/// you added to it.
+fn held(agent: Agent, want: &Value, have: &Value) -> Option<String> {
+    let added = added(agent, have);
+    let to_address = want.get("url").is_some();
+    if to_address != have.get("url").is_some() {
+        let only: &[&str] = if to_address {
+            &COMMAND_ONLY
+        } else {
+            &ADDRESS_ONLY
+        };
+        let lost: Vec<_> = added
+            .iter()
+            .filter(|(k, _)| only.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        if !lost.is_empty() {
+            return Some(format!(
+                "it is {} now, and what you added to it can't go with that ({})",
+                if to_address {
+                    "an address"
+                } else {
+                    "a command"
+                },
+                listed(&lost)
+            ));
+        }
+    }
+    // Claude Code takes a definition only as an argument, which every process on the computer can read.
+    let private: Vec<_> = added
+        .into_iter()
+        .filter(|(_, v)| agent == Agent::Claude && !v.is_boolean() && !v.is_number())
+        .collect();
+    (!private.is_empty()).then(|| {
+        format!(
+            "updating it would show what you added to it ({}) on a command line",
+            listed(&private)
+        )
+    })
 }
 
 /// The fields of a definition seatwise sets. For Codex also its own variables in `env`.
@@ -211,7 +340,7 @@ fn same(agent: Agent, want: &Value, have: &Value) -> bool {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     };
-    if agent == Agent::Codex && want.get("env").is_some() && ours(want) != ours(have) {
+    if agent == Agent::Codex && ours(want) != ours(have) {
         return false;
     }
     keys.iter().all(|k| match (want.get(*k), have.get(*k)) {
@@ -223,7 +352,7 @@ fn same(agent: Agent, want: &Value, have: &Value) -> bool {
 }
 
 /// Each wired server and how it stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wire {
     Current,
     Missing,
@@ -233,6 +362,10 @@ pub enum Wire {
     Extra,
     /// The seat has its own server under the name seatwise wants; left alone.
     Taken,
+    /// Out of date, and left so for what you added to it: why.
+    Held(String),
+    /// A plain address that is no longer granted, and that you added to (what): yours from now on.
+    Yours(String),
     /// A connector whose address needs headers, on a seat of an agent that has no way to ask for them.
     Headerless,
 }
@@ -248,8 +381,20 @@ pub fn left_out(name: &str) -> &'static str {
 
 pub fn headerless_note(name: &str) -> String {
     format!(
-        "connector '{name}' isn't wired: Codex can't ask seatwise for the headers its address needs. Use one with a \
+        "connector '{name}' isn't wired: seatwise can't give Codex the headers its address needs. Use one with a \
          command"
+    )
+}
+
+pub fn held_note(name: &str, why: &str) -> String {
+    format!(
+        "'{name}' is out of date and stays so: {why}. Change it yourself, or take it out to have it wired anew"
+    )
+}
+
+pub fn yours_note(name: &str, what: &str) -> String {
+    format!(
+        "'{name}' is no longer granted and stays, since you added to it ({what}): it is yours now"
     )
 }
 
@@ -257,27 +402,45 @@ pub fn headerless_note(name: &str) -> String {
 /// known about any of them.
 pub fn state(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<(String, Wire)>> {
     let want = desired(cfg, seat, exe);
-    let have = present(seat)?;
-    let known = recorded(seat)?;
+    Ok(judge(cfg, seat, &want, &present(seat)?, &recorded(seat)?))
+}
+
+fn judge(
+    cfg: &Config,
+    seat: &Seat,
+    want: &BTreeMap<String, Value>,
+    have: &BTreeMap<String, Value>,
+    known: &Wired,
+) -> Vec<(String, Wire)> {
     let mut out: Vec<(String, Wire)> = want
         .iter()
         .map(|(n, w)| {
             let s = match have.get(n) {
                 None => Wire::Missing,
                 Some(h) if same(seat.agent, w, h) => Wire::Current,
-                Some(h) if is_ours(seat, n, h, &known) => Wire::Stale,
+                Some(h) if is_ours(seat, n, h, known) => match held(seat.agent, w, h) {
+                    Some(why) => Wire::Held(why),
+                    None => Wire::Stale,
+                },
                 Some(_) => Wire::Taken,
             };
             (n.clone(), s)
         })
         .collect();
-    for (n, h) in &have {
-        if !want.contains_key(n) && is_ours(seat, n, h, &known) {
-            out.push((n.clone(), Wire::Extra));
+    for (n, h) in have {
+        if !want.contains_key(n) && is_ours(seat, n, h, known) {
+            // One that runs `seat` is of no use without its grant. An address may be, with what you gave it.
+            let added = added(seat.agent, h);
+            let wire = if added.is_empty() || seatwises(seat, n, h) {
+                Wire::Extra
+            } else {
+                Wire::Yours(listed(&added))
+            };
+            out.push((n.clone(), wire));
         }
     }
     out.extend(headerless(cfg, seat).map(|n| (n, Wire::Headerless)));
-    Ok(out)
+    out
 }
 
 fn headerless<'a>(cfg: &'a Config, seat: &'a Seat) -> impl Iterator<Item = String> + 'a {
@@ -344,12 +507,11 @@ fn add(seat: &Seat, name: &str, def: &Value) -> Result<()> {
 }
 
 /// Bring a server seatwise wired up to date. What you added to it (variables, tool lists, whether it is on) stays.
-fn update(seat: &Seat, name: &str, def: &Value) -> Result<()> {
+fn update(seat: &Seat, name: &str, def: &Value, have: &Value) -> Result<()> {
     if seat.agent == Agent::Codex {
         // `codex mcp add` makes a new one with nothing else in it.
-        return update_codex(seat, name, def);
+        return update_codex(seat, name, def, have);
     }
-    let have = present(seat)?.remove(name).unwrap_or_else(|| json!({}));
     let mut new = have.clone();
     for k in fields(seat.agent) {
         match def.get(*k) {
@@ -359,16 +521,23 @@ fn update(seat: &Seat, name: &str, def: &Value) -> Result<()> {
             }
         }
     }
-    remove(seat, name)?;
-    add(seat, name, &new).inspect_err(|_| {
+    remove(seat, name, have)?;
+    unchanged(name, None, present(seat)?.get(name))?;
+    add(seat, name, &new).map_err(|e| {
         // Better the old one than none, and what you added to it is kept.
-        let _ = add(seat, name, &have);
+        match add(seat, name, have) {
+            Ok(()) => e,
+            Err(back) => e.context(format!(
+                "the MCP server '{name}' is out of the seat, and the old one couldn't be put back ({back:#})"
+            )),
+        }
     })
 }
 
-fn update_codex(seat: &Seat, name: &str, def: &Value) -> Result<()> {
+fn update_codex(seat: &Seat, name: &str, def: &Value, have: &Value) -> Result<()> {
     let file = seat.config_dir().join("config.toml");
     let text = crate::store::read_text(&file)?.unwrap_or_default();
+    unchanged(name, Some(have), codex_servers(&text, &file)?.get(name))?;
     let mut doc: toml_edit::DocumentMut = text
         .parse()
         .with_context(|| format!("{} is not valid TOML; fix it first", file.display()))?;
@@ -391,13 +560,13 @@ fn update_codex(seat: &Seat, name: &str, def: &Value) -> Result<()> {
             }
         }
     }
-    if let Some(ours) = def["env"].as_object() {
-        if server.get("env").is_none() {
-            server.insert("env", toml_edit::value(toml_edit::InlineTable::new()));
-        }
-        let env = server
-            .get_mut("env")
-            .and_then(|e| e.as_table_like_mut())
+    let ours = def["env"].as_object();
+    if ours.is_some() && server.get("env").is_none() {
+        server.insert("env", toml_edit::value(toml_edit::InlineTable::new()));
+    }
+    if let Some(env) = server.get_mut("env") {
+        let env = env
+            .as_table_like_mut()
             .with_context(|| format!("{}: env of {name} is not a table", file.display()))?;
         let old: Vec<String> = env
             .iter()
@@ -407,14 +576,20 @@ fn update_codex(seat: &Seat, name: &str, def: &Value) -> Result<()> {
         for k in old {
             env.remove(&k);
         }
-        for (k, v) in ours {
+        for (k, v) in ours.into_iter().flatten() {
             env.insert(k, toml_edit::value(v.as_str().unwrap_or_default()));
+        }
+        // An address can't have one, not even an empty one.
+        if env.is_empty() {
+            server.remove("env");
         }
     }
     crate::store::write(&file, doc.to_string())
 }
 
-fn remove(seat: &Seat, name: &str) -> Result<()> {
+/// Take out the server `have`.
+fn remove(seat: &Seat, name: &str, have: &Value) -> Result<()> {
+    unchanged(name, Some(have), present(seat)?.get(name))?;
     let args: Vec<String> = match seat.agent {
         Agent::Claude => ["mcp", "remove", "--scope", "user", name]
             .map(String::from)
@@ -441,7 +616,7 @@ pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
     let have = present(seat)?;
     let mut notes = Vec::new();
     let mut wired = Wired::new();
-    for (name, state) in state(cfg, seat, exe)? {
+    for (name, state) in judge(cfg, seat, &want, &have, &known) {
         match state {
             // One that reads the same can be yours: a plain address says nothing about who put it there.
             Wire::Current => {
@@ -453,7 +628,10 @@ pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
                 // Recorded before it is added: a crash in between leaves a server seatwise still knows is its own.
                 let before = known.insert(name.clone(), want[&name].clone());
                 record(seat, &known)?;
-                if let Err(e) = add(seat, &name, &want[&name]) {
+                let added = present(seat)
+                    .and_then(|now| unchanged(&name, None, now.get(&name)))
+                    .and_then(|()| add(seat, &name, &want[&name]));
+                if let Err(e) = added {
                     known.remove(&name);
                     known.extend(before.map(|b| (name.clone(), b)));
                     record(seat, &known)?;
@@ -463,21 +641,43 @@ pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
                 wired.insert(name.clone(), want[&name].clone());
             }
             Wire::Stale => {
-                update(seat, &name, &want[&name])?;
+                update(seat, &name, &want[&name], &have[&name])?;
                 known.insert(name.clone(), want[&name].clone());
                 record(seat, &known)?;
                 notes.push(format!("rewired '{name}' in seat '{}'", seat.name));
                 wired.insert(name.clone(), want[&name].clone());
             }
             Wire::Extra => {
-                remove(seat, &name)?;
-                notes.push(format!("unwired '{name}' from seat '{}'", seat.name));
+                remove(seat, &name, &have[&name])?;
+                let added = added(seat.agent, &have[&name]);
+                notes.push(format!(
+                    "unwired '{name}' from seat '{}'{}",
+                    seat.name,
+                    if added.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", with what you added to it ({})", listed(&added))
+                    }
+                ));
             }
             Wire::Taken => notes.push(format!(
                 "seat '{}' has its own MCP server '{name}'; {}",
                 seat.name,
                 left_out(&name)
             )),
+            Wire::Held(why) => {
+                if let Some(d) = known.get(&name) {
+                    wired.insert(name.clone(), d.clone());
+                }
+                notes.push(format!("seat '{}': {}", seat.name, held_note(&name, &why)));
+            }
+            Wire::Yours(what) => {
+                notes.push(format!(
+                    "seat '{}': {}",
+                    seat.name,
+                    yours_note(&name, &what)
+                ));
+            }
             Wire::Headerless => {
                 notes.push(format!("seat '{}': {}", seat.name, headerless_note(&name)));
             }

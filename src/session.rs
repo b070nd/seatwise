@@ -63,20 +63,16 @@ impl Arrived {
     }
 }
 
-/// The record of moved sessions, every config's, without those whose folder no longer has the transcript (Claude Code
-/// deletes it after `cleanupPeriodDays`). A record that can't be read is an error: who moved what is then unknown.
+/// The record of moved sessions, every config's. Nothing is taken out for not being found: its folder may be on a drive
+/// that isn't there. A record that can't be read is an error: who moved what is then unknown.
 fn arrivals() -> Result<Vec<Arrived>> {
-    let list: Vec<Arrived> = store::read_json(&arrivals_file())?.unwrap_or_default();
-    Ok(list
-        .into_iter()
-        .filter(|a| a.folder.as_ref().is_none_or(|f| resumable(f, &a.id)))
-        .collect())
+    Ok(store::read_json(&arrivals_file())?.unwrap_or_default())
 }
 
 /// The moved session `id` (or a unique start of it) and the seat it is in, `seat` if given; for `seat session resume`.
 pub fn arrived(cfg: &Config, id: &str, seat: Option<&str>) -> Result<Arrived> {
     let seat = seat.map(|s| cfg.seat_named(s)).transpose()?;
-    let all: Vec<Arrived> = store::read_json(&arrivals_file())?.unwrap_or_default();
+    let all = arrivals()?;
     let named = |a: &Arrived| a.id.starts_with(id) && seat.is_none_or(|s| s.name == a.to);
     let recorded: Vec<(String, String)> = all
         .iter()
@@ -221,6 +217,7 @@ fn is_session_id(s: &str) -> bool {
 fn matching<'a>(seat: &'a Seat, id: &str) -> (Vec<Found<'a>>, Vec<String>) {
     let mut found = Vec::new();
     let mut unread = Vec::new();
+    let mut unlooked = Vec::new();
     let mut entries = |dir: &Path| {
         std::fs::read_dir(dir)
             .and_then(|d| d.collect::<std::io::Result<Vec<_>>>())
@@ -232,8 +229,16 @@ fn matching<'a>(seat: &'a Seat, id: &str) -> (Vec<Found<'a>>, Vec<String>) {
             })
     };
     for project in entries(&seat.config_dir().join("projects")) {
-        if !project.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
+        match project.file_type() {
+            Ok(t) if t.is_dir() => {}
+            Ok(_) => continue,
+            Err(e) => {
+                unlooked.push(format!(
+                    "{} can't be looked at ({e})",
+                    paths::contract(&project.path())
+                ));
+                continue;
+            }
         }
         for file in entries(&project.path()) {
             let name = file.file_name();
@@ -247,6 +252,7 @@ fn matching<'a>(seat: &'a Seat, id: &str) -> (Vec<Found<'a>>, Vec<String>) {
             }
         }
     }
+    unread.extend(unlooked);
     (found, unread)
 }
 
@@ -258,9 +264,9 @@ pub fn resumable(config_dir: &Path, session: &str) -> bool {
         return false;
     }
     match std::fs::read_dir(config_dir.join("projects")) {
-        Ok(projects) => projects
-            .flatten()
-            .any(|p| p.path().join(&name).try_exists().unwrap_or(true)),
+        Ok(mut projects) => {
+            projects.any(|p| p.map_or(true, |p| p.path().join(&name).try_exists().unwrap_or(true)))
+        }
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }

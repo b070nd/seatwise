@@ -757,14 +757,21 @@ fn owners() -> Result<Owners> {
     Ok(store::read_json(&owners_file())?.unwrap_or_default())
 }
 
-/// The accounts of configs that said they have no value of their own (`seat vault unset`), though one that a config
-/// that is gone set could be theirs.
+/// By account of a config: the values, set with configs that are gone, that it said aren't its own (`seat vault
+/// unset`). One that turns up later isn't among them.
+type Without = BTreeMap<String, Vec<String>>;
+
 fn without_file() -> PathBuf {
     vault_dir().join("without.json")
 }
 
-fn without() -> Result<Vec<String>> {
-    Ok(store::read_json(&without_file())?.unwrap_or_default())
+fn without() -> Result<Without> {
+    Ok(match store::read_json(&without_file())? {
+        // From an unreleased version, which didn't say which values: asked again.
+        None | Some(serde_json::Value::Array(_)) => Without::new(),
+        Some(v) => serde_json::from_value(v)
+            .with_context(|| format!("{} is damaged", without_file().display()))?,
+    })
 }
 
 /// The name and the holder in an account, and what stands for the config that set the value: nothing up to 0.21.1.
@@ -805,24 +812,40 @@ fn slot(
     holder: Option<&str>,
     idx: &[String],
     owners: &Owners,
-    without: &[String],
+    without: &Without,
 ) -> Slot {
     let own = own_account(name, holder);
     if holder.is_none() || idx.contains(&own) {
         return Slot::Here(own);
     }
     let plain = account(name, holder);
-    let of_others = format!("{plain}@");
-    let lost = idx
-        .iter()
-        .filter(|a| a.starts_with(&of_others) && !without.contains(&own))
-        .map(|a| owners.get(a).map(|o| &o.config))
-        .find(|c| c.is_none_or(|c| crate::kept::config(c) != crate::kept::Config::Another));
-    match lost {
-        Some(config) => Slot::Lost(config.cloned()),
+    match unclaimed(name, holder, idx, owners, without).first() {
+        Some(a) => Slot::Lost(owners.get(*a).map(|o| o.config.clone())),
         None if idx.contains(&plain) => Slot::Here(plain),
         None => Slot::Here(own),
     }
+}
+
+/// The holder's values set with a config that is gone: this one could have been that, and hasn't said it wasn't.
+fn unclaimed<'a>(
+    name: &str,
+    holder: Option<&str>,
+    idx: &'a [String],
+    owners: &Owners,
+    without: &Without,
+) -> Vec<&'a String> {
+    let own = own_account(name, holder);
+    let of_others = format!("{}@", account(name, holder));
+    let not_mine = without.get(&own);
+    idx.iter()
+        .filter(|a| holder.is_some() && **a != own && a.starts_with(&of_others))
+        .filter(|a| not_mine.is_none_or(|n| !n.contains(a)))
+        .filter(|a| {
+            owners
+                .get(*a)
+                .is_none_or(|o| crate::kept::config(&o.config) != crate::kept::Config::Another)
+        })
+        .collect()
 }
 
 /// The keychain prints a value with anything but plain characters in it as hex, which can't be told from a value that
@@ -1031,7 +1054,7 @@ pub enum Forgot {
     Value,
     /// The value, and an older one, from before values were kept by config, is used again.
     ValueOverOlder,
-    /// The value from before values were kept by config: every config had it.
+    /// Also the value from before values were kept by config: every config had it.
     Everyones,
     /// No value, but now it is on record that this config has none, and the one of a config that is gone isn't its own.
     NoneHere,
@@ -1044,8 +1067,8 @@ impl Forgot {
             Forgot::Nothing => format!("{name}: had no such value"),
             Forgot::Value => format!("{name}: value removed"),
             Forgot::ValueOverOlder => format!(
-                "{name}: value removed; an older one, set with seatwise 0.21.1 or before, is used again (the same \
-                 command once more removes that one, for every config on this data folder)"
+                "{name}: value removed; an older one, set with seatwise 0.21.1 or before, is used again \
+                 (--every-config removes that one too, for every config on this data folder)"
             ),
             Forgot::Everyones => format!(
                 "{name}: value removed, for every config on this data folder: it was set with seatwise 0.21.1 or before"
@@ -1058,39 +1081,53 @@ impl Forgot {
     }
 }
 
-/// Drop this config's value, else the one every config has.
-pub fn forget(name: &str, holder: Option<&str>) -> Result<Forgot> {
+/// Drop this config's value. The one from before values were kept by config goes only with `every_config`: all of them
+/// have it. Safe to repeat.
+pub fn forget(name: &str, holder: Option<&str>, every_config: bool) -> Result<Forgot> {
     let _held = store::lock(&index_file())?;
     let idx = index()?;
     let (own, plain) = (own_account(name, holder), account(name, holder));
     let had = idx.contains(&own);
-    // What this config finds once its own is gone. A value that may be its own under an old name isn't passed over for
-    // an older one unsaid: asked for none, it has none, and that is on record first.
-    let rest: Vec<String> = idx.iter().filter(|a| **a != own).cloned().collect();
+    // A value that may be this config's own under an old name isn't passed over for an older one unsaid: asked for
+    // none, it has none, and that is on record first.
     let mut without = without()?;
-    let lost = matches!(
-        slot(name, holder, &rest, &owners()?, &without),
-        Slot::Lost(_)
-    );
-    if lost {
-        without.push(own.clone());
+    let lost: Vec<String> = unclaimed(name, holder, &idx, &owners()?, &without)
+        .into_iter()
+        .cloned()
+        .collect();
+    let none_here = !lost.is_empty();
+    if none_here {
+        without.entry(own.clone()).or_default().extend(lost);
         store::write_json(&without_file(), &without)?;
     }
     let older = own != plain && idx.contains(&plain);
     if had {
         drop_value(&own, idx)?;
+        if older && every_config {
+            drop_value(&plain, index()?)?;
+            return Ok(Forgot::Everyones);
+        }
         return Ok(if older {
             Forgot::ValueOverOlder
         } else {
             Forgot::Value
         });
     }
-    if lost {
+    if none_here {
         return Ok(Forgot::NoneHere);
     }
-    if older {
+    if older && every_config {
         drop_value(&plain, idx)?;
         return Ok(Forgot::Everyones);
+    }
+    if older {
+        bail!(
+            UserError::new(format!(
+                "nothing deleted: this config has no value of {name} of its own there. The one it uses was set with \
+                 seatwise 0.21.1 or before, and every config on this data folder has it"
+            ))
+            .resolution("To delete it for all of them, run seat vault unset again with --every-config")
+        );
     }
     Ok(Forgot::Nothing)
 }
@@ -1351,12 +1388,41 @@ fn expand(cfg: &Config, seat: &str, text: &str) -> Result<String> {
     Ok(out)
 }
 
+/// The seat's exported entries that would take the place of what a start sets after its checks: the agent's folder and
+/// login, seatwise's own variables, and the home folder all of them are looked for in.
+pub fn steering(cfg: &Config, seat: &str) -> Vec<String> {
+    let steers = |name: &str| {
+        let upper = name.to_ascii_uppercase();
+        upper.starts_with("SEATWISE_")
+            || ["HOME", "USERPROFILE", "CLAUDECODE"].contains(&upper.as_str())
+            || crate::config::Agent::ALL
+                .iter()
+                .any(|a| upper == a.home_var() || !crate::launch::env_passes(&upper, *a, false))
+    };
+    of_seat(cfg, seat)
+        .into_iter()
+        .filter(|(n, e)| e.export && e.kind != Kind::Connector && steers(n))
+        .map(|(n, _)| n.to_string())
+        .collect()
+}
+
 /// What the seat's sessions in `cwd` get in their environment: the granted entries marked `export`.
 pub fn session_env(
     cfg: &Config,
     seat: &str,
     cwd: &std::path::Path,
 ) -> Result<Vec<(String, String)>> {
+    if let Some(n) = steering(cfg, seat).first() {
+        bail!(
+            UserError::new(format!(
+                "vault entry '{n}' is exported to seat '{seat}', and that variable decides which account, config or \
+                 folder a session works with; not started"
+            ))
+            .resolution(format!(
+                "Give the entry another name, or turn its export off (export = false under [vault.{n}])"
+            ))
+        );
+    }
     let mut env = Vec::new();
     for (n, e) in of_seat(cfg, seat) {
         if e.export

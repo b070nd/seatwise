@@ -302,8 +302,8 @@ start sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`. Every other start keeps the q
 <session>` is unchanged.
 
 Only a session `session move` copied is resumed this way: any other is refused with the `seat run` line that resumes it
-where it is. One whose copy Claude Code has since deleted (`cleanupPeriodDays`) is refused too, and such entries are
-dropped from the record at the next move. So is one that 0.21.1 or before moved, since that didn't record which folder
+where it is. One whose copy Claude Code has since deleted (`cleanupPeriodDays`) is refused too; it stays in the record,
+since a copy on a drive that isn't there looks the same. So is one that 0.21.1 or before moved, since that didn't record which folder
 it went to; it stays in the record. Configs on one data folder each resume only their own. A record that can't be read is named and left as it is, and `session move`
 then copies nothing until it is fixed or removed. Run it in your own terminal: from inside a session it is refused.
 

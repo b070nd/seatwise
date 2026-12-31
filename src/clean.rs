@@ -339,20 +339,24 @@ fn caches(cfg: &Config) -> Vec<Item> {
     out
 }
 
-/// What seatwise keeps per seat, for seats the config no longer has.
+/// What seatwise keeps per seat, for seats the config no longer has. Another config on this data folder can have the
+/// seat: a check or usage is then asked for again, but a wiring record says which servers are seatwise's, so only those
+/// of 0.21.1 and before go, which nothing reads.
 fn leftover_state(cfg: &Config) -> Vec<Item> {
+    let wired = board::dir().join("wired");
     [
         paths::data_dir().join("check"),
         paths::data_dir().join("usage"),
-        board::dir().join("wired"),
+        wired.clone(),
     ]
     .iter()
     .flat_map(|d| entries(d))
     .filter(|p| p.extension().is_some_and(|x| x == "json"))
     .filter(|p| {
         p.file_stem().is_some_and(|s| {
-            cfg.seat(crate::kept::name_of(&s.to_string_lossy()))
-                .is_none()
+            let s = s.to_string_lossy();
+            let name = crate::kept::name_of(&s);
+            cfg.seat(name).is_none() && !(p.starts_with(&wired) && name.len() < s.len())
         })
     })
     .map(|p| Item {
@@ -534,7 +538,7 @@ impl Report {
         for (title, moved_by) in [
             ("Leftovers (--apply)", Some(Move::Apply)),
             (
-                "No seat uses these (--apply --orphans)",
+                "No seat of this config uses these (--apply --orphans)",
                 Some(Move::Orphans),
             ),
             (

@@ -316,7 +316,8 @@ grant = ["dev"]
     server with them.
   - A URL connector's headers come from `seat vault headers` in the same way (Claude Code's `headersHelper`).
   - `seat vault set` reads a secret without echo and refuses one given on the command line.
-- **`export = true`** also puts a placeholder or secret into the environment of the seat's `seat run` sessions, for
+- **`export = true`** (not for a name that decides the account, config or folder, such as `CLAUDE_CONFIG_DIR`,
+  `ANTHROPIC_API_KEY` or `HOME`: the seat then doesn't start) also puts a placeholder or secret into the environment of the seat's `seat run` sessions, for
   tools such as `gh`. The agent can read it there.
 - **Manage it** in `seat tui` (Vault tab: `n` new, `s` the shared value, `o` a seat's own, `p` a scope's, `v` reveal,
   `x` remove, `g` grant, `e` export, or drag an entry onto a seat or role to grant or revoke it) or with
@@ -377,7 +378,7 @@ values = { "#k7m2" = "eu-central-1" }
   and before have no config on record, so every config has them until it sets its own; `seat vault unset` says when one
   is used again. When the config that set a seat's own secret is gone, it could be this one, moved, so the secret isn't
   passed over: set it again, or say with `seat vault unset <name> --seat <seat>` that this config has none of its own.
-  That deletes nothing. A project takes the `apply = "project"` preset of one config; another one's goes to the sessions
+  That deletes nothing. A secret from 0.21.1 and before goes only with `--every-config`. A project takes the `apply = "project"` preset of one config; another one's goes to the sessions
   `seat run` starts.
 
 ## Limits of teams
@@ -390,8 +391,12 @@ values = { "#k7m2" = "eu-central-1" }
   each seat's own tools may touch.
 - **A secret given to a connector is in that connector's process.** One with `export` is in the session's environment.
   Grant secrets only to seats that need them.
-- **Codex URL connectors can't take secret headers.** Codex has no header helper, so such a connector isn't wired there
-  and `seat doctor` names it. Use a command connector.
+- **Codex URL connectors can't take secret headers.** seatwise doesn't set up the header helper newer Codex versions
+  have, so such a connector isn't wired there and `seat doctor` names it. Use a command connector.
+- **A Codex seat doesn't start with another seat's tools.** One whose `config.toml` holds an MCP server that runs `seat`
+  for another seat, or with another config or data folder, is refused until you take the server out or turn it off
+  (`enabled = false`). seatwise recognizes them by their command and arguments.
 - **An MCP server of your own under a name seatwise wants stays**, `seatwise` included, and the seat then goes without
   that connector or the team tools; `seat doctor` names it. What you add to a server seatwise wired stays when it is
-  updated.
+  updated. Where that isn't possible, the server stays as it is and is named: Claude Code takes a definition only as an
+  argument, which would show your variables to other processes, and an address can't have a command's variables.

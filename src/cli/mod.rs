@@ -112,6 +112,9 @@ fn change(cmd: &Cmd) -> Option<&'static str> {
             | VaultCmd::Revoke { .. },
         ) => "changing the vault",
         Cmd::Check { login: true, .. } => "asking Claude Code about a login, which can renew it,",
+        Cmd::Desktop { quit: true, .. } | Cmd::Desktop { restart: true, .. } => {
+            "quitting a seat's desktop app"
+        }
         Cmd::Update { yes: true } => "updating the Claude software",
         Cmd::Tui => "changing settings",
         _ => return None,

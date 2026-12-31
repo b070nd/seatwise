@@ -69,8 +69,8 @@ pub(crate) enum Cmd {
         /// "claude" (default) or "codex" (OpenAI Codex CLI, for ChatGPT plans)
         #[arg(long, default_value = "claude")]
         agent: String,
-        /// When an earlier seat of this name left secrets, mail or handoffs: "keep" gives them to this one, "drop"
-        /// deletes them (cannot be undone)
+        /// When an earlier seat of this name left secrets, mail, handoffs, or copies and records of its files: "keep"
+        /// gives them to this one, "drop" deletes them (cannot be undone)
         #[arg(long, value_parser = ["keep", "drop"])]
         leftovers: Option<String>,
     },
@@ -647,6 +647,10 @@ pub(crate) enum VaultCmd {
         seat: Option<String>,
         #[arg(long)]
         scope: Option<String>,
+        /// Also delete a seat's or scope's secret set with seatwise 0.21.1 or before, which every config on this data
+        /// folder has
+        #[arg(long)]
+        every_config: bool,
     },
     /// Show a value, a secret's too (the shared one, a seat's or a scope's); for the person at the keyboard
     Reveal {
