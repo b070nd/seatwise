@@ -94,7 +94,8 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
         Cmd::Skills(SkillsCmd::Install { seats }) => {
             let cfg = Config::load()?;
             for seat in pick_seats(&cfg, &seats)? {
-                let done = seatwise::skills::install(&cfg, seat, &exe)?;
+                let done =
+                    seatwise::skills::install(&cfg, seat, &exe, seatwise::skills::Edited::Replace)?;
                 outln!(
                     "seat '{}': skills installed in {}{}",
                     seat.name,
@@ -216,7 +217,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     cfg.enforcement_of(seat).as_str()
                 );
             }
-            match seatwise::skills::install(&cfg, seat, &exe) {
+            match seatwise::skills::install(&cfg, seat, &exe, seatwise::skills::Edited::Keep) {
                 Ok(done) => outln!(
                     "skills installed in {}{}",
                     paths::contract(&done.dir),

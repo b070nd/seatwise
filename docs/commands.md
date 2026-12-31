@@ -383,7 +383,9 @@ With two or more Claude seats, doctor also points at seats that don't set `cross
 enforcement on. It reads each seat's settings.json only (managed or session settings can still change the value), and
 has no `--fix` for it.
 
-`seat doctor --fix` repairs every finding marked `[--fix]`. Doctor exits 1 while any error is left, so it also works as
+`seat doctor --fix` repairs every finding marked `[--fix]`. A seatwise skill you edited stays as it is and is named;
+`seat skills install` writes over it. An outdated one from seatwise 0.21 or earlier is left as well: that version kept
+no record of what it wrote, so nothing shows whether you edited it. Doctor exits 1 while any error is left, so it also works as
 a check in a script.
 
 ## Sandboxes
@@ -440,7 +442,7 @@ $ seat sandbox frontier write        # or read, full, off
 | `seat projects [--json]` | Every project folder: its seat, preset, sessions and when it was last used. Sessions are counted from the transcripts still on disk, so those Claude Code has deleted (`cleanupPeriodDays`) are not in the count |
 | `seat ps [--json]` | The agent sessions running now, by seat, with each one's settings fingerprint. A session whose environment can't be read is listed as `(unknown)` |
 | `seat explain [path] [--seat s] [--with p] [--json]` | What a session in a folder would run with: group, preset, each settings layer, and which layer set each value |
-| `seat check [seat] [--json]` | Looks one seat over for the folder you are in; exits 1 when a check fails. See [Checks before a session](#checks-before-a-session) |
+| `seat check [seat] [--login] [--json]` | Looks one seat over for the folder you are in; exits 1 when a check fails. `--login` also asks Claude Code whether the login still lasts. See [Checks before a session](#checks-before-a-session) |
 | `seat usage [seats]...` | How much of each seat's 5-hour and weekly limits is used, and where that is heading (see [Plans and usage](presets.md#plans-and-usage)). For a seat near its limit, the [other seats with room](presets.md#a-seat-with-headroom) here |
 | `seat usage --history [seats]...` | Tokens and cost per seat (one seat: per day), read by [ccusage](https://github.com/ccusage/ccusage) from the logs that seat still keeps: totals don't reach past what Claude Code has deleted. seatwise doesn't install it |
 | `seat statusline [--seat s] [--then cmd]` | Claude Code's status line: seat, preset or profile, 5-hour, weekly and context use, from what Claude Code passes in (no API calls). See [Status line](#status-line) |
@@ -528,7 +530,7 @@ seat acme
 ok    seat      acme (claude, enforcement strict)
 ok    folder    ~/code/acme/billing is its own
 ok    identity  matches the pin
-ok    login     signed in; ends on 2027-01-14 09:30 UTC at the latest
+ok    login     a login is stored (`seat check acme --login` asks Claude Code whether it still lasts)
 skip  skills    seatwise skills not installed
 ok    version   seatwise 0.20.0, claude 2.1.334
 ok    hooks     installed
@@ -541,10 +543,12 @@ The seat is the one you name, else the session's seat, else the folder's owner, 
 nothing in the seat (it only refreshes its own cache of slow results); a warning or failure names the command to look
 at or fix it. `version` also warns when the session would use a setting your Claude Code is too old for.
 
-`login` asks Claude Code itself (`claude auth status`) whether the stored login can still be used and when it ends at
-the latest (Claude Code 2.1.318 or later says so). It fails for one that has ended, and warns when there is no answer
-within 3 s. A login can be refused before that date, for one when it was revoked; only a session finds that out. At a
-start `login` only looks whether a login is stored, and says no more than that.
+`login` only looks whether a login is stored, here and at a start; one that has ended is still stored. With `--login`,
+`seat check` asks Claude Code itself (`claude auth status`) whether it still lasts and when it ends at the latest
+(Claude Code 2.1.318 or later says so). It fails for one that has ended, and warns when Claude Code signs in another way
+(an API key, for example) or gives no usable answer. Let it finish: Claude Code can renew the login while it answers, and
+stopping it then can sign the seat out. A login can be refused before that date, for one when it was revoked; only a
+session finds that out.
 
 To have every `seat run` do the same, turn it on (it is off by default):
 
@@ -633,7 +637,7 @@ More in [Plans and usage](presets.md#plans-and-usage) and [Compaction tiers](pre
 |---|---|
 | `seat share [seats]...` | Copies each seat's `share` items (skills, agents, commands) from the shared folder now. Also done on every start |
 | `seat share --adopt [seats]...` | First moves the skills that tools leave in `~/.claude/skills` and `~/.agents/skills`, which no seat reads, into the shared folder, and adds them to the seats' `share` |
-| `seat skills install [seats]...` | Installs the seatwise skills as the `seatwise` plugin: `/seatwise:hybrid`, `/seatwise:terminal`, `/seatwise:handoff`, `/seatwise:status`, `/seatwise:home` |
+| `seat skills install [seats]...` | Installs the seatwise skills as the `seatwise` plugin: `/seatwise:hybrid`, `/seatwise:terminal`, `/seatwise:handoff`, `/seatwise:status`, `/seatwise:home`. Writes over edited ones |
 | `seat skills show <name>` | Prints one of those skills as it would be installed |
 | `seat home init <seat> [path]` | Creates or adopts the seat's home repo (its skills, `AGENTS.md`, and pointers to its other repos) and gives it to the seat. It ends with what to do next: how to start there, and how to give the folder a preset |
 | `seat home sync [seats]...` | Rewrites the home repo's "Other repos" pointers from the seat's folders |
@@ -720,7 +724,7 @@ More in [Presets and folder groups](presets.md#presets-and-folder-groups).
 | `seat desktop <seat> --quit` / `--restart` | Quits the seat's desktop window as Cmd-Q does (it saves its state and stops its Code sessions) and waits until it has gone; `--restart` then starts it on the seat. For a window opened from the Dock on the seat's folder, or one with an older setup |
 | `seat desktop <seat> --own-folder` | Moves a seat's desktop data out of the app's usual folder into `Claude-<seat>` (the app must be quit), so a Claude opened from the Dock can't land on it |
 | `seat desktop --update [--yes] [--anyway] [--timeout min]` | Updates the app while several seats run it: quits their windows, lets one update alone, starts the others again, and quits the window the updater then relaunches without a seat (other windows without a seat are left alone). Does nothing when no update is downloaded, unless `--anyway`. Without `--yes` it only says what it would do (see [desktop](desktop.md#the-desktop-app-on-a-seat-macos)) |
-| `seat update [--yes]` | Updates the Claude software on this computer: every Claude Code CLI on `PATH` through what installed it (Homebrew, npm, Anthropic's installer), and last the desktop app, as `seat desktop --update` does, unless something before it failed. Once the new version has started, it removes the Claude Code cask's downloads from Homebrew's cache, no other package's; npm's download cache isn't kept either (killed halfway, a `seatwise-npm-…` folder can stay in the temporary folder). Old versions of Anthropic's installer are that installer's to remove. Left alone, with the reason: any other kind of install (WinGet, apt, dnf, apk, npm on Windows), which isn't started either; a cask pinned in Homebrew; an npm that would skip Claude Code's install script (npm 12 without `allow-scripts`, or `ignore-scripts`) or whose global folder is another; and Anthropic's installer when your seats' settings ask for different release channels, since they share the program. A cask stays on its channel; npm gets `@latest`. Seats and projects aren't changed: it names seats with outdated hooks, which their next start puts back, and outdated skills. Claude Duet updates itself (Claude Duet > Check for Updates). Without `--yes` it only says what it would do |
+| `seat update [--yes]` | Updates every Claude Code CLI on `PATH` through what installed it: Homebrew, npm or Anthropic's installer. What the installer leaves is its own to clean up, by your settings for it (Homebrew's `HOMEBREW_NO_INSTALL_CLEANUP`); only npm is given a download cache of its own, which is removed afterwards (killed halfway, a `seatwise-npm-…` folder can stay in the temporary folder). Left alone, with the reason: any other kind of install (WinGet, apt, dnf, apk, npm on Windows), which isn't started either; a cask pinned in Homebrew; an npm that would skip Claude Code's install script (npm 12 without `allow-scripts`, or `ignore-scripts`) or its optional package (`omit=optional`), or whose global folder is another; and Anthropic's installer when your seats' settings ask for different release channels, since they share the program. A cask stays on its channel; npm gets `@latest`. The desktop app is only named: `seat desktop --update` updates it. Seats and projects aren't changed: it names seats with outdated hooks, which their next start puts back, and outdated skills. Claude Duet updates itself (Claude Duet > Check for Updates). Without `--yes` it only says what it would do |
 | `seat doctor --desktop` | The desktop instances running, and recent warnings and errors from their shared log, each with the instances that were running then |
 | `seat term [--seat s] [--dir d] [--with p] [--home] [--print] [-- args]` | Opens a terminal window running the seat's CLI in a project. Inside a session it takes that session's seat and project. In the desktop app, the `terminal` and `hybrid` skills open it in the app's own Terminal panel instead (with `--print`) |
 | `seat hybrid [--seat s] [--dir d] [--link] [--preset p] [--with p] [--check] [--no-open] [--print] [--json]` | Sets up the CLI side of a project next to the desktop app (folder, skills, preset), then opens a terminal on the same seat |

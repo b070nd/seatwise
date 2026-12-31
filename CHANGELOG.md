@@ -9,20 +9,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- `seat update` updates the Claude software on this computer: the Claude Code CLI through Homebrew, npm or Anthropic's
-  installer, whichever put it there, and the desktop app. From Homebrew's cache it removes Claude Code's own downloads
-  and no other package's. It leaves alone, and says why: an install it doesn't recognize (which it doesn't start
-  either), a pinned cask, an npm that would skip the install script Claude Code needs (npm 12), and a shared install
-  whose seats follow different release channels. Seats and projects aren't changed; it says which seats have outdated
-  hooks or skills. Without `--yes` it only says what it would do (tested with stand-ins for the installers, not yet
-  seen with real ones).
+- `seat update` updates Claude Code on this computer through Homebrew, npm or Anthropic's installer, whichever put it
+  there. It leaves alone, and says why: an install it doesn't recognize (which it doesn't start either), a pinned cask,
+  an npm that would skip Claude Code's install script (npm 12) or its optional package, and a shared install whose
+  seats follow different release channels. The desktop app, Claude Duet, seats and projects aren't changed; it says
+  which seats have outdated hooks or skills. Cleaning up is left to the installer. Without `--yes` it only says what it
+  would do (tested with stand-ins for the installers, not yet seen with real ones).
+- `seat check --login` also asks Claude Code (`claude auth status`) whether the stored login still lasts and when it
+  ends at the latest. Claude Code may renew the login on the way, so it is never cut off.
 - `seat doctor` says that the guard doesn't cover Claude Duet, when it is installed and a seat is guarded.
 
 ### Fixed
 
-- `seat check` said "signed in" for a login that had ended: it only looked whether one was stored. It now asks Claude
-  Code (`claude auth status`), fails for a login that has ended or can't be used, and says when it ends at the latest.
-  The check at a start still only looks for a stored login, and now says just that.
+- `seat check` said "signed in" for a login that had ended: it only looks whether one is stored, and now says just that.
+  A login file or keychain that can't be read is no longer reported as "no login".
+- `seat doctor --fix`, `seat hybrid` and `seat add` no longer write over a skill you edited, nor remove an old loose
+  `seat-<skill>`: they name what they left, and `seat skills install` replaces it. Skills installed by an earlier
+  seatwise count as edited once they are outdated, because it kept no record of what it wrote.
+- `seat desktop --update --yes` exits with 1 when the downloaded version wasn't installed in time. It reported success.
 
 ## [0.21.1] - 2026-12-31
 

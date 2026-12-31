@@ -442,7 +442,7 @@ pub fn carry_out(exe: &Path, opts: &Options, mut plan: Plan) -> Result<Vec<Strin
         .step("skills")
         .is_some_and(|s| s.status == Status::Change)
     {
-        let installed = skills::install(&cfg, &seat, exe)?;
+        let installed = skills::install(&cfg, &seat, exe, skills::Edited::Keep)?;
         done.push((
             "skills",
             format!(
@@ -523,6 +523,24 @@ pub fn run(exe: &Path, opts: &Options) -> Result<Vec<String>> {
 /// What to add after "installed in <dir>": registration and removed old skills.
 pub fn install_note(done: &skills::Installed) -> String {
     let mut out = String::new();
+    if !done.kept.is_empty() {
+        let names: Vec<String> = done
+            .kept
+            .iter()
+            .map(|p| {
+                if p.ends_with("SKILL.md") {
+                    p.parent().unwrap_or(p)
+                } else {
+                    p
+                }
+            })
+            .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        out += &format!(
+            "; left alone, as edited or not known to be seatwise's own: {} (`seat skills install` writes over them)",
+            names.join(", ")
+        );
+    }
     if !done.retired.is_empty() {
         out += &format!("; removed the old plugin {}", done.retired.join(", "));
     }

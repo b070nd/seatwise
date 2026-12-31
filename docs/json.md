@@ -16,7 +16,7 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 | `seat sessions [seat] --json` | The Claude Code sessions of the seats: id, seat, folder, last change (for a person only) |
 | `seat explain [path] --json` | What a session in a folder would run with: group, preset, settings layers, effective values |
 | `seat doctor --json` | The findings of `seat doctor`; the exit code is the same as without `--json` |
-| `seat check [seat] --json` | One seat's checks for the current folder; the exit code is the same as without `--json` |
+| `seat check [seat] [--login] --json` | One seat's checks for the current folder; the exit code is the same as without `--json` |
 | `seat clean --json` | What builds up around the seats, by size, and which flag would move each item |
 | `seat clean --project <dir> --json` | What pruning a project's allow list would drop and keep |
 | `seat clean --keychain --json` | Claude Code's login items in the macOS keychain, by name, and whose each is |
