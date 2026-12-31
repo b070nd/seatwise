@@ -141,9 +141,9 @@ pub(crate) enum Cmd {
         )]
         timeout: u64,
     },
-    /// Update the Claude software on this computer: the Claude Code CLI through whatever installed it, and the desktop
-    /// app. Removes only the downloads that leaves. Seats, projects and Claude Duet, which updates itself, are only
-    /// looked at. Only says what it would do, unless --yes
+    /// Update Claude Code on this computer through whatever installed it (Homebrew, npm, Anthropic's installer). The
+    /// desktop app (`seat desktop --update`), Claude Duet, seats and projects are only looked at. Only says what it
+    /// would do, unless --yes
     Update {
         /// Do it
         #[arg(long)]
@@ -328,6 +328,10 @@ pub(crate) enum Cmd {
     Check {
         /// The seat; default: this session's seat, else the folder's owner, else default_seat
         seat: Option<String>,
+        /// Also ask Claude Code whether the stored login still lasts, and until when. That can renew the login, so let
+        /// it finish
+        #[arg(long)]
+        login: bool,
         /// Print JSON (schema in docs/json.md); the exit code is the same
         #[arg(long)]
         json: bool,

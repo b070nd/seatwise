@@ -15,6 +15,7 @@ use crate::paths;
 use crate::quote;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The plugin, and so the namespace of its skills: `/seatwise:<skill>`.
@@ -317,6 +318,8 @@ fn legacy(seat: &Seat) -> Vec<PathBuf> {
 pub struct Installed {
     /// The folder that holds the skill folders.
     pub dir: PathBuf,
+    /// Left as they are: edited, or not known to be seatwise's own.
+    pub kept: Vec<PathBuf>,
     /// Old loose skills removed.
     pub removed: Vec<PathBuf>,
     /// Claude: `claude plugin` registered the plugin now (false: it registers at the next session start).
@@ -327,23 +330,79 @@ pub struct Installed {
     pub note: Option<String>,
 }
 
+/// What an install does with a file that isn't as seatwise last wrote it, or that it has no record of writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edited {
+    /// Leave it, and say so: a repair, or a step of something else.
+    Keep,
+    /// Write over it: someone asked for the skills.
+    Replace,
+}
+
+/// What seatwise last wrote into each skill file: its path and the SHA-256 of the text.
+fn record() -> PathBuf {
+    paths::data_dir().join("skills.json")
+}
+
+fn digest(text: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Write `files`, but with [`Edited::Keep`] none that someone may have edited; returns those left.
+fn write_files(
+    record: &Path,
+    files: Vec<(PathBuf, String)>,
+    edited: Edited,
+) -> Result<Vec<PathBuf>> {
+    let _lock = crate::store::lock(record)?;
+    let was: BTreeMap<String, String> = crate::store::read_json(record)?.unwrap_or_default();
+    // Files that are gone (a removed seat's) need no record.
+    let mut written = was.clone();
+    written.retain(|path, _| Path::new(path).exists());
+    let mut kept = Vec::new();
+    for (path, text) in files {
+        let key = path.display().to_string();
+        let now = crate::store::read(&path)?;
+        if now.as_deref() != Some(text.as_bytes()) {
+            let ours = now
+                .as_deref()
+                .is_none_or(|now| written.get(&key) == Some(&digest(now)));
+            if !ours && edited == Edited::Keep {
+                kept.push(path);
+                continue;
+            }
+            crate::store::write(&path, &text)?;
+        }
+        written.insert(key, digest(text.as_bytes()));
+    }
+    // Cut short before this, a file just written counts as edited: it is left alone, not lost.
+    if written != was {
+        crate::store::write_json(record, &written)?;
+    }
+    Ok(kept)
+}
+
 /// Write the skills (and, for Claude, the plugin, its marketplace and the settings that enable it), remove old loose
 /// skills, and register the plugin with Claude Code.
-pub fn install(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Installed> {
-    install_with(cfg, seat, exe, claude)
+pub fn install(cfg: &Config, seat: &Seat, exe: &Path, edited: Edited) -> Result<Installed> {
+    install_with(cfg, seat, exe, edited, &record(), claude)
 }
 
 fn install_with(
     cfg: &Config,
     seat: &Seat,
     exe: &Path,
+    edited: Edited,
+    record: &Path,
     claude: impl Fn(&Seat, &[String]) -> Result<()>,
 ) -> Result<Installed> {
-    for (path, text) in files(seat, exe) {
-        crate::store::write(&path, text)?;
-    }
     let mut done = Installed {
         dir: target(seat),
+        kept: write_files(record, files(seat, exe), edited)?,
         registered: true,
         ..Installed::default()
     };
@@ -351,6 +410,11 @@ fn install_with(
         return Ok(done);
     }
     for dir in legacy(seat) {
+        // Known by its name and first lines alone.
+        if edited == Edited::Keep {
+            done.kept.push(dir);
+            continue;
+        }
         std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
         done.removed.push(dir);
     }
@@ -516,7 +580,15 @@ mod tests {
 
         // Registering fails (no claude here); the settings still enable it for the next start.
         let cfg: Config = toml::from_str("").unwrap();
-        let done = install_with(&cfg, &s, exe, |_, _| anyhow::bail!("no claude")).unwrap();
+        let done = install_with(
+            &cfg,
+            &s,
+            exe,
+            Edited::Replace,
+            &t.path().join("record.json"),
+            |_, _| anyhow::bail!("no claude"),
+        )
+        .unwrap();
         assert_eq!(done.removed, vec![old.clone()]);
         assert!(!done.registered && done.note.is_some());
         assert!(!old.exists() && mine.join("notes.md").exists());
@@ -573,17 +645,24 @@ mod tests {
         // A stand-in for `claude plugin ...` that records what it is asked, the way Claude Code does.
         let calls = std::cell::RefCell::new(Vec::<String>::new());
         let cfg: Config = toml::from_str("").unwrap();
-        let done = install_with(&cfg, &s, exe, |_, args| {
-            calls.borrow_mut().push(args.join(" "));
-            match args[1].as_str() {
-                "uninstall" => std::fs::write(&installed, "{\"plugins\": {}}")?,
-                "install" => {
-                    std::fs::write(&installed, "{\"plugins\": {\"seatwise@seatwise\": []}}")?
+        let done = install_with(
+            &cfg,
+            &s,
+            exe,
+            Edited::Replace,
+            &t.path().join("record.json"),
+            |_, args| {
+                calls.borrow_mut().push(args.join(" "));
+                match args[1].as_str() {
+                    "uninstall" => std::fs::write(&installed, "{\"plugins\": {}}")?,
+                    "install" => {
+                        std::fs::write(&installed, "{\"plugins\": {\"seatwise@seatwise\": []}}")?
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
         .unwrap();
         let calls = calls.into_inner();
         assert_eq!(calls[0], "plugin uninstall b070nd@seatwise", "{calls:?}");
@@ -610,7 +689,15 @@ mod tests {
         let s = seat(t.path(), "codex");
         assert!(!state(&s, Path::new("/x/seat")).current());
         let cfg: Config = toml::from_str("").unwrap();
-        let done = install_with(&cfg, &s, Path::new("/x/seat"), |_, _| unreachable!()).unwrap();
+        let done = install_with(
+            &cfg,
+            &s,
+            Path::new("/x/seat"),
+            Edited::Keep,
+            &t.path().join("record.json"),
+            |_, _| unreachable!(),
+        )
+        .unwrap();
         assert!(done.dir.join("seat-terminal/SKILL.md").exists());
         assert!(state(&s, Path::new("/x/seat")).current());
     }

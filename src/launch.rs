@@ -391,6 +391,11 @@ pub fn seat_command(seat: &Seat) -> Result<Command> {
 
 /// The seat's agent with the environment of a start in `mode` (see [`crate::start`]); the caller adds the arguments.
 pub fn command(seat: &Seat, mode: &crate::start::Mode) -> Result<Command> {
+    program_command(&agent_binary(seat.agent)?, seat, mode)
+}
+
+/// [`command`] for one given `program` of the seat's agent, when there are several.
+pub fn program_command(program: &Path, seat: &Seat, mode: &crate::start::Mode) -> Result<Command> {
     if !seat.is_default_location() {
         // Codex wants the folder to exist.
         std::fs::create_dir_all(seat.config_dir())?;
@@ -399,7 +404,7 @@ pub fn command(seat: &Seat, mode: &crate::start::Mode) -> Result<Command> {
         .iter()
         .any(|v| std::env::var_os(v).is_some());
     Ok(prepared(
-        Command::new(agent_binary(seat.agent)?),
+        Command::new(program),
         seat,
         mode,
         &std::env::current_exe()?,

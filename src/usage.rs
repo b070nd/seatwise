@@ -96,38 +96,56 @@ pub fn keychain_service_for(dir: &std::path::Path, default_location: bool) -> St
 }
 
 /// Whether a keychain item exists (macOS). Only its existence is asked for: the secret is never read, so the
-/// keychain doesn't prompt. Always false elsewhere.
-pub fn keychain_has(service: &str) -> bool {
+/// keychain doesn't prompt. Always false elsewhere; an error when the keychain gives no answer.
+fn keychain_item(service: &str) -> Result<bool> {
     #[cfg(target_os = "macos")]
     {
+        // errSecItemNotFound, as `security` exits with it.
+        const NOT_FOUND: i32 = 44;
         if std::env::var_os("SEATWISE_NO_KEYCHAIN").is_some() {
-            return false;
+            return Ok(false);
         }
-        std::process::Command::new("/usr/bin/security")
+        let status = std::process::Command::new("/usr/bin/security")
             .args(["find-generic-password", "-s", service])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
-            .is_ok_and(|s| s.success())
+            .context("asking the keychain")?;
+        match status.code() {
+            Some(0) => Ok(true),
+            Some(NOT_FOUND) => Ok(false),
+            _ => bail!("the keychain gave no answer ({status})"),
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = service;
-        false
+        Ok(false)
     }
 }
 
-/// Whether a Claude Code seat still has a login: `.credentials.json` with an OAuth login, or on macOS the keychain
+pub fn keychain_has(service: &str) -> bool {
+    keychain_item(service).unwrap_or(false)
+}
+
+/// Whether a Claude Code seat has a login stored: `.credentials.json` with an OAuth login, or on macOS the keychain
 /// item Claude Code keeps for the seat's config folder. `.claude.json` keeps the account after a logout or when
 /// the login lives elsewhere, so it alone doesn't say the seat is signed in. Nor does this say the login still works:
-/// it can have ended or been revoked.
-pub fn has_login(seat: &Seat) -> bool {
-    if let Ok(text) = std::fs::read_to_string(seat.config_dir().join(".credentials.json"))
-        && token_from(&text).is_some()
-    {
-        return true;
+/// it can have ended or been revoked. An error when a place it could be in can't be read.
+pub fn stored_login(seat: &Seat) -> Result<bool> {
+    let file = seat.config_dir().join(".credentials.json");
+    let in_file = crate::store::read_json::<Value>(&file)
+        .map(|v| v.is_some_and(|v| v["claudeAiOauth"]["accessToken"].is_string()));
+    match in_file {
+        Ok(true) => Ok(true),
+        _ if keychain_item(&keychain_service(seat))? => Ok(true),
+        other => other,
     }
-    keychain_has(&keychain_service(seat))
+}
+
+/// [`stored_login`], where not knowing counts as none.
+pub fn has_login(seat: &Seat) -> bool {
+    stored_login(seat).unwrap_or(false)
 }
 
 struct Token {

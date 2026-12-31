@@ -538,7 +538,14 @@ pub fn update(
             labels(&left)
         ));
     }
-    started
+    started?;
+    // Everything runs again, but what was asked for wasn't seen to happen.
+    if updated.is_none()
+        && let Some(v) = &staged
+    {
+        bail!("version {v} was downloaded but not installed; still on {before}");
+    }
+    Ok(())
 }
 
 /// Whether `i` is the updater's relaunch of `leader`'s app: started right after the install, on the app's default
@@ -747,7 +754,12 @@ mod tests {
     fn an_update_that_never_comes_still_starts_the_others() {
         let mut fake = Fake::new(&["a", "b"], u32::MAX);
         let (r, said) = run(&mut fake, true);
-        r.unwrap();
+        // All run again, but the update that was asked for wasn't seen: no success.
+        let e = r.unwrap_err().to_string();
+        assert!(
+            e.contains("not installed") && e.contains("still on 1.0"),
+            "{e}"
+        );
         assert_eq!(fake.did, ["quit a", "quit b", "open a", "open b"]);
         assert!(said.contains("no new version after 1 min"), "{said}");
     }
@@ -845,7 +857,7 @@ mod tests {
         let mut fake = Fake::new(&["a", "b"], u32::MAX);
         fake.dock_opens = Some(901);
         let (r, said) = run(&mut fake, true);
-        r.unwrap();
+        assert!(r.is_err(), "{said}");
         assert_eq!(fake.did, ["quit a", "quit b", "open a", "open b"]);
         assert!(
             said.contains("still open") && said.contains("pid 901"),

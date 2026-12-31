@@ -21,8 +21,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 const BUDGET: Duration = Duration::from_millis(50);
 /// A result that isn't ok is looked at again after this, even within the interval: it may have been fixed since.
 const RECHECK: u64 = 5 * 60;
-/// An agent that hasn't printed its version, or what it knows of its login, by then is given up on.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+/// An agent that hasn't printed its version by then is given up on.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -89,8 +89,8 @@ struct Context<'a> {
     dir: &'a Path,
     with: &'a [String],
     exe: &'a Path,
-    /// A start: nothing that takes time unless its result is cached.
-    start: bool,
+    /// Ask Claude Code about the login. That can renew it, so only when someone asks for it.
+    ask_login: bool,
 }
 
 /// What a remembered result stands for: this version looking at the config as it is.
@@ -280,19 +280,25 @@ fn login(c: &Context) -> (Status, String) {
     if c.seat.agent != Agent::Claude {
         return (Status::Skipped, "Claude Code seats only".into());
     }
-    if usage::has_login(c.seat) {
+    match usage::stored_login(c.seat) {
+        Ok(true) if c.ask_login => return asked_login(c.seat),
         // The access token's own expiry says nothing: Claude Code renews it while the login lasts.
-        return if c.start {
-            (
+        Ok(true) => {
+            return (
                 Status::Ok,
                 format!(
-                    "a login is stored (`seat check {}` asks whether it still lasts)",
+                    "a login is stored (`seat check {} --login` asks Claude Code whether it still lasts)",
                     c.seat.name
                 ),
-            )
-        } else {
-            stored_login(c.seat)
-        };
+            );
+        }
+        Ok(false) => {}
+        Err(e) => {
+            return (
+                Status::Warn,
+                format!("whether a login is stored is unknown: {e:#}"),
+            );
+        }
     }
     match claude::account(c.seat) {
         Ok(None) => (
@@ -310,9 +316,16 @@ fn login(c: &Context) -> (Status, String) {
     }
 }
 
-/// What Claude Code says of the login it has stored (`claude auth status`). Its answer names the account too, so
-/// nothing of it is repeated but the end date.
-fn stored_login(seat: &Seat) -> (Status, String) {
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    real(a) == real(b)
+}
+
+/// What Claude Code says of the login it has stored (`claude auth status`). On the way it can renew a login that is
+/// due; cut off in the middle of that, the seat is signed out. So it gets all the time it wants, and runs in the
+/// seat's config folder, where no project has a say. Its answer names the account too, so nothing of it is repeated
+/// but the end date.
+fn asked_login(seat: &Seat) -> (Status, String) {
     let name = &seat.name;
     let unknown = |why: String| {
         (
@@ -320,27 +333,51 @@ fn stored_login(seat: &Seat) -> (Status, String) {
             format!("a login is stored; whether it still works is unknown: {why}"),
         )
     };
+    errln!("seat: asking Claude Code about the login; let it finish, it may be renewing it");
     let answer = launch::seat_command(seat).and_then(|mut cmd| {
-        cmd.args(["auth", "status"]);
-        printed(cmd, "claude auth status", ANSWER_TIMEOUT)
+        cmd.args(["auth", "status"])
+            .current_dir(seat.config_dir())
+            .stdin(Stdio::null())
+            .output()
+            .context("running `claude auth status`")
     });
-    let text = match answer {
-        // Without a login it exits with 1, and still answers.
-        Ok((_, text)) => text,
+    let out = match answer {
+        Ok(out) => out,
         Err(e) => return unknown(format!("{e:#}")),
     };
-    let v: Value = serde_json::from_str(&text).unwrap_or_default();
-    match v["authMethod"].as_str() {
-        None => return unknown("`claude auth status` gave no answer to go by".into()),
-        Some("none") => {
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    // It exits with 1 without a login, and still answers.
+    match (v["authMethod"].as_str(), out.status.success()) {
+        (Some("none"), false) => {
             return (
                 Status::Fail,
                 format!("a login is stored, but Claude Code can't use it (`seat login {name}`)"),
             );
         }
-        Some(_) => {}
+        (Some("claude.ai"), true) => {}
+        (Some(_), true) => {
+            return (
+                Status::Warn,
+                "a login is stored, but Claude Code signs in another way (an API key, a token or another provider), \
+                 so whether the login still lasts isn't known"
+                    .into(),
+            );
+        }
+        _ => return unknown("`claude auth status` gave no answer to go by".into()),
+    }
+    // Claude Code 2.1.268 and later say whose answer it is.
+    if let Some(dir) = v["configDirectory"].as_str()
+        && !same_folder(Path::new(dir), &seat.config_dir())
+    {
+        return unknown("`claude auth status` answered for another config folder".into());
     }
     // The latest day it can end, in Claude Code 2.1.318 and later; it may be refused before.
+    if v["loginExpiresAt"].is_null() {
+        return (
+            Status::Ok,
+            "signed in; Claude Code doesn't say when the login ends".into(),
+        );
+    }
     let end = v["loginExpiresAt"]
         .as_str()
         .and_then(|t| Some((usage::epoch(t)?, usage::short_time(t))));
@@ -353,10 +390,7 @@ fn stored_login(seat: &Seat) -> (Status, String) {
             Status::Ok,
             format!("signed in; ends on {day} at the latest"),
         ),
-        None => (
-            Status::Ok,
-            "signed in; Claude Code doesn't say when the login ends".into(),
-        ),
+        None => unknown("`claude auth status` gave an end date that can't be read".into()),
     }
 }
 
@@ -390,7 +424,7 @@ fn agent_version(c: &Context) -> anyhow::Result<Option<String>> {
     printed_version(
         &launch::agent_binary(c.seat.agent)?,
         Some(c.seat),
-        ANSWER_TIMEOUT,
+        VERSION_TIMEOUT,
     )
 }
 
@@ -405,15 +439,8 @@ pub(crate) fn printed_version(
     if let Some(seat) = seat {
         cmd.env(seat.agent.home_var(), seat.config_dir());
     }
-    cmd.arg("--version");
-    let what = format!("{} --version", seat.map_or("claude", |s| s.agent.binary()));
-    let (ok, text) = printed(cmd, &what, limit)?;
-    Ok(ok.then_some(text))
-}
-
-/// Whether `cmd` succeeded, and what it printed within `limit`; `what` names it when it didn't answer in time.
-fn printed(mut cmd: Command, what: &str, limit: Duration) -> anyhow::Result<(bool, String)> {
     let mut child = cmd
+        .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -437,7 +464,11 @@ fn printed(mut cmd: Command, what: &str, limit: Duration) -> anyhow::Result<(boo
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            anyhow::bail!("`{what}` did not answer within {} s", limit.as_secs());
+            anyhow::bail!(
+                "`{} --version` did not answer within {} s",
+                seat.map_or("claude", |s| s.agent.binary()),
+                limit.as_secs()
+            );
         }
         std::thread::sleep(Duration::from_millis(5));
     };
@@ -449,7 +480,9 @@ fn printed(mut cmd: Command, what: &str, limit: Duration) -> anyhow::Result<(boo
             break;
         }
     }
-    Ok((status.success(), String::from_utf8_lossy(&out).into_owned()))
+    Ok(status
+        .success()
+        .then(|| String::from_utf8_lossy(&out).into_owned()))
 }
 
 fn numbers(version: &str) -> Vec<u32> {
@@ -588,15 +621,15 @@ pub fn options(cfg: &Config, seat: &Seat, dir: &Path) -> crate::config::CheckOpt
     o
 }
 
-/// `seat check`: every configured check of `seat` in `dir`, run now.
-pub fn now_for(cfg: &Config, seat: &Seat, dir: &Path, exe: &Path) -> Vec<Line> {
+/// `seat check`: every configured check of `seat` in `dir`, run now. `ask_login` also asks Claude Code about the login.
+pub fn now_for(cfg: &Config, seat: &Seat, dir: &Path, exe: &Path, ask_login: bool) -> Vec<Line> {
     let c = Context {
         cfg,
         seat,
         dir,
         with: &[],
         exe,
-        start: false,
+        ask_login,
     };
     run(&c, &options(cfg, seat, dir).checks, None)
 }
@@ -678,7 +711,7 @@ pub fn on_start(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> Vec<S
         dir,
         with,
         exe: &exe,
-        start: true,
+        ask_login: false,
     };
     let lines = run(&c, &options.checks, Some(every));
     let mut shown = Vec::new();

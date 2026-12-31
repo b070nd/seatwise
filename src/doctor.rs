@@ -1040,7 +1040,8 @@ pub fn fix(cfg: &Config, exe: &Path, findings: &[Finding]) -> anyhow::Result<Vec
             }
             Some(Fix::Skills(name)) => {
                 let seat = cfg.seat(name).expect("validated config");
-                let installed = crate::skills::install(cfg, seat, exe)?;
+                let installed =
+                    crate::skills::install(cfg, seat, exe, crate::skills::Edited::Keep)?;
                 done.push(format!(
                     "seat '{name}': skills installed{}",
                     crate::hybrid::install_note(&installed)

@@ -2558,11 +2558,11 @@ fn seat_check_runs_every_check_by_hand_and_changes_nothing() {
 }
 
 #[test]
-fn seat_check_does_not_call_an_ended_login_signed_in() {
+fn seat_check_says_what_claude_code_knows_of_a_login_only_when_asked() {
     let e = setup();
-    let login = |auth: &str| {
+    let line = |args: &[&str], auth: &str| {
         let out = e
-            .seat("proj-a", &["check", "a"])
+            .seat("proj-a", args)
             .env("SEATWISE_FAKE_AUTH", auth)
             .output()
             .unwrap();
@@ -2573,10 +2573,17 @@ fn seat_check_does_not_call_an_ended_login_signed_in() {
             .unwrap_or_else(|| panic!("{t}"))
             .to_string()
     };
-    // The access token on disk is still good in all of these; that alone says nothing about the login.
-    let l = login(
-        r#"{"authMethod":"claude.ai","email":"who@example.com","loginExpiresAt":"2026-01-02T03:04:05.000Z"}"#,
+    let ended = r#"{"authMethod":"claude.ai","email":"who@example.com","loginExpiresAt":"2026-01-02T03:04:05.000Z"}"#;
+    // Only looked at: no claim that it works.
+    let l = line(&["check", "a"], ended);
+    assert!(
+        l.starts_with("ok") && l.contains("a login is stored") && !l.contains("signed in"),
+        "{l}"
     );
+    assert!(l.contains("seat check a --login"), "{l}");
+
+    let login = |auth: &str| line(&["check", "a", "--login"], auth);
+    let l = login(ended);
     assert!(
         l.starts_with("fail") && l.contains("2026-01-02 03:04 UTC") && l.contains("seat login a"),
         "{l}"
@@ -2596,37 +2603,76 @@ fn seat_check_does_not_call_an_ended_login_signed_in() {
     for auth in [
         r#"{"authMethod":"claude.ai"}"#,
         r#"{"authMethod":"claude.ai","loginExpiresAt":null}"#,
-        r#"{"authMethod":"claude.ai","loginExpiresAt":"soon"}"#,
     ] {
         let l = login(auth);
         assert!(l.starts_with("ok") && l.contains("doesn't say"), "{l}");
     }
-    // No answer to go by is neither signed in nor signed out.
-    for auth in ["Usage: claude who@example.com", "{}", ""] {
+    // Another credential is in use, which says nothing of the stored login; a new kind is no login either.
+    for auth in [
+        r#"{"authMethod":"api_key","loginExpiresAt":null}"#,
+        r#"{"authMethod":"third_party"}"#,
+        r#"{"authMethod":"who@example.com"}"#,
+    ] {
         let l = login(auth);
-        assert!(l.starts_with("warn") && l.contains("unknown"), "{l}");
+        assert!(l.starts_with("warn") && l.contains("another"), "{l}");
+        assert!(!l.contains("signed in"), "{l}");
+    }
+    // No answer to go by is neither signed in nor signed out: no JSON, a date that is none, another folder's.
+    for auth in [
+        "Usage: claude who@example.com",
+        "{}",
+        "",
+        r#"{"authMethod":"claude.ai","loginExpiresAt":"soon"}"#,
+        r#"{"authMethod":"claude.ai","loginExpiresAt":4}"#,
+        r#"{"authMethod":"claude.ai","configDirectory":"/somewhere/else"}"#,
+        r#"{"authMethod":"claude.ai","note":"none: exits with 1"}"#,
+    ] {
+        let l = login(auth);
+        assert!(
+            l.starts_with("warn") && l.contains("unknown"),
+            "{auth}: {l}"
+        );
         assert!(!l.contains("signed in"), "{l}");
     }
 }
 
+/// `claude auth status` can renew the login on the way: cut off, or run in someone else's project, it can cost it.
 #[cfg(unix)]
 #[test]
-fn seat_check_gives_up_on_a_login_answer_that_does_not_come() {
+fn asking_claude_code_about_a_login_is_never_cut_off_and_reads_no_project() {
     let e = setup();
     let agent = e.home.join("agent.sh");
     executable(
         &agent,
-        "#!/bin/sh\n[ \"$1\" = auth ] && exec sleep 60\necho 2.1.358\n",
+        format!(
+            "#!/bin/sh\n[ \"$1\" = auth ] || {{ echo 2.1.358; exit 0; }}\necho asked >> '{home}/asked'\nsleep 5\npwd > '{home}/saved'\necho '{{\"authMethod\":\"claude.ai\"}}'\n",
+            home = e.home.display()
+        ),
     );
-    let t = text(
-        &e.seat("proj-a", &["check", "a"])
-            .env("SEATWISE_CLAUDE", &agent)
-            .output()
-            .unwrap(),
-    );
+    let check = |args: &[&str]| {
+        text(
+            &e.seat("proj-b", args)
+                .env("SEATWISE_CLAUDE", &agent)
+                .output()
+                .unwrap(),
+        )
+    };
+    check(&["check", "a"]);
+    assert!(!e.home.join("asked").exists(), "a check only looks");
+    let t = check(&["check", "a", "--login"]);
+    let ran_in = fs::read_to_string(e.home.join("saved")).expect("it was cut off");
+    assert_eq!(ran_in.trim(), p(&e.home.join(".seat-a")), "{t}");
+    assert!(t.contains("signed in"), "{t}");
+}
+
+#[test]
+fn a_login_file_that_cannot_be_read_is_not_a_missing_login() {
+    let e = setup();
+    fs::write(e.home.join(".seat-a/.credentials.json"), "{\"claudeAi").unwrap();
+    let t = text(&e.seat("proj-a", &["check", "a"]).output().unwrap());
     let l = t.lines().find(|l| l.contains(" login ")).unwrap();
     assert!(
-        l.starts_with("warn") && l.contains("did not answer within"),
+        l.starts_with("warn") && l.contains("unknown") && l.contains(".credentials.json"),
         "{t}"
     );
 }
@@ -13124,10 +13170,9 @@ fn with_kuayle_configured_tasks_are_its_issues() {
     );
 }
 
-/// A Homebrew with Claude Code `version` from `cask`, as it lies on disk, with its download in the cache and another
-/// package's that no link names any more. The fake `brew` logs what it is asked and upgrades to 2.0.0; `cleanup`
-/// deletes what the real one does: every download without a link, whoever's it is, and says nothing of those.
-/// `program` is what the upgraded `claude` runs.
+/// A Homebrew with Claude Code `version` from `cask`, as it lies on disk. The fake `brew` logs what it is asked and
+/// upgrades to 2.0.0; like the real one it then cleans up, unless it is told not to. `program` is what the upgraded
+/// `claude` runs.
 #[cfg(unix)]
 fn homebrew(e: &Env, cask: &str, version: &str, program: &str) {
     use std::os::unix::fs::symlink;
@@ -13135,23 +13180,9 @@ fn homebrew(e: &Env, cask: &str, version: &str, program: &str) {
     let kept = prefix.join("Caskroom").join(cask).join(version);
     fs::create_dir_all(&kept).unwrap();
     fs::create_dir_all(prefix.join("bin")).unwrap();
-    fs::create_dir_all(prefix.join("cache/Cask")).unwrap();
-    fs::create_dir_all(prefix.join("cache/downloads")).unwrap();
-    let cache = prefix.join("cache");
-    for (link, file) in [
-        (Some(format!("{cask}--{version}")), "aa--claude"),
-        (Some("other--3.0".into()), "bb--other"),
-        (None, "cc--orphan"),
-    ] {
-        fs::write(cache.join("downloads").join(file), "x").unwrap();
-        if let Some(link) = link {
-            symlink(
-                format!("../downloads/{file}"),
-                cache.join("Cask").join(link),
-            )
-            .unwrap();
-        }
-    }
+    fs::create_dir_all(prefix.join("cache")).unwrap();
+    fs::write(prefix.join("cache/old-claude"), "x").unwrap();
+    fs::write(prefix.join("cache/other"), "x").unwrap();
     executable(
         &kept.join("claude"),
         format!("#!/bin/sh\necho '{version} (Claude Code)'\n"),
@@ -13166,36 +13197,20 @@ fn homebrew(e: &Env, cask: &str, version: &str, program: &str) {
         format!(
             r#"#!/bin/sh
 P='{prefix}'
-echo "$* cleanup=$HOMEBREW_NO_INSTALL_CLEANUP autoupdate=$HOMEBREW_NO_AUTO_UPDATE" >> "$P/log"
+echo "$* autoupdate=$HOMEBREW_NO_AUTO_UPDATE" >> "$P/log"
 case "$*" in
 info*) echo "{{\"casks\":[{{\"version\":\"2.0.0\",\"pinned\":$(cat "$P/pinned" 2>/dev/null || echo false)}}]}}" ;;
---cache) echo "$P/cache" ;;
 upgrade*)
   mkdir -p "$P/Caskroom/{cask}/2.0.0"
   mv "$P/new-claude" "$P/Caskroom/{cask}/2.0.0/claude"
   ln -sf "$P/Caskroom/{cask}/2.0.0/claude" "$P/bin/claude"
-  echo x > "$P/cache/downloads/dd--claude"
-  ln -sf ../downloads/dd--claude "$P/cache/Cask/{cask}--2.0.0"
-  rm -rf "$P/Caskroom/{cask}/{version}" ;;
-cleanup*--dry-run*) echo "Would remove: $P/cache/Cask/{cask}--{version} (339.7MB)" ;;
-cleanup*) rm -f "$P/cache/Cask/{cask}--"* "$P/cache/downloads/aa--claude" "$P/cache/downloads/dd--claude" "$P/cache/downloads/cc--orphan" ;;
+  rm -rf "$P/Caskroom/{cask}/{version}"
+  [ -n "$HOMEBREW_NO_INSTALL_CLEANUP" ] || rm "$P/cache/old-claude" ;;
 esac
 "#,
             prefix = prefix.display()
         ),
     );
-}
-
-/// The names in the fake Homebrew's cache, sorted.
-#[cfg(unix)]
-fn cached(e: &Env) -> Vec<String> {
-    let mut names: Vec<String> = ["Cask", "downloads"]
-        .iter()
-        .flat_map(|d| fs::read_dir(e.home.join("brew/cache").join(d)).unwrap())
-        .map(|f| f.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
 }
 
 /// `seat` with only `bin` (below the home folder) and the system's own folders on PATH, and no Claude Code override.
@@ -13249,20 +13264,16 @@ fn update_only_says_what_it_would_do_without_yes() {
         "{t}"
     );
     assert!(
-        t.contains("cache: claude-code@latest 1.0.0"),
-        "what would be removed: {t}"
+        t.contains("Claude desktop app") && t.contains("seat desktop --update"),
+        "{t}"
     );
-    assert!(t.contains("Claude desktop app"), "{t}");
     assert!(
         t.contains("nothing done") && t.contains("seat update --yes"),
         "{t}"
     );
     let log = fs::read_to_string(e.home.join("brew/log")).unwrap();
     for line in log.lines() {
-        assert!(
-            line.starts_with("info") || line.starts_with("--cache"),
-            "{log}"
-        );
+        assert!(line.starts_with("info"), "{log}");
         assert!(
             line.ends_with("autoupdate=1"),
             "a plan doesn't refresh Homebrew: {log}"
@@ -13277,7 +13288,7 @@ fn update_only_says_what_it_would_do_without_yes() {
 
 #[cfg(unix)]
 #[test]
-fn update_upgrades_claude_code_and_removes_only_its_own_downloads() {
+fn update_upgrades_claude_code_and_leaves_the_clean_up_to_homebrew() {
     let e = setup_with("");
     homebrew(
         &e,
@@ -13289,17 +13300,15 @@ fn update_upgrades_claude_code_and_removes_only_its_own_downloads() {
         .output()
         .unwrap());
     assert!(t.contains("updated from 1.0.0 to 2.0.0"), "{t}");
-    assert_eq!(
-        cached(&e),
-        ["bb--other", "cc--orphan", "other--3.0"],
-        "another package's download stays, with a link or without: {t}"
-    );
+    let cache = e.home.join("brew/cache");
+    assert!(!cache.join("old-claude").exists(), "Homebrew cleaned up");
+    assert!(cache.join("other").exists());
     let log = fs::read_to_string(e.home.join("brew/log")).unwrap();
+    assert!(log.contains("upgrade --cask claude-code@latest"), "{log}");
     assert!(
-        log.contains("upgrade --cask claude-code@latest cleanup=1"),
+        !log.contains("cleanup") && !log.contains("--cache"),
         "{log}"
     );
-    assert!(!log.contains("\ncleanup"), "{log}");
 
     // Again, nothing newer: neither the plan nor the update claims more than it saw.
     let t = ok(&with_path(&e, "brew/bin", &["update"]).output().unwrap());
@@ -13308,28 +13317,15 @@ fn update_upgrades_claude_code_and_removes_only_its_own_downloads() {
 
 #[cfg(unix)]
 #[test]
-fn update_keeps_a_download_that_another_cask_still_links() {
+fn update_keeps_downloads_when_the_users_homebrew_does() {
     let e = setup_with("");
     homebrew(&e, "claude-code", "1.0.0", "echo '2.0.0 (Claude Code)'");
-    // The stable and the latest cask can be the same version, and so the same file.
-    std::os::unix::fs::symlink(
-        "../downloads/aa--claude",
-        e.home.join("brew/cache/Cask/claude-code@latest--1.0.0"),
-    )
-    .unwrap();
-    ok(&with_path(&e, "brew/bin", &["update", "--yes"])
+    let t = ok(&with_path(&e, "brew/bin", &["update", "--yes"])
+        .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
         .output()
         .unwrap());
-    assert_eq!(
-        cached(&e),
-        [
-            "aa--claude",
-            "bb--other",
-            "cc--orphan",
-            "claude-code@latest--1.0.0",
-            "other--3.0"
-        ]
-    );
+    assert!(t.contains("updated from 1.0.0 to 2.0.0"), "{t}");
+    assert!(e.home.join("brew/cache/old-claude").exists());
 }
 
 #[cfg(unix)]
@@ -13366,23 +13362,41 @@ fn fake_desktop(e: &Env) {
 
 #[cfg(unix)]
 #[test]
-fn update_stops_before_the_desktop_app_when_claude_code_does_not_start_any_more() {
+fn update_leaves_the_desktop_app_to_its_own_command_and_says_what_failed() {
     let e = setup_with("");
     fake_desktop(&e);
     homebrew(&e, "claude-code", "1.0.0", "exit 1");
+    // Quitting and starting a seat's window brings that seat in line, which can write over copied skills.
+    let ps = e.home.join("ps.txt");
+    fs::write(
+        &ps,
+        format!(
+            "9\tSun Nov 22 23:00:00 2026\t{}/Contents/MacOS/Claude --user-data-dir={}\t\n",
+            e.home.join("Claude.app").display(),
+            e.home
+                .join("Library/Application Support/Claude-a")
+                .display()
+        ),
+    )
+    .unwrap();
     let out = with_path(&e, "brew/bin", &["update", "--yes"])
+        .env("SEATWISE_DESKTOP_PS", &ps)
+        .env("SEATWISE_OPEN", &e.fake_claude)
+        .env("SEATWISE_KILL", &e.fake_claude)
         .output()
         .unwrap();
     let t = text(&out);
     assert_eq!(out.status.code(), Some(1), "{t}");
     assert!(t.contains("didn't start"), "{t}");
     assert!(
-        cached(&e).contains(&"aa--claude".to_string()),
-        "the downloads stay: {t}"
-    );
-    assert!(
-        t.contains("Claude desktop app 1.2.3\n  left alone: something above failed"),
+        t.contains("Claude desktop app 1.2.3\n  left alone") && t.contains("seat desktop --update"),
         "{t}"
+    );
+    assert!(!t.contains("ARGS="), "nothing was quit or opened: {t}");
+    let t = ok(&with_path(&e, "none", &["update"]).output().unwrap());
+    assert!(
+        t.contains("1.2.3\n  left alone"),
+        "without a failure too: {t}"
     );
 }
 
@@ -13409,6 +13423,15 @@ fn update_is_refused_from_a_session_and_never_runs_an_unknown_install() {
         let t = ok(&with_path(&e, "own", args).output().unwrap());
         assert!(t.contains("the way it was installed"), "{t}");
     }
+    assert!(!e.home.join("own/claude.log").exists(), "it was run");
+
+    // The same below a folder that only looks like the native installer's: its programs are named by version.
+    let like = e.home.join("like/share/claude/versions");
+    fs::create_dir_all(&like).unwrap();
+    fs::rename(e.home.join("own/claude"), like.join("backup")).unwrap();
+    std::os::unix::fs::symlink(like.join("backup"), e.home.join("own/claude")).unwrap();
+    let t = ok(&with_path(&e, "own", &["update"]).output().unwrap());
+    assert!(t.contains("the way it was installed"), "{t}");
     assert!(!e.home.join("own/claude.log").exists(), "it was run");
 }
 
@@ -13470,6 +13493,28 @@ fn update_does_not_let_one_seats_release_channel_decide_for_the_others() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(!e.home.join("native/ran").exists());
 
+    // Nor is a value of the wrong kind.
+    for wrong in [
+        r#"{"autoUpdatesChannel":["stable"]}"#,
+        r#"{"minimumVersion":2}"#,
+    ] {
+        fs::write(e.home.join(".seat-b/settings.json"), wrong).unwrap();
+        let out = with_path(&e, ".local/bin", &["update", "--yes"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        assert!(!e.home.join("native/ran").exists());
+    }
+
+    // A minimum doesn't rule out going back to a version above it.
+    let least = r#"{"autoUpdatesChannel":"stable","minimumVersion":"1.5.0"}"#;
+    for seat in ["a", "b"] {
+        fs::write(e.home.join(format!(".seat-{seat}/settings.json")), least).unwrap();
+    }
+    let t = ok(&with_path(&e, ".local/bin", &["update"]).output().unwrap());
+    assert!(t.contains("1.5.0 or later") && t.contains("older"), "{t}");
+    fs::write(e.home.join(".seat-a/settings.json"), stable).unwrap();
+
     // Agreed on stable: the plan says it can go back, and going back isn't called an update.
     fs::write(e.home.join(".seat-b/settings.json"), stable).unwrap();
     let t = ok(&with_path(&e, ".local/bin", &["update"]).output().unwrap());
@@ -13502,7 +13547,10 @@ echo "$*" >> "$P/log"
 case "$1" in
 --version) echo '{npm}' ;;
 prefix) cat "$P/prefix" 2>/dev/null || echo "$P" ;;
-config) cat "$P/config-$3" 2>/dev/null; true ;;
+config)
+  # A project's .npmrc in the prefix counts, unless npm is asked about the global install.
+  case "$*" in *--global*) ;; *) cat "$P/project-$3" 2>/dev/null && exit ;; esac
+  cat "$P/config-$3" 2>/dev/null; true ;;
 install) printf '#!/bin/sh\necho 2.0.0\n' > "$P/lib/node_modules/@anthropic-ai/claude-code/cli" ;;
 esac
 while [ $# -gt 0 ]; do [ "$1" = --cache ] && mkdir -p "$2/_cacache"; shift; done
@@ -13567,6 +13615,13 @@ fn update_leaves_an_npm_install_alone_that_npm_would_break_or_does_not_own() {
             Some(("config-ignore-scripts", "true")),
             "ignore-scripts",
         ),
+        // The program itself is an optional package.
+        (
+            "11.19.1",
+            Some(("config-omit", "dev\noptional")),
+            "optional",
+        ),
+        ("11.19.1", Some(("config-optional", "false")), "optional"),
         (
             "11.19.1",
             Some(("prefix", "/somewhere/else")),
@@ -13588,6 +13643,18 @@ fn update_leaves_an_npm_install_alone_that_npm_would_break_or_does_not_own() {
         let log = fs::read_to_string(e.home.join("npm/log")).unwrap();
         assert!(!log.contains("install -"), "npm {version}, {file:?}: {log}");
     }
+    // What a project's .npmrc in the prefix allows doesn't hold for a global install.
+    let e = setup_with("");
+    npm(&e, "11.19.1");
+    fs::write(e.home.join("npm/config-ignore-scripts"), "true\n").unwrap();
+    fs::write(e.home.join("npm/project-ignore-scripts"), "false\n").unwrap();
+    let t = ok(&with_path(&e, "npm/bin", &["update", "--yes"])
+        .output()
+        .unwrap());
+    assert!(
+        t.contains("left alone") && t.contains("ignore-scripts"),
+        "{t}"
+    );
     let e = setup_with("");
     npm(&e, "12.2.3");
     fs::write(
@@ -13599,6 +13666,63 @@ fn update_leaves_an_npm_install_alone_that_npm_would_break_or_does_not_own() {
         .output()
         .unwrap());
     assert!(t.contains("updated from 1.0.0 to 2.0.0"), "{t}");
+}
+
+#[test]
+fn doctor_fix_leaves_edited_skills_alone_and_brings_the_others_up_to_date() {
+    let e = setup();
+    let install = || ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    let fix = || text(&e.seat("", &["doctor", "--fix"]).output().unwrap());
+    install();
+    let skill = |name: &str| {
+        e.home.join(format!(
+            ".seat-a/seatwise-plugins/plugins/seatwise/skills/{name}/SKILL.md"
+        ))
+    };
+    let shipped = fs::read_to_string(skill("status")).unwrap();
+    fs::write(skill("status"), "my own version").unwrap();
+    fs::remove_file(skill("home")).unwrap();
+    let t = fix();
+    assert_eq!(
+        fs::read_to_string(skill("status")).unwrap(),
+        "my own version"
+    );
+    assert!(skill("home").exists(), "a missing one is put back: {t}");
+    assert!(
+        t.contains("left alone") && t.contains("status") && t.contains("seat skills install"),
+        "{t}"
+    );
+
+    // One seatwise wrote and nobody touched, from an older version: replaced.
+    install();
+    assert_eq!(fs::read_to_string(skill("status")).unwrap(), shipped);
+    let record = e.home.join("data/skills.json");
+    let older = "an older seatwise wrote this";
+    let digest = |t: &str| {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(t.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let known = fs::read_to_string(&record).unwrap();
+    assert!(known.contains(&digest(&shipped)), "{known}");
+    fs::write(&record, known.replace(&digest(&shipped), &digest(older))).unwrap();
+    fs::write(skill("status"), older).unwrap();
+    fix();
+    assert_eq!(fs::read_to_string(skill("status")).unwrap(), shipped);
+
+    // Without a record (seatwise 0.21 and earlier kept none) nothing says whose it is.
+    fs::remove_file(&record).unwrap();
+    fs::write(skill("status"), older).unwrap();
+    let t = fix();
+    assert_eq!(fs::read_to_string(skill("status")).unwrap(), older);
+    assert!(t.contains("left alone"), "{t}");
+    // A damaged one doesn't either, and stays for someone to look at.
+    fs::write(&record, "{").unwrap();
+    fix();
+    assert_eq!(fs::read_to_string(skill("status")).unwrap(), older);
+    assert_eq!(fs::read_to_string(&record).unwrap(), "{");
 }
 
 #[test]

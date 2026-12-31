@@ -118,7 +118,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Check { seat, json } => {
+        Cmd::Check { seat, login, json } => {
             let cfg = Config::load()?;
             let cwd = std::env::current_dir()?;
             let seat = match &seat {
@@ -127,7 +127,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     .or_else(|| seat_here(&cfg, &cwd))
                     .context("no seat for this folder; name one: `seat check <seat>`")?,
             };
-            let lines = seatwise::check::now_for(&cfg, seat, &cwd, &exe);
+            let lines = seatwise::check::now_for(&cfg, seat, &cwd, &exe, login);
             if json {
                 outln!("{}", seatwise::check::json_doc(seat, &cwd, &lines));
             } else {
