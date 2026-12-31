@@ -72,10 +72,20 @@ pub fn config_file() -> PathBuf {
     if let Some(p) = std::env::var_os("SEATWISE_CONFIG") {
         return p.into();
     }
+    if !cfg!(windows)
+        && let Some(base) = xdg("XDG_CONFIG_HOME")
+    {
+        return base.join("seatwise").join("config.toml");
+    }
+    usual_config()
+}
+
+/// Where the config is with nothing in the environment that says otherwise (but for the home folder).
+fn usual_config() -> PathBuf {
     let base = if cfg!(windows) {
         dirs::config_dir().unwrap_or_else(home)
     } else {
-        xdg("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config"))
+        home().join(".config")
     };
     base.join("seatwise").join("config.toml")
 }
@@ -85,12 +95,58 @@ pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SEATWISE_DATA") {
         return p.into();
     }
+    if !cfg!(windows)
+        && let Some(base) = xdg("XDG_DATA_HOME")
+    {
+        return base.join("seatwise");
+    }
+    usual_data()
+}
+
+/// Where the data is, likewise.
+fn usual_data() -> PathBuf {
     let base = if cfg!(windows) {
         dirs::data_local_dir().unwrap_or_else(home)
     } else {
-        xdg("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local").join("share"))
+        home().join(".local").join("share")
     };
     base.join("seatwise")
+}
+
+/// What a process that doesn't get this one's environment needs to use the same setup; empty for the usual one.
+pub fn chosen() -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let mut say = |k, v: PathBuf| out.extend(v.to_str().map(|v| (k, v.to_string())));
+    if std::env::var_os("SEATWISE_HOME").is_some() {
+        say("SEATWISE_HOME", home());
+    }
+    if config_file() != usual_config() {
+        say("SEATWISE_CONFIG", config_file());
+    }
+    if data_dir() != usual_data() {
+        say("SEATWISE_DATA", data_dir());
+    }
+    if let Some(v) = std::env::var_os("SEATWISE_NO_KEYCHAIN") {
+        say("SEATWISE_NO_KEYCHAIN", v.into());
+    }
+    out
+}
+
+/// Make the paths in seatwise's variables whole, as they are meant from the folder it was started in: it changes
+/// folders, and so do the processes it starts, and a config is told from another by where it is.
+///
+/// # Safety
+/// Only while no other thread runs, as for [`std::env::set_var`].
+pub unsafe fn settle_env() {
+    for k in ["SEATWISE_HOME", "SEATWISE_CONFIG", "SEATWISE_DATA"] {
+        if let Some(v) = std::env::var_os(k)
+            && std::path::Path::new(&v).is_relative()
+            && let Ok(whole) = std::path::absolute(&v)
+        {
+            // SAFETY: the caller's.
+            unsafe { std::env::set_var(k, whole) };
+        }
+    }
 }
 
 /// An XDG base folder, unless it points into a temporary or per-session folder: some agent sessions (the desktop

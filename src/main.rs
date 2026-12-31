@@ -8,6 +8,8 @@ mod cli;
 use cli::*;
 
 fn main() -> ExitCode {
+    // SAFETY: the first thing it does; no other thread runs yet.
+    unsafe { seatwise::paths::settle_env() };
     // The command table and its generated completions recurse deep enough to overflow Windows' 1 MB main-thread
     // stack in debug builds; run on a thread with room.
     std::thread::Builder::new()

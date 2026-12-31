@@ -374,7 +374,9 @@ values = { "#k7m2" = "eu-central-1" }
 - **Several configs on one data folder** (`SEATWISE_CONFIG`) share mail, handoffs and
   the shared secrets. A seat's or scope's own secret belongs to the config it was set with: another one doesn't read,
   replace or delete it, and can have its own. After you move a config file, set such secrets again. Those set by 0.21.1
-  and before have no config on record, so every config has them.
+  and before have no config on record, so every config has them until it sets its own; `seat vault unset` says when one
+  is used again. A project takes the `apply = "project"` preset of one config; another one's goes to the sessions
+  `seat run` starts.
 
 ## Limits of teams
 

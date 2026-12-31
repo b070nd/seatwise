@@ -157,6 +157,15 @@ impl ConfigFile {
         if self.seat_table(name).is_some() {
             bail!("seat '{name}' already exists");
         }
+        let known = self.seat_labels();
+        for n in std::iter::once(name).chain(aliases.iter().map(String::as_str)) {
+            if let Some(k) = known.iter().find(|k| *k != n && k.eq_ignore_ascii_case(n)) {
+                bail!(crate::error::UserError::new(format!(
+                    "'{n}' differs from '{k}' in capitals only: on macOS and Windows the two would share their mail \
+                     and other files kept by name"
+                )));
+            }
+        }
         let mut t = Table::new();
         t["name"] = value(name);
         if !aliases.is_empty() {

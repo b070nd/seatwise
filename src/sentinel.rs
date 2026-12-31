@@ -960,14 +960,6 @@ fn xml(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// Variables passed to the scheduled run, so it reads the same config as you do.
-fn passed_env() -> Vec<(String, String)> {
-    ["SEATWISE_CONFIG", "SEATWISE_DATA", "SEATWISE_HOME"]
-        .iter()
-        .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
-        .collect()
-}
-
 pub fn schedule(cfg: &Config, exe: &Path) -> Result<Schedule> {
     let secs = parse_interval(&cfg.sentinel.interval).context("bad sentinel.interval")?;
     let exe_s = exe.display().to_string();
@@ -976,7 +968,7 @@ pub fn schedule(cfg: &Config, exe: &Path) -> Result<Schedule> {
         let plist = home
             .join("Library/LaunchAgents")
             .join(format!("{LABEL}.plist"));
-        let env: String = passed_env()
+        let env: String = paths::chosen()
             .iter()
             .map(|(k, v)| format!("    <key>{}</key><string>{}</string>\n", xml(k), xml(v)))
             .collect();
@@ -1035,7 +1027,7 @@ pub fn schedule(cfg: &Config, exe: &Path) -> Result<Schedule> {
         });
     }
     let dir = home.join(".config/systemd/user");
-    let env: String = passed_env()
+    let env: String = paths::chosen()
         .iter()
         .map(|(k, v)| format!("Environment={}\n", quote::systemd(&format!("{k}={v}"))))
         .collect();

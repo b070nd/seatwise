@@ -206,9 +206,19 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             // Before the config is written: settling the seats creates the folder and its settings.
             let folder = paths::from_home(&dir);
             let existed = folder.is_dir();
+            if !existed && !seatwise::folders::gone(&folder) {
+                bail!(
+                    seatwise::error::UserError::new(format!(
+                        "whether {} is there can't be told: it isn't a folder, can't be looked at, or lies behind a \
+                         link to something that isn't there",
+                        paths::contract(&folder)
+                    ))
+                    .resolution("Make it a folder that can be read, or name another one: --config-dir")
+                );
+            }
             let had_settings = folder.join("settings.json").symlink_metadata().is_ok();
             let mut dropped = false;
-            let added = write_config(|file| {
+            let change = |file: &mut seatwise::edit::ConfigFile| {
                 file.add_seat(&name, &dir, &aliases)?;
                 if agent != seatwise::config::Agent::Claude {
                     file.set_seat(&name, "agent", agent.as_str())?;
@@ -238,13 +248,38 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     dropped = true;
                     outln!("deleted from the earlier seat '{name}': {}", left.text());
                 }
-                // What is kept about a folder that isn't there any more isn't about the one to be made.
-                if !existed && let Some(seat) = cfg.seat(&name) {
+                // What is kept about a folder that isn't there any more isn't about the one to be made. With its
+                // parent gone too, it may be on a drive that isn't there.
+                if !existed
+                    && let Some(seat) = cfg.seat(&name)
+                    && seatwise::kept::any(seat)
+                {
+                    if !folder.parent().is_some_and(|p| p.is_dir()) {
+                        bail!(
+                            seatwise::error::UserError::new(format!(
+                                "an earlier seat '{name}' had its folder at {}, and that may be on a drive that isn't \
+                                 there: seatwise keeps copies and records of its files",
+                                paths::contract(&folder)
+                            ))
+                            .resolution(
+                                "Connect the drive and run it again; or make the folder above it yourself, and those \
+                                 copies and records are deleted"
+                            )
+                        );
+                    }
                     seatwise::kept::forget(seat)?;
                 }
                 Ok((cfg, source))
-            });
-            let (cfg, source) = match added {
+            };
+            let added = seatwise::intent::transact_then(
+                &seatwise::intent::Ctx {
+                    exe: &exe,
+                    config: &paths::config_file(),
+                },
+                change,
+                |_| Ok(()),
+            );
+            let ((cfg, source), settled) = match added {
                 Err(e) if dropped => {
                     return Err(e.context(format!(
                         "seat '{name}' wasn't added; what the earlier one left is already deleted"
@@ -252,6 +287,14 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 }
                 r => r?,
             };
+            for note in &settled.notes {
+                outln!("{note}");
+            }
+            // The seat is in the config: what is left of adding it goes on, whatever another seat's settings say.
+            let unsettled = settled.ok().err();
+            if let Some(e) = &unsettled {
+                errln!("seat: {e:#}");
+            }
             if !left.is_empty() && leftovers.as_deref() != Some("drop") {
                 outln!("kept from the earlier seat '{name}': {}", left.text());
             }
@@ -302,7 +345,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             if claude::read_account(seat).is_none() {
                 outln!("next: `seat login {name}`, then `seat link {name}` in its project folders");
             }
-            Ok(0)
+            Ok(i32::from(unsettled.is_some()))
         }
         Cmd::Remove {
             seat,

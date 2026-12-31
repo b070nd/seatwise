@@ -196,30 +196,8 @@ fn records() -> PathBuf {
     crate::paths::data_dir().join("sandbox")
 }
 
-/// Whether a record kept by the seat's name alone is about this seat's files: what it says seatwise wrote is there.
-/// For Codex that is one word, which another seat can have set itself: so only while the seat has a level, and never to
-/// take a sandbox back.
-fn about(cfg: &Config, seat: &Seat, old: &Path) -> Result<bool> {
-    let Some(had) = store::read_json::<Applied>(old)? else {
-        return Ok(false);
-    };
-    Ok(match seat.agent {
-        Agent::Claude => {
-            let now = crate::settings::read(&crate::settings::file(seat))?;
-            had.claude_writes()
-                .iter()
-                .any(|w| crate::settings::holds(&now, &w.added))
-        }
-        Agent::Codex => {
-            of(cfg, seat).is_some()
-                && codex_mode(seat)?.is_some_and(|now| had.codex_wrote().contains(&now))
-        }
-    })
-}
-
-fn record(cfg: &Config, seat: &Seat) -> Result<Option<Applied>> {
-    let file = crate::kept::find(&records(), seat, ".json", |old| about(cfg, seat, old))?;
-    store::read_json(&file)
+fn record_file(seat: &Seat) -> PathBuf {
+    crate::kept::file(&records(), seat, ".json")
 }
 
 fn codex_file(seat: &Seat) -> PathBuf {
@@ -257,7 +235,7 @@ pub enum State {
 
 pub fn state(cfg: &Config, seat: &Seat) -> State {
     let want = of(cfg, seat).map(|e| e.level);
-    let had = match record(cfg, seat) {
+    let had = match store::read_json::<Applied>(&record_file(seat)) {
         Ok(had) => had,
         Err(e) => return State::Unknown(format!("{e:#}")),
     };
@@ -287,12 +265,11 @@ pub fn state(cfg: &Config, seat: &Seat) -> State {
 
 /// Bring the seat's settings to its level, taking back an earlier one. A note when it changed something.
 pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
-    // Before anything else: an old record of a level that is in place would else stay, and nothing take it back.
-    let file = crate::kept::take(&records(), seat, ".json", |old| about(cfg, seat, old))?;
     if state(cfg, seat) == State::Current {
         return Ok(None);
     }
     let want = of(cfg, seat);
+    let file = record_file(seat);
     let _lock = store::lock(&file)?;
     let had: Applied = store::read_json(&file)?.unwrap_or_default();
     match seat.agent {
@@ -370,8 +347,34 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
             e.level.what(),
             e.from
         ),
-        None => "sandbox taken back: no level in the config any more".into(),
+        None => format!(
+            "sandbox taken back: no level in the config any more{}",
+            stays(seat)?.map_or_else(String::new, |s| format!("; {s}"))
+        ),
     }))
+}
+
+/// What the seat's own settings still say about a sandbox once no level is set: values from before it, or ones an
+/// earlier seatwise wrote whose record isn't told apart from another seat's.
+pub fn stays(seat: &Seat) -> Result<Option<String>> {
+    Ok(match seat.agent {
+        Agent::Claude => {
+            let file = crate::settings::file(seat);
+            match crate::settings::read(&file)?.get("sandbox") {
+                Some(v) if !v.is_null() => Some(format!(
+                    "{} still has sandbox settings that seatwise has no record of writing",
+                    crate::paths::contract(&file)
+                )),
+                _ => None,
+            }
+        }
+        Agent::Codex => codex_mode(seat)?.map(|m| {
+            format!(
+                "{} says sandbox_mode = \"{m}\"",
+                crate::paths::contract(&codex_file(seat))
+            )
+        }),
+    })
 }
 
 fn save(record: &Path, a: Option<Applied>) -> Result<()> {

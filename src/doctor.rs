@@ -148,6 +148,21 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         }
     }
 
+    for (i, seat) in cfg.seats.iter().enumerate() {
+        for other in &cfg.seats[..i] {
+            if seat.name.eq_ignore_ascii_case(&other.name) {
+                out.push(finding(
+                    Level::Warn,
+                    format!(
+                        "seats '{}' and '{}' differ in capitals only: on macOS and Windows they share their mail and \
+                         other files kept by name; rename one",
+                        other.name, seat.name
+                    ),
+                ));
+            }
+        }
+    }
+
     let mut accounts: BTreeMap<(String, String), Vec<&str>> = BTreeMap::new();
     for seat in &cfg.seats {
         let n = &seat.name;

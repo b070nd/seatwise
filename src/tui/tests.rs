@@ -628,6 +628,7 @@ fn task(id: &str, status: crate::board::Status) -> crate::board::Task {
         board: None,
         step_due: false,
         asked: false,
+        told: None,
         at: 1,
         updated: 1,
     }
@@ -1501,6 +1502,10 @@ fn a_revealed_value_is_gone_when_its_time_is_up() {
     let now = std::time::Instant::now();
     a.revealed = Some((value.clone(), now));
     assert!(card(&a).contains("s3cret"), "{}", card(&a));
+    // Revealed again while it shows, after it was changed elsewhere: the new value.
+    let newer = (value.0.clone(), vec![("shared".into(), "changed".into())]);
+    a.revealed = Some((newer, now + std::time::Duration::from_millis(1)));
+    assert!(card(&a).contains("changed"), "{}", card(&a));
     a.revealed = Some((value, now - model::REVEAL_FOR));
     assert!(!card(&a).contains("s3cret"), "{}", card(&a));
 }

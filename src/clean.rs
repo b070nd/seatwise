@@ -365,22 +365,6 @@ fn leftover_state(cfg: &Config) -> Vec<Item> {
     .collect()
 }
 
-/// Whether a project folder is gone for certain: not merely unreadable, or behind a link to a disk that isn't there.
-fn gone(project: &Path) -> bool {
-    if project.symlink_metadata().is_ok() {
-        return false;
-    }
-    for at in project.ancestors() {
-        match at.symlink_metadata() {
-            Ok(m) if m.is_symlink() && !at.exists() => return false,
-            Ok(_) => return true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return false,
-        }
-    }
-    false
-}
-
 /// Why a seat's session folders must all stay, if they must.
 fn sessions_stay(cfg: &Config, seat: &Seat) -> Option<&'static str> {
     let home = paths::home();
@@ -431,7 +415,7 @@ fn stale_sessions(cfg: &Config, seat: &Seat) -> Vec<Item> {
     };
     let (dead, live): (Vec<&PathBuf>, Vec<&PathBuf>) = projects
         .iter()
-        .partition(|p| p.starts_with(&home) && gone(p));
+        .partition(|p| p.starts_with(&home) && folders::gone(p));
     // Two paths can share a session folder name: one that isn't gone keeps it.
     let live: BTreeSet<PathBuf> = live
         .iter()

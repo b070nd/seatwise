@@ -333,8 +333,8 @@ pub fn held_by(e: &Entry, name: &str) -> Result<Vec<String>> {
             let holders: std::collections::BTreeSet<&str> = idx
                 .iter()
                 .filter_map(|a| parts(a))
-                .filter(|(n, _)| *n == name)
-                .map(|(_, h)| h)
+                .filter(|(n, ..)| *n == name)
+                .map(|(_, h, _)| h)
                 .collect();
             holders
                 .into_iter()
@@ -626,15 +626,26 @@ pub fn pull(
     );
     store::write_json(&record, &pulled)?;
     if let Some(staged) = &staged {
-        store::write_private_from(&file, body, staged).with_context(|| {
+        let put = store::write_private_from(&file, body, staged);
+        // Written, or the name was somebody's file: either way there is nothing of seatwise's there to delete.
+        let theirs = |e: &anyhow::Error| {
+            e.root_cause()
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+        };
+        if put.as_ref().map_or_else(theirs, |()| true) {
+            if let Some(p) = pulled.get_mut(&key) {
+                p.staged = None;
+            }
+            let forgot = store::write_json(&record, &pulled);
+            if put.is_err() {
+                forgot?;
+            }
+        }
+        put.with_context(|| {
             "if the repository's git folder is on another drive, git has to ignore .env.local.seatwise.*.tmp next to \
              the file too"
         })?;
-        if let Some(p) = pulled.get_mut(&key) {
-            p.staged = None;
-        }
-        // The file is written. Left on record, the name leads to nothing at the next pull.
-        let _ = store::write_json(&record, &pulled);
     } else {
         store::write(&file, body)?;
     }
@@ -728,7 +739,7 @@ fn name_service(idx: &[String]) -> Result<()> {
 }
 
 /// Who set a seat's or scope's value, by account. Several configs can use one data folder, each with a seat of the same
-/// name.
+/// name. What a config may read or delete goes by the account alone; this says where that config was.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Owner {
     config: String,
@@ -746,36 +757,55 @@ fn owners() -> Result<Owners> {
     Ok(store::read_json(&owners_file())?.unwrap_or_default())
 }
 
-/// The name and the holder in an account.
-fn parts(account: &str) -> Option<(&str, &str)> {
+/// The name and the holder in an account, and what stands for the config that set the value: nothing up to 0.21.1.
+fn parts(account: &str) -> Option<(&str, &str, Option<&str>)> {
     let (name, rest) = account.split_once('@')?;
-    Some((name, rest.split_once('@').map_or(rest, |(h, _)| h)))
+    Some(match rest.split_once('@') {
+        Some((holder, config)) => (name, holder, Some(config)),
+        None => (name, rest, None),
+    })
 }
 
-/// Where this config keeps a holder's value.
+/// Where this config finds a holder's value.
 enum Slot {
     /// This account, whether or not a value is there.
     Here(String),
-    /// The holder's account has another config's value, and this one has none. Its own would go to this account.
-    Apart(String, Owner),
+    /// This config has none, and one was set with a config that is gone (named, if that is on record): maybe this one
+    /// under its old name.
+    Lost(Option<String>),
 }
 
-/// The first config to set a holder's value has the account of its name; another one's gets an account of its own.
-fn slot(name: &str, holder: Option<&str>, idx: &[String], owners: &Owners) -> Slot {
+/// What stands for the config in use in an account.
+fn this_tag() -> String {
+    crate::kept::tag(&crate::folders::key_string(&paths::config_file()))
+}
+
+/// The account this config keeps a holder's value under. The shared value has one for all configs.
+fn own_account(name: &str, holder: Option<&str>) -> String {
     let plain = account(name, holder);
-    if holder.is_none() {
-        return Slot::Here(plain);
+    match holder {
+        Some(_) => format!("{plain}@{}", this_tag()),
+        None => plain,
     }
-    let this = crate::folders::key_string(&paths::config_file());
-    let own = format!("{plain}@{}", crate::kept::tag(&this));
-    if idx.contains(&own) {
+}
+
+/// This config's own value first; else one from before values were kept by config, which every config has.
+fn slot(name: &str, holder: Option<&str>, idx: &[String], owners: &Owners) -> Slot {
+    let own = own_account(name, holder);
+    if holder.is_none() || idx.contains(&own) {
         return Slot::Here(own);
     }
-    match owners.get(&plain) {
-        Some(o) if crate::kept::config(&o.config) != crate::kept::Config::This => {
-            Slot::Apart(own, o.clone())
-        }
-        _ => Slot::Here(plain),
+    let plain = account(name, holder);
+    let of_others = format!("{plain}@");
+    let lost = idx
+        .iter()
+        .filter(|a| a.starts_with(&of_others))
+        .map(|a| owners.get(a).map(|o| &o.config))
+        .find(|c| c.is_none_or(|c| crate::kept::config(c) != crate::kept::Config::Another));
+    match lost {
+        Some(config) => Slot::Lost(config.cloned()),
+        None if idx.contains(&plain) => Slot::Here(plain),
+        None => Slot::Here(own),
     }
 }
 
@@ -839,14 +869,13 @@ pub fn store(name: &str, seat: Option<&str>, value: &str) -> Result<()> {
     // Everything that is on record is read before anything is changed.
     let mut idx = index()?;
     let owners = owners()?;
-    let (Slot::Here(acct) | Slot::Apart(acct, _)) = slot(name, seat, &idx, &owners);
+    let acct = own_account(name, seat);
     if cfg!(target_os = "macos") {
         name_service(&idx)?;
     }
     let service = service()?;
-    // In the index, and whose it is, before it is stored: stopped in between, the value is said to be missing, or an
-    // older one to be this config's. The other way round the shared one would be used in its place, and nothing would
-    // know of the stored one.
+    // In the index, and whose it is, before it is stored: stopped in between, the value is said to be missing. The
+    // other way round the shared one would be used in its place, and nothing would know of the stored one.
     let new = !idx.contains(&acct);
     if new {
         idx.push(acct.clone());
@@ -919,15 +948,15 @@ fn fetch(name: &str, seat: Option<&str>) -> Result<Option<String>> {
     let flag = seat.map_or_else(String::new, |s| format!(" --seat {s}"));
     let acct = match slot(name, seat, &idx, &owners()?) {
         Slot::Here(acct) => acct,
-        Slot::Apart(_, o) if crate::kept::config(&o.config) == crate::kept::Config::Another => {
-            return Ok(None);
-        }
-        // This config under its old name, maybe: not to be passed over for the shared value unsaid.
-        Slot::Apart(_, o) => bail!(
-            UserError::new(format!(
-                "{of} value of {name} was set with the config {}, which isn't there now",
-                paths::contract(std::path::Path::new(&o.config))
-            ))
+        // Not to be passed over for the shared value unsaid.
+        Slot::Lost(config) => bail!(
+            UserError::new(match config {
+                Some(c) => format!(
+                    "{of} value of {name} was set with the config {}, which isn't there now",
+                    paths::contract(std::path::Path::new(&c))
+                ),
+                None => format!("{of} value of {name} was set with a config that isn't on record"),
+            })
             .resolution(format!(
                 "If that config is this one, moved, set the value again: seat vault set {name}{flag}"
             ))
@@ -978,14 +1007,48 @@ pub fn shared_secret(name: &str) -> Result<Option<String>> {
     fetch(name, None)
 }
 
-/// Drop this config's value; true when there was one.
-pub fn forget(name: &str, seat: Option<&str>) -> Result<bool> {
+/// What [`forget`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forgot {
+    Nothing,
+    Value,
+    /// The value, and an older one, from before values were kept by config, is used again.
+    ValueOverOlder,
+}
+
+impl Forgot {
+    /// One line about it, for the entry `name`.
+    pub fn note(self, name: &str) -> String {
+        match self {
+            Forgot::Nothing => format!("{name}: had no such value"),
+            Forgot::Value => format!("{name}: value removed"),
+            Forgot::ValueOverOlder => format!(
+                "{name}: value removed; an older one, set with seatwise 0.21.1 or before, is used again (the same \
+                 command once more removes that one, for every config on this data folder)"
+            ),
+        }
+    }
+}
+
+/// Drop this config's value, else the one every config has.
+pub fn forget(name: &str, holder: Option<&str>) -> Result<Forgot> {
     let _held = store::lock(&index_file())?;
     let idx = index()?;
-    match slot(name, seat, &idx, &owners()?) {
-        Slot::Here(acct) if idx.contains(&acct) => drop_value(&acct, idx).map(|()| true),
-        _ => Ok(false),
+    let (own, plain) = (own_account(name, holder), account(name, holder));
+    let older = own != plain && idx.contains(&plain);
+    if idx.contains(&own) {
+        drop_value(&own, idx)?;
+        return Ok(if older {
+            Forgot::ValueOverOlder
+        } else {
+            Forgot::Value
+        });
     }
+    if older {
+        drop_value(&plain, idx)?;
+        return Ok(Forgot::Value);
+    }
+    Ok(Forgot::Nothing)
 }
 
 /// Delete the value of an account that is in the index `idx`. The caller holds the index's lock.
@@ -1058,27 +1121,26 @@ pub fn secrets_of(holders: &[String]) -> Result<Vec<Held>> {
     let owners = owners()?;
     let mut out: Vec<Held> = index()?
         .iter()
-        .filter_map(|a| parts(a).map(|(n, h)| (a, n, h)))
-        .filter(|(_, _, h)| holders.iter().any(|x| x == h))
-        .map(|(a, n, h)| held(a, n, h, &owners))
+        .filter(|a| parts(a).is_some_and(|(_, h, _)| holders.iter().any(|x| x == h)))
+        .filter_map(|a| held(a, &owners))
         .collect();
     out.sort();
     Ok(out)
 }
 
-fn held(account: &str, name: &str, holder: &str, owners: &Owners) -> Held {
-    let owner = owners.get(account);
-    Held {
+fn held(account: &str, owners: &Owners) -> Option<Held> {
+    let (name, holder, config) = parts(account)?;
+    Some(Held {
         name: name.into(),
         holder: holder.into(),
-        whose: match owner.map(|o| crate::kept::config(&o.config)) {
-            Some(crate::kept::Config::This) => Whose::ThisConfig,
+        whose: match config {
+            Some(c) if c == this_tag() => Whose::ThisConfig,
             Some(_) => Whose::AnotherConfig,
             None => Whose::Unknown,
         },
         account: account.into(),
-        rev: owner.map(|o| o.rev.clone()),
-    }
+        rev: owners.get(account).map(|o| o.rev.clone()),
+    })
 }
 
 /// Drop a value if it is still the one `h` was made of.
@@ -1088,7 +1150,7 @@ fn forget_held(h: &Held) -> Result<()> {
     if !idx.contains(&h.account) {
         return Ok(());
     }
-    if held(&h.account, &h.name, &h.holder, &owners()?) != *h {
+    if held(&h.account, &owners()?).as_ref() != Some(h) {
         bail!("it was set again meanwhile");
     }
     drop_value(&h.account, idx)
@@ -1154,9 +1216,7 @@ pub fn has(e: &Entry, name: &str, seat: Option<&str>) -> Has {
                 return Has::Unreadable;
             };
             let slot = slot(name, seat, &idx, &owners);
-            if let Slot::Apart(_, o) = &slot
-                && crate::kept::config(&o.config) == crate::kept::Config::Gone
-            {
+            if matches!(slot, Slot::Lost(_)) {
                 return Has::Unreadable;
             }
             if seat.is_some() && matches!(&slot, Slot::Here(a) if idx.contains(a)) {

@@ -3,7 +3,8 @@
 //!
 //! They are registered with the agent's own command (`claude mcp add-json --scope user` in the seat's config folder,
 //! `codex mcp add` in its `CODEX_HOME`), so they reach terminal, desktop and Codex sessions alike and the agent keeps
-//! its own file format. seatwise remembers what it added (`team/wired/<seat>.json`) and removes only that.
+//! its own file format. seatwise remembers what it added (`team/wired`) and removes only that,
+//! or what only it can have made.
 //!
 //! The definitions name `seat` and the seat, never a value: placeholders and secrets are filled in when a connector
 //! starts (`seat vault run`), so a changed value needs no new wiring, and none lands in the seat's files.
@@ -22,12 +23,21 @@ pub const CORE: &str = "seatwise";
 /// What should be wired into the seat now, as Claude Code's server definitions.
 pub fn desired(cfg: &Config, seat: &Seat, exe: &Path) -> BTreeMap<String, Value> {
     let exe = exe.display().to_string();
+    // Codex starts a server with next to nothing of its own environment: which seat it serves, and with which config
+    // and data, has to be in the definition.
+    let stdio = |args: Vec<&str>| {
+        let mut d = json!({ "type": "stdio", "command": exe, "args": args });
+        if seat.agent == Agent::Codex {
+            d["env"] = json!({ "SEATWISE_SEAT": seat.name });
+            for (k, v) in crate::paths::chosen() {
+                d["env"][k] = json!(v);
+            }
+        }
+        d
+    };
     let mut out = BTreeMap::new();
     if crate::team::is_member(cfg, &seat.name) {
-        out.insert(
-            CORE.to_string(),
-            json!({ "type": "stdio", "command": exe, "args": ["mcp", "--seat", seat.name] }),
-        );
+        out.insert(CORE.to_string(), stdio(vec!["mcp", "--seat", &seat.name]));
     }
     for (name, e) in crate::vault::of_seat(cfg, &seat.name) {
         if e.kind != Kind::Connector {
@@ -45,11 +55,7 @@ pub fn desired(cfg: &Config, seat: &Seat, exe: &Path) -> BTreeMap<String, Value>
                 }
                 d
             }
-            None => json!({
-                "type": "stdio",
-                "command": exe,
-                "args": ["vault", "run", name, "--seat", seat.name],
-            }),
+            None => stdio(vec!["vault", "run", name, "--seat", &seat.name]),
         };
         out.insert(name.to_string(), def);
     }
@@ -76,22 +82,35 @@ fn records() -> PathBuf {
     crate::board::dir().join("wired")
 }
 
-/// Whether a record kept by the seat's name alone is about this seat: a server on it is in the seat's files.
-fn about(seat: &Seat, old: &Path) -> Result<bool> {
-    let names: Vec<String> = crate::store::read_json(old)?.unwrap_or_default();
-    let have = present(seat)?;
-    Ok(names.iter().any(|n| have.contains_key(n)))
+fn record_file(seat: &Seat) -> PathBuf {
+    crate::kept::file(&records(), seat, ".json")
 }
 
-/// The servers seatwise has wired into the seat.
+/// The servers seatwise has on record as wired into the seat.
 fn recorded(seat: &Seat) -> Result<Vec<String>> {
-    let file = crate::kept::find(&records(), seat, ".json", |old| about(seat, old))?;
-    Ok(crate::store::read_json(&file)?.unwrap_or_default())
+    Ok(crate::store::read_json(&record_file(seat))?.unwrap_or_default())
+}
+
+/// Whether a definition is one only seatwise makes: `seat` serving this seat under this name. So one from before
+/// records had the seat's folder in their name is known without them.
+fn seatwises(seat: &Seat, name: &str, def: &Value) -> bool {
+    let seat = seat.name.as_str();
+    let args: Vec<&str> = def["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    (name == CORE && args == ["mcp", "--seat", seat])
+        || args == ["vault", "run", name, "--seat", seat]
+        || def["headersHelper"]
+            .as_str()
+            .is_some_and(|h| h.ends_with(&format!(" vault headers {name} --seat {seat}")))
 }
 
 /// Write down the servers seatwise has wired into the seat.
 fn record(seat: &Seat, names: &[String]) -> Result<()> {
-    let f = crate::kept::take(&records(), seat, ".json", |old| about(seat, old))?;
+    let f = record_file(seat);
     if names.is_empty() {
         let _ = std::fs::remove_file(f);
         return Ok(());
@@ -135,6 +154,16 @@ fn same(agent: Agent, want: &Value, have: &Value) -> bool {
         Agent::Claude => &["type", "command", "args", "url", "headersHelper"],
         Agent::Codex => &["command", "args", "url"],
     };
+    // Variables you added to it yourself are no reason to write it anew.
+    let ours = |d: &Value| -> BTreeMap<String, Value> {
+        let vars = d["env"].as_object().into_iter().flatten();
+        vars.filter(|(k, _)| k.starts_with("SEATWISE_"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    if agent == Agent::Codex && want.get("env").is_some() && ours(want) != ours(have) {
+        return false;
+    }
     keys.iter().all(|k| match (want.get(*k), have.get(*k)) {
         (None, None) => true,
         (Some(w), Some(h)) => w == h,
@@ -161,7 +190,12 @@ pub enum Wire {
 pub fn state(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<(String, Wire)>> {
     let want = desired(cfg, seat, exe);
     let have = present(seat)?;
-    let mine = recorded(seat)?;
+    let mut mine = recorded(seat)?;
+    for (n, def) in &have {
+        if seatwises(seat, n, def) && !mine.contains(n) {
+            mine.push(n.clone());
+        }
+    }
     let mut out: Vec<(String, Wire)> = want
         .iter()
         .map(|(n, w)| {
@@ -215,12 +249,13 @@ fn add(seat: &Seat, name: &str, def: &Value) -> Result<()> {
             if let Some(url) = def["url"].as_str() {
                 a.extend([s("--url"), s(url)]);
             } else {
-                // Codex starts servers with a small environment: tell `seat mcp` which seat it serves.
-                a.extend([
-                    s("--env"),
-                    format!("{}={}", "SEATWISE_SEAT", seat.name),
-                    s("--"),
-                ]);
+                for (k, v) in def["env"].as_object().into_iter().flatten() {
+                    a.extend([
+                        s("--env"),
+                        format!("{k}={}", v.as_str().unwrap_or_default()),
+                    ]);
+                }
+                a.push(s("--"));
                 a.push(def["command"].as_str().unwrap_or_default().to_string());
                 for x in def["args"].as_array().into_iter().flatten() {
                     a.push(x.as_str().unwrap_or_default().to_string());
@@ -247,16 +282,25 @@ fn remove(seat: &Seat, name: &str) -> Result<()> {
 pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
     let mine = recorded(seat)?;
     let want = desired(cfg, seat, exe);
-    if want.is_empty() && mine.is_empty() {
+    // A seat with nothing to wire doesn't need its agent's file to be readable.
+    if want.is_empty()
+        && mine.is_empty()
+        && !present(seat).is_ok_and(|have| have.iter().any(|(n, d)| seatwises(seat, n, d)))
+    {
         return Ok(Vec::new());
     }
-    let _lock = crate::store::lock(&records().join(format!("{}.json", crate::kept::key(seat))))?;
+    let _lock = crate::store::lock(&record_file(seat))?;
     let mut known = recorded(seat)?;
     let mut notes = Vec::new();
     let mut wired = Vec::new();
     for (name, state) in state(cfg, seat, exe)? {
         match state {
-            Wire::Current => wired.push(name),
+            // One that reads the same can be yours: a plain address says nothing about who put it there.
+            Wire::Current => {
+                if known.contains(&name) || seatwises(seat, &name, &want[&name]) {
+                    wired.push(name);
+                }
+            }
             Wire::Missing => {
                 // Recorded before it is added: a crash in between leaves a server seatwise still knows is its own.
                 let new = !known.contains(&name);

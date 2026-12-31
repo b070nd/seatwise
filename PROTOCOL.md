@@ -62,7 +62,9 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
 11. **Is a name the thing?** A new seat got the secrets and mail of an earlier one of its name; `SW-1` on another board
    took over the folder of the first `SW-1`; a data folder made anew passed for the old one. Record what tells two
    things of one name apart, or ask. Then look at every other record kept by a name: a fix for secrets left the
-   snapshots and the sandbox record of the same seat as they were (`kept::key`).
+   snapshots and the sandbox record of the same seat as they were (`kept::key`). That the content fits proves nothing: an old
+   snapshot was taken for a seat's own since one file read the same, and brought back another seat's settings. A record
+   that doesn't say whose it is is kept and not used.
 12. **Is it gone, or can't it be seen from here?** `seat doctor --fix` forgot the folders of a drive that wasn't plugged
    in. What only looks gone is reported, and removed when a person says so.
 13. **Which step comes last?** An issue was marked done before its result was posted, and then nothing could post it. Do
@@ -106,7 +108,7 @@ states, who moves it, and how it gets out of each one.
 |---|---|---|
 | Task | open → claimed → done, failed or cancelled; with `[tasks] store = "kuayle"` the status is the issue's (failed: cancelled + label `failed`), the claim's processes stay local. A claim whose processes (with no record: its seat's tool servers) are gone → failed and lost, when the board is next read; the seat that lost it may claim it again until someone reopens, reassigns or cancels it | `board`, `team`, `kuayle` |
 | Putting a task into Kuayle | on record here as asked → issue made → linked; when the answer is lost, linked to the issue that names the task | `board::save_task`, `board::tasks` |
-| Finishing a task in Kuayle | claimed → on record as asked, with the result → result posted, on record here with the next step due → issue moved → next step due → next step on the board; a failure leaves it at the last one, and finishing again goes on | `board::save_task`, `team::finish` |
+| Finishing a task in Kuayle | claimed → on record as asked, with the result → result posted, on record here with its outcome and the next step due → issue moved → next step due → next step on the board; a failure leaves it at the last one, and finishing again goes on | `board::save_task`, `team::finish` |
 | Task worktree | none → made → committed or left → removed | `worktree`, `commit` |
 | Mail | new → read, by moving the file once the answer carrying it is written out | `board::mark_read`, `mcp` |
 | Presence | beating, or silent past the limit | `board`, `mcp` |
@@ -116,13 +118,13 @@ states, who moves it, and how it gets out of each one.
 | Guard | off, warn or strict | `config`, `guard` |
 | Hooks | missing, current, stale, or unknown while the settings file can't be read | `claude`, `settings` |
 | Team and connector wiring | current, missing, stale, extra or taken | `wiring` |
-| Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since (Codex too: what was written is on record). A record from before folders were in its name is taken over if it fits the files, for Codex only while a level is set | `sandbox`, `settings::own`, `kept` |
+| Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since (Codex too: what was written is on record). A record by a seat's name alone (0.21.1 and before) isn't used: what it wrote stays, and `seat sandbox <seat> off` says so | `sandbox`, `settings::own`, `kept` |
 | Pulled `.env.local` | none → being written (the name of the unfinished file on record) → as seatwise wrote it (digest on record, with or without secrets) → changed or foreign, which only `--force` replaces | `vault::pull` |
 | Vault grant | placeholder → stored → granted → wired | `vault`, `wiring` |
-| Stored secret | none → in the index → its config on record (seats' and scopes' only; a second config gets an account of its own) → stored → deleted, then out of the index. In the index and not stored is an error, never "none", and so is the value of a config that isn't there any more | `vault::store`, `vault::forget` |
+| Stored secret | none → in the index → its config on record (seats' and scopes' only, each config under an account of its own; one without a config is from 0.21.1 or before and every config's) → stored → deleted, then out of the index. In the index and not stored is an error, never "none", and so is, for a config without one, a value of a config that is gone or not on record | `vault::store`, `vault::forget` |
 | Vault scope | none → made by the first value set for it → dropped, with its values in the config, when its seat is removed or its project unlinked | `vault`, `edit` |
 | Config settling | written → each seat brought in line by one list; a start (`seat run`, the desktop app) runs the same list and refuses a strict seat whose hooks can't be put back, or a seat without its sandbox | `intent::line_up` |
-| Preset | resolved → applied to a session, or merged into the project, on record (at a config change in a git project, else at a start there) → taken back at the next config change or start there, by the config that applied it, or any once that is gone | `preset`, `launch`, `intent::settle`, `settings::own_in` |
+| Preset | resolved → applied to a session, or merged into the project, on record (at a config change in a git project, else at a start there) → taken back at the next config change or start there, by the config that applied it, or any once that is gone. While it is there, another config's stays out of the project and goes to its sessions | `preset`, `launch`, `intent::settle`, `settings::own_in` |
 | Compact window | unset → enforced in the seat's settings, on record → taken back | `compact`, `settings::own` |
 | Settings snapshot | none → taken, for the seat's name and folder → drifted → restored or accepted → gone with `--purge`, or when a seat is made in a new folder of that place; never of a login | `sync`, `kept` |
 | Session move | listed → staged → recorded → in the other seat → resumed by `seat session resume`; the record is pruned at the next move once the seat or its copy is gone (damaged: nothing moves or resumes) | `session`, `start` |
@@ -158,8 +160,16 @@ Open as of 2026-12-31. Remove a line only with the fix and its test.
   theirs.
 - Copies of login files that 0.21.1 and earlier made (`track`) stay in the data folder until a person deletes them; a
   start names the folders while `track` still lists the file.
-- A Codex sandbox record from before folders were in its name isn't used once the level is out of the config: the seat
-  keeps the stricter value.
+- Snapshots, histories, sandbox and wiring records kept by a seat's name alone (0.21.1 and before) stay in the data
+  folder, unused, until a person deletes them. After the update a sandbox level that was set then can be turned off, but
+  the values from before it don't come back; a connector with a plain address and no headers that is no longer granted
+  stays in the seat.
+- An issue copied in Kuayle carries the line that names the task. If the answer to making the original was lost and the
+  original is deleted before the board is next read, the copy is taken for it.
+- That Codex passes a server only the variables in its definition is from its source, not seen. Claude Code's servers and
+  the hooks get the session's environment: a session started without `seat` on a config elsewhere uses the usual one.
+- Seats that differ in capitals only (`W`, `w`) share files kept by name on macOS and Windows. `seat add` refuses a new
+  one; `seat doctor` names those there are.
 - The vault's use of the macOS keychain has no test with a real keychain.
 - An issue whose answer was lost is found again by the task it names, a comment by its text. That Kuayle gives both back
   so that they can be recognized is from its documentation, not seen.

@@ -35,8 +35,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Files that hold a login (`.credentials.json`, `.claude.json`, `auth.json`) are no longer snapshotted when they are in
   `track`; a start says so. Copies an earlier seatwise made stay in `snapshots` and `history` in the data folder until
   you delete them.
-- Snapshots, sandbox, compaction and wiring records are kept by a seat's name and its folder. The ones of 0.21.1 and
-  before are taken over when they fit the seat's files, and otherwise stay unused.
+- Snapshots, sandbox, compaction and wiring records are kept by a seat's name and its folder. Snapshots, histories and
+  sandbox records of 0.21.1 and before say only the name, which another seat can have had, so they stay where they are
+  and aren't used. **After the update:** the first start takes new snapshots, and turning off a sandbox level that was
+  set before leaves the seat's settings as they are and says so.
+- `seat add` refuses a name that differs from another seat's in capitals only, and `seat doctor` names such seats: on
+  macOS and Windows they share their mail.
 - An issue seatwise makes in Kuayle ends with a line that names its task, so that it is known again when the answer to
   its making was lost.
 - `[tasks] url` has to be `https://`, unless the Kuayle server is on this computer: the token went out unencrypted.
@@ -60,11 +64,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A secret set again while `seat remove` asked was deleted with the seat.
 - `seat add --leftovers drop` deleted what had come since it looked, and didn't say what was already gone when the seat
   wasn't added after all.
-- A config took back the project preset another config had applied.
+- A config took back or replaced the project preset another config had applied. It now leaves it, says whose it is, and
+  gives its own preset to the sessions `seat run` starts.
+- Codex started the team tools and connectors without the config and data folder in use when those aren't the usual ones,
+  so they worked with another setup. (From Codex's source; not yet seen in a live session.)
+- A relative `SEATWISE_CONFIG`, `SEATWISE_DATA` or `SEATWISE_HOME` meant another place in every folder, also for the
+  processes `seat` starts. It is now the one of the folder `seat` was started in.
+- An MCP server of your own could be removed from a seat because an old record had its name.
+- A tracked link to a login file was snapshotted.
+- `seat add` said the seat wasn't added when it was and only another seat couldn't be brought in line, and left the rest
+  undone. It also deleted the snapshots of a seat whose folder is on a drive that isn't there.
 - A project of another seat inside the shared folder was copied to every seat that shares it.
 - Team mail counted as read when the tasks couldn't be read and the session never saw it.
 - With Kuayle, a task whose issue wasn't made was taken for any issue with the same title and text. A result given to
-  Kuayle without an answer wasn't on record.
+  Kuayle without an answer wasn't on record. Given as failed, it isn't reused for done, nor the other way round.
 - A value revealed in `seat tui` could stay on the screen after its 15 seconds.
 - The sandbox level `read` was described as "writes nothing"; commands can write temporary files. On Windows itself
   Claude Code has no sandbox, and `seat sandbox` now says so.

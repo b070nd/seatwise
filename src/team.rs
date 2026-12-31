@@ -659,6 +659,7 @@ pub fn task_new(cfg: &Config, caller: &Caller, t: NewTask) -> Result<Task> {
         board: None,
         step_due: false,
         asked: false,
+        told: None,
         at: now,
         updated: now,
     };
@@ -767,6 +768,7 @@ fn take_open(
     if lost {
         task.lost = None;
         task.result = None;
+        task.told = None;
     }
     task.updated = board::now();
     board::save_task(cfg, &task)?;
@@ -814,7 +816,7 @@ pub fn task_finish(
     ok: bool,
 ) -> Result<String> {
     let (_held, task) = locked_task(cfg, id)?;
-    if result.trim().is_empty() && !unheard(&task) {
+    if result.trim().is_empty() && !unheard(&task, ok) {
         bail!(
             UserError::new(format!("say what came of task {id}")).resolution(format!(
                 "seat team {} {id} <result> (in a session: the task tool's 'result')",
@@ -825,9 +827,10 @@ pub fn task_finish(
     finish(cfg, caller, task, result, ok)
 }
 
-/// Whether Kuayle was given the task's result and its answer never came: the result is on record.
-fn unheard(task: &Task) -> bool {
-    task.asked && task.remote.is_some() && task.result.is_some()
+/// Whether Kuayle was given a result for this outcome and the task isn't finished there: the result is on record.
+fn unheard(task: &Task, ok: bool) -> bool {
+    let outcome = if ok { Status::Done } else { Status::Failed };
+    task.told == Some(outcome) && task.remote.is_some() && task.result.is_some()
 }
 
 /// [`task_finish`] for the worker that claimed it: nothing happens to a task taken from it meanwhile.
@@ -878,8 +881,8 @@ fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool)
             ))
         })?;
     }
-    // Also what an earlier try gave Kuayle without hearing back, if this one brings nothing.
-    let unheard = result.trim().is_empty() && unheard(&task);
+    // Also what an earlier try gave Kuayle, if this one brings nothing.
+    let unheard = result.trim().is_empty() && unheard(&task, ok);
     let recorded = task.result.clone().filter(|_| resumed || unheard);
     let result = recorded.as_deref().unwrap_or(result);
     if !resumed {
@@ -933,6 +936,7 @@ fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool)
             board: None,
             step_due: false,
             asked: false,
+            told: None,
             at: now,
             updated: now,
         };

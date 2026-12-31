@@ -80,6 +80,22 @@ pub(crate) fn key(p: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Whether a folder is gone for certain: not merely unreadable, or behind a link to a disk that isn't there.
+pub fn gone(dir: &Path) -> bool {
+    if dir.symlink_metadata().is_ok() {
+        return false;
+    }
+    for at in dir.ancestors() {
+        match at.symlink_metadata() {
+            Ok(m) if m.is_symlink() && !at.exists() => return false,
+            Ok(_) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 /// A string that is equal for two paths exactly when they name the same folder (after normalizing).
 pub fn key_string(p: &Path) -> String {
     key(&normalize(p, &paths::home())).join("/")

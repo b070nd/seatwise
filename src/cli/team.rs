@@ -778,7 +778,7 @@ pub(crate) fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
             owner_only()?;
             let e = entry(&name)?;
             let seat = vault::holder_named(&cfg, seat.as_deref(), scope.as_deref())?;
-            let gone = match e.kind {
+            let done = match e.kind {
                 Kind::Secret => vault::forget(&name, seat.as_deref())?,
                 Kind::Placeholder => {
                     write_config(|file| {
@@ -788,18 +788,11 @@ pub(crate) fn vault_cmd(cmd: VaultCmd, exe: &std::path::Path) -> Result<i32> {
                         }
                         Ok(())
                     })?;
-                    true
+                    vault::Forgot::Value
                 }
-                Kind::Connector => false,
+                Kind::Connector => vault::Forgot::Nothing,
             };
-            outln!(
-                "{name}: {}",
-                if gone {
-                    "value removed"
-                } else {
-                    "had no such value"
-                }
-            );
+            outln!("{}", done.note(&name));
             Ok(0)
         }
         VaultCmd::Reveal { name, seat, scope } => {

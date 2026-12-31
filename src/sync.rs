@@ -13,14 +13,44 @@ use std::path::{Path, PathBuf};
 /// Files that hold a login, Claude Code's and Codex's: a copy would bring back one that was ended, or give it away.
 const LOGINS: [&str; 3] = [".credentials.json", ".claude.json", "auth.json"];
 
-/// Whether `file` holds a login, in any spelling some file system takes for it.
-fn is_login(file: &str) -> bool {
+/// Whether `file` is the name of a login file, in any spelling some file system takes for it.
+fn login_name(file: &str) -> bool {
     let file = file.trim_end_matches(['.', ' ']);
     LOGINS.iter().any(|l| l.eq_ignore_ascii_case(file))
 }
 
-fn copied(track: &[String]) -> impl Iterator<Item = &String> {
-    track.iter().filter(|f| !is_login(f))
+/// Whether the seat's `file` holds a login: by its name, by a link that leads to one, or because the login file leads
+/// to it.
+fn is_login(seat: &Seat, file: &str) -> bool {
+    if login_name(file) {
+        return true;
+    }
+    let dir = seat.config_dir();
+    let mut at = dir.join(file);
+    let real = fs::canonicalize(&at).ok();
+    if real.is_some()
+        && LOGINS
+            .iter()
+            .any(|l| fs::canonicalize(dir.join(l)).ok() == real)
+    {
+        return true;
+    }
+    // Link by link, as the last one may lead to a login that isn't there now.
+    for _ in 0..40 {
+        let Ok(to) = fs::read_link(&at) else { break };
+        at = at.parent().unwrap_or(&dir).join(to);
+        if at
+            .file_name()
+            .is_some_and(|n| login_name(&n.to_string_lossy()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn copied<'a>(seat: &'a Seat, track: &'a [String]) -> impl Iterator<Item = &'a String> {
+    track.iter().filter(|f| !is_login(seat, f))
 }
 
 fn snapshot_dir(seat: &Seat) -> PathBuf {
@@ -31,29 +61,22 @@ fn history_dir(seat: &Seat) -> PathBuf {
     paths::data_dir().join("history").join(kept::key(seat))
 }
 
-/// Take over the copies kept by the seat's name alone (0.21.1 and before), if they are of this seat's files: one of
-/// them has to read as the file does now. Others stay where they are and are never restored.
-fn take_over(seat: &Seat, track: &[String]) -> Result<()> {
-    let ours = |old: &Path| -> Result<bool> {
-        for file in copied(track) {
-            let live = store::read(&seat.config_dir().join(file))?;
-            if live.is_some() && live == store::read(&old.join(file))? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    };
-    let (snapshots, history) = (
-        paths::data_dir().join("snapshots"),
-        paths::data_dir().join("history"),
-    );
-    if snapshot_dir(seat).try_exists()? || !ours(&snapshots.join(&seat.name))? {
-        return Ok(());
+/// "No history", and where the copies are that 0.21.1 and before kept by the seat's name alone, if there are any: they
+/// can be those of another seat, so only a person can say.
+fn no_history(seat: &Seat) -> anyhow::Error {
+    let said = format!("no history for seat '{}' yet", seat.name);
+    let old = paths::data_dir().join("history").join(&seat.name);
+    if !old.is_dir() {
+        return anyhow::anyhow!(said);
     }
-    // The history first: stopped in between, the snapshots still say whose it is.
-    kept::take(&history, seat, "", |_| Ok(true))?;
-    kept::take(&snapshots, seat, "", |_| Ok(true))?;
-    Ok(())
+    crate::error::UserError::new(said)
+        .resolution(format!(
+            "An earlier seatwise kept copies in {}, for any seat called '{}'. If they are this one's, copy what you \
+             need from there yourself",
+            paths::contract(&old),
+            seat.name
+        ))
+        .into()
 }
 
 /// Keep `data` as the newest history entry for `file`.
@@ -86,8 +109,7 @@ fn entry_of(entry: &Path) -> Option<String> {
 /// Compare with the last snapshot; returns notes for the user.
 pub fn reconcile(seat: &Seat, track: &[String]) -> Result<Vec<String>> {
     let mut notes = Vec::new();
-    take_over(seat, track)?;
-    for file in track.iter().filter(|f| is_login(f)) {
+    for file in track.iter().filter(|f| is_login(seat, f)) {
         notes.push(format!(
             "{file} holds a login, so it isn't snapshotted: take it out of `track` (copies an earlier seatwise made \
              may be in {} and {})",
@@ -95,7 +117,7 @@ pub fn reconcile(seat: &Seat, track: &[String]) -> Result<Vec<String>> {
             paths::contract(&paths::data_dir().join("history"))
         ));
     }
-    for file in copied(track) {
+    for file in copied(seat, track) {
         let live = seat.config_dir().join(file);
         let snap = snapshot_dir(seat).join(file);
         // A file that can't be read is not a deleted one: restoring the old copy over it would lose the newer.
@@ -126,7 +148,7 @@ pub fn reconcile(seat: &Seat, track: &[String]) -> Result<Vec<String>> {
 
 /// Take the current files as the snapshot without a note (after seatwise itself changed them).
 pub fn accept(seat: &Seat, track: &[String]) -> Result<()> {
-    for file in copied(track) {
+    for file in copied(seat, track) {
         if let Some(data) = store::read(&seat.config_dir().join(file))? {
             store::write_private(&snapshot_dir(seat).join(file), &data)?;
         }
@@ -139,7 +161,6 @@ pub fn restore(seat: &Seat, track: &[String]) -> Result<Vec<String>> {
     if track.is_empty() {
         bail!("no files are tracked; set track = [\"settings.json\", ...] in the config");
     }
-    take_over(seat, track)?;
     let mut notes = Vec::new();
     let dir = history_dir(seat);
     let entries: Vec<PathBuf> = match fs::read_dir(&dir) {
@@ -148,11 +169,11 @@ pub fn restore(seat: &Seat, track: &[String]) -> Result<Vec<String>> {
             .collect::<std::io::Result<_>>()
             .with_context(|| format!("reading {}", dir.display()))?,
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            bail!("no history for seat '{}' yet", seat.name)
+            return Err(no_history(seat));
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
     };
-    for file in copied(track) {
+    for file in copied(seat, track) {
         let Some(newest) = entries
             .iter()
             .filter(|p| entry_of(p).as_ref() == Some(file))
@@ -171,7 +192,7 @@ pub fn restore(seat: &Seat, track: &[String]) -> Result<Vec<String>> {
         notes.push(format!("restored {file} of seat '{}'", seat.name));
     }
     if notes.is_empty() {
-        bail!("no history for seat '{}' yet", seat.name);
+        return Err(no_history(seat));
     }
     Ok(notes)
 }

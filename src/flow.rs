@@ -438,6 +438,7 @@ mod tests {
             board: None,
             step_due: false,
             asked: false,
+            told: None,
             at: 100,
             updated: 160,
         }

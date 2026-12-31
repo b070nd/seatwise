@@ -138,17 +138,11 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     if resolved.preset.is_some() && resolved.apply == crate::config::Apply::Session {
         session = resolved.settings.clone();
     }
-    match crate::preset::settle_project(cfg, seat, &cwd, &resolved)? {
-        Some(crate::preset::Change::Written(file)) => errln!(
-            "seat: preset '{}' written to {}",
-            resolved.preset.as_deref().unwrap_or_default(),
-            file.display()
-        ),
-        Some(crate::preset::Change::TakenBack(file)) => errln!(
-            "seat: preset taken back from {}: it no longer applies there",
-            file.display()
-        ),
-        None => {}
+    if let Some(change) = crate::preset::settle_project(cfg, seat, &cwd, &resolved)? {
+        errln!("seat: {}", change.note(resolved.preset.as_deref()));
+        if matches!(change, crate::preset::Change::Taken { .. }) {
+            session = resolved.settings.clone();
+        }
     }
     if let Some(sources) = &resolved.sources {
         cmd.arg("--setting-sources").arg(sources.join(","));

@@ -585,8 +585,11 @@ pub fn now(cfg: &Config, i: &Intent, ctx: &Ctx) -> Result<String> {
                 Some(v) if v.0.is_empty() => bail!(UserError::new("nothing typed; not set")),
                 Some(v) => crate::vault::store(n, seat.as_deref(), &v.0).map(|()| i.describe()),
                 None => match crate::vault::forget(n, seat.as_deref())? {
-                    true => Ok(i.describe()),
-                    false => bail!(UserError::new(format!("{n} has no such value"))),
+                    crate::vault::Forgot::Nothing => {
+                        bail!(UserError::new(format!("{n} has no such value")))
+                    }
+                    crate::vault::Forgot::Value => Ok(i.describe()),
+                    older => Ok(older.note(n)),
                 },
             }
         }

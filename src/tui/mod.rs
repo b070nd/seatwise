@@ -60,7 +60,7 @@ struct Cursor {
 
 /// A card is cached for one item at one state.
 /// With whether a revealed value shows: a card with one is never drawn again after its time.
-type CardKey = (Key, Option<ItemId>, bool);
+type CardKey = (Key, Option<ItemId>, Option<Instant>);
 type Key = (usize, u64, u64);
 
 /// Work that runs in the background while the screen goes on: the desktop update, which takes minutes.
@@ -386,7 +386,8 @@ impl App {
     fn card(&self) -> Vec<Line<'static>> {
         let id = self.selected();
         let ctx = self.ctx();
-        let key = (self.key_now(), id.clone(), ctx.revealed.is_some());
+        let shown = ctx.revealed.and(self.revealed.as_ref()).map(|(_, at)| *at);
+        let key = (self.key_now(), id.clone(), shown);
         if let Some((k, lines)) = self.card_cache.borrow().as_ref()
             && *k == key
         {

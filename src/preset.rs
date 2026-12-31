@@ -246,6 +246,31 @@ impl Written {
 pub enum Change {
     Written(PathBuf),
     TakenBack(PathBuf),
+    /// The project has the preset of another config, which was left there.
+    Taken {
+        file: PathBuf,
+        by: String,
+    },
+}
+
+impl Change {
+    /// One line about it; `preset` is the name of the one that applies.
+    pub fn note(&self, preset: Option<&str>) -> String {
+        let preset = preset.unwrap_or_default();
+        match self {
+            Change::Written(f) => format!("preset '{preset}' written to {}", paths::contract(f)),
+            Change::TakenBack(f) => format!(
+                "preset taken back from {}: it no longer applies there",
+                paths::contract(f)
+            ),
+            Change::Taken { file, by } => format!(
+                "preset '{preset}' isn't written to {}: the config {} has its own there. Sessions started with \
+                 `seat run` get '{preset}' for themselves",
+                paths::contract(file),
+                paths::contract(Path::new(by))
+            ),
+        }
+    }
 }
 
 /// After a config change: write every `apply = "project"` preset into the groups' folders that are git projects now,
@@ -304,15 +329,7 @@ pub fn settle_projects(cfg: &Config) -> (Vec<String>, Vec<String>) {
     for (dir, seat) in todo {
         let resolved = resolve(cfg, seat, &dir);
         match settle_project(cfg, seat, &dir, &resolved) {
-            Ok(Some(Change::Written(f))) => notes.push(format!(
-                "preset '{}' written to {}",
-                resolved.preset.as_deref().unwrap_or_default(),
-                paths::contract(&f)
-            )),
-            Ok(Some(Change::TakenBack(f))) => notes.push(format!(
-                "preset taken back from {}: it no longer applies there",
-                paths::contract(&f)
-            )),
+            Ok(Some(c)) => notes.push(c.note(resolved.preset.as_deref())),
             Ok(None) => {}
             Err(e) => failed.push(format!("preset not settled in {}: {e:#}", dir.display())),
         }
@@ -335,8 +352,7 @@ pub fn settle_project(
     let record = record_file(&root);
     let as_project = |r: &Resolved| r.preset.is_some() && r.apply == Apply::Project;
     if as_project(resolved) {
-        let changed = write_project(&root, cwd, &resolved.settings, &record)?;
-        return Ok(changed.map(Change::Written));
+        return write_project(&root, cwd, &resolved.settings, &record);
     }
     if !record.exists() {
         return Ok(None);
@@ -364,17 +380,20 @@ pub fn settle_project(
 }
 
 /// Merge the preset into the project's local settings, from what was there without the last one. Lists get its items
-/// added, as Claude Code combines them across layers, so the rules approved in that file stay. Returns the file if it
-/// changed.
+/// added, as Claude Code combines them across layers, so the rules approved in that file stay. Another config's preset
+/// stays: each start and config change of the two would undo the other's.
 fn write_project(
     root: &Path,
     from: &Path,
     preset: &Value,
     record: &Path,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<Change>> {
     let path = crate::settings::local_file(root);
     let _lock = crate::store::lock(record)?;
     let old: Written = crate::store::read_json(record)?.unwrap_or_default();
+    if let Some(by) = old.config.clone().filter(|_| old.of_another()) {
+        return Ok(Some(Change::Taken { file: path, by }));
+    }
     let mut preset = preset.clone();
     if let Some(o) = preset.as_object_mut() {
         o.remove("hooks");
@@ -396,7 +415,7 @@ fn write_project(
     // The record lock covers the project's file too: no lock file goes into the project's `.claude` folder.
     let (mine, changed) = crate::settings::own_in(&path, &old.writes, &preset, save)?;
     save(&mine)?; // the folder it was last written for
-    Ok(changed.then_some(path))
+    Ok(changed.then_some(Change::Written(path)))
 }
 
 /// Whether every value the preset sets is already in `settings`, a list's items among others (for drift checks).

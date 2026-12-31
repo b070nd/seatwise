@@ -764,6 +764,11 @@ pub(crate) fn sandbox_cmd(seat: Option<String>, level: Option<String>) -> Result
     {
         outln!("  {} keeps it stricter than {}", e.from, want.as_str());
     }
+    if sandbox::of(&cfg, s).is_none()
+        && let Some(stays) = sandbox::stays(s)?
+    {
+        outln!("  {stays}");
+    }
     Ok(0)
 }
 

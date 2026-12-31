@@ -802,7 +802,9 @@ seat sync restore acme                # changed your mind: swap again
 ```
 
 The copies are kept in seatwise's data folder, readable only by you, for the seat's name and folder together: a new seat
-of an old name starts without any. Files that hold a login are never copied, even when `track` names them.
+of an old name starts without any. Copies seatwise 0.21.1 and before made are kept by the name alone, so they aren't
+used: `seat sync restore` says where they are. Files that hold a login are never copied, even when `track` names them or
+a link that leads to one.
 
 ## For tools and scripts
 

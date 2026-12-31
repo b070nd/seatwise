@@ -282,6 +282,9 @@ pub struct Task {
     /// answer isn't on record: it may have done it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked: bool,
+    /// What Kuayle was told of the task with `result` (done or failed), while its issue may not say so yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<Status>,
     pub at: u64,
     pub updated: u64,
 }
@@ -389,6 +392,9 @@ pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
         .as_ref()
         .is_some_and(|b| b.asked && b.remote.is_some());
     t.asked = pending && !matches!(t.status, Status::Done | Status::Failed);
+    if t.status != Status::Claimed {
+        t.told = None;
+    }
     // Each thing asked of Kuayle is on record before, and as done after: whatever fails, or if its answer is lost,
     // asking again goes on from there and doesn't do it twice.
     let id = match &t.remote {
@@ -418,7 +424,9 @@ pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
         told.remote = t.remote.clone();
         told.board = t.board.clone();
         if let Some(r) = t.result.as_deref().filter(|r| !r.is_empty())
-            && (told.asked || told.result.as_deref() != Some(r))
+            && (told.asked
+                || told.result.as_deref() != Some(r)
+                || told.told.is_some_and(|s| s != t.status))
         {
             let text = format!(
                 "{} ({}): {r}",
@@ -428,6 +436,7 @@ pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
             if !(told.asked && k.has_comment(&id, &text)?) {
                 told.asked = true;
                 told.result = t.result.clone();
+                told.told = Some(t.status);
                 store::write_json(&record, &told)?;
                 k.comment(&id, &text)?;
             }
@@ -436,6 +445,7 @@ pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
         // after it is on record before.
         told.asked = false;
         told.result = t.result.clone();
+        told.told = Some(t.status);
         told.step_due = t.step_due;
         store::write_json(&record, &told)?;
     }

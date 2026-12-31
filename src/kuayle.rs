@@ -107,18 +107,14 @@ impl Issue {
 
     /// Whether this is the issue the task of that id was put in as: it says so itself.
     pub fn is_of(&self, id: &str) -> bool {
-        let text = plain(self.description.as_deref().unwrap_or_default()).replace('\\', "");
-        let words: Vec<&str> = text.split_whitespace().collect();
-        words.windows(3).any(|w| {
-            w[0].ends_with("(seatwise") && w[1] == "task" && w[2].trim_end_matches(')') == id
-        })
+        marker(self.description.as_deref().unwrap_or_default()).is_some_and(|m| m.task == id)
     }
 
-    /// Whether this can be the issue of a record that doesn't say on which board it is: the title or the text is
+    /// Whether this can be the issue of a record that doesn't say on which board it is: the title and the text are
     /// still the task's. Another board has issues of the same names.
     pub fn may_be(&self, t: &Task) -> bool {
         let body = unmarked(self.description.as_deref().unwrap_or_default());
-        same_text(&self.title, &t.title) || (!t.body.trim().is_empty() && same_text(&body, &t.body))
+        same_text(&self.title, &t.title) && same_text(&body, &t.body)
     }
 
     /// The number in its name: a copy of an issue has a higher one.
@@ -181,6 +177,7 @@ impl Issue {
             board: None,
             step_due: false,
             asked: false,
+            told: None,
             at: now,
             updated: now,
         };
@@ -197,20 +194,62 @@ fn marked(t: &Task) -> String {
         .into()
 }
 
-/// An issue's text without what [`marked`] put there.
-fn unmarked(text: &str) -> String {
-    match text.rfind("(seatwise task ") {
-        Some(at) => {
-            let before = text[..at].trim_end().trim_end_matches('\\').trim_end();
-            // In the editor's HTML it is a paragraph.
-            before
-                .strip_suffix("<p>")
-                .unwrap_or(before)
-                .trim_end()
-                .into()
+/// The line [`marked`] put into an issue's text.
+struct Marker {
+    task: String,
+    /// Where it starts and ends.
+    at: std::ops::Range<usize>,
+}
+
+/// Find it: on a line or in a paragraph of its own, or at the text's end. Elsewhere people write about a task. It comes
+/// back as Markdown, maybe with backslashes, or as HTML.
+fn marker(text: &str) -> Option<Marker> {
+    const START: &str = "(seatwise task ";
+    text.rmatch_indices(START).find_map(|(at, _)| {
+        let rest = &text[at + START.len()..];
+        let close = rest.find(')')?;
+        let task = rest[..close].replace('\\', "");
+        if task.is_empty()
+            || !task
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+        {
+            return None;
         }
-        None => text.into(),
+        let end = at + START.len() + close + 1;
+        let start = text[..at].trim_end_matches('\\').len();
+        let (before, after) = (
+            text[..start].trim_end_matches([' ', '\t']),
+            text[end..].trim_start_matches([' ', '\t', '\r']),
+        );
+        let alone = (before.is_empty() || before.ends_with(['\n', '>']))
+            && (after.is_empty() || after.starts_with(['\n', '<']));
+        let last = plain(after).trim().is_empty();
+        (alone || last).then_some(Marker {
+            task,
+            at: start..end,
+        })
+    })
+}
+
+/// An issue's text without that line. What people wrote below it stays.
+fn unmarked(text: &str) -> String {
+    let Some(m) = marker(text) else {
+        return text.into();
+    };
+    let (mut before, mut after) = (text[..m.at.start].trim_end(), text[m.at.end..].trim_start());
+    // In the editor's HTML it is a paragraph.
+    let paragraph = before.strip_suffix("<p>").zip(after.strip_prefix("</p>"));
+    let html = paragraph.is_some();
+    if let Some((b, a)) = paragraph {
+        (before, after) = (b.trim_end(), a.trim_start());
     }
+    let between = if html || before.is_empty() || after.is_empty() {
+        ""
+    } else {
+        "\n\n"
+    };
+    format!("{before}{between}{after}")
 }
 
 /// A text without anything that looks like a tag.
