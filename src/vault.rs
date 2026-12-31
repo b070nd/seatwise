@@ -521,21 +521,14 @@ pub fn pull(
     };
     let root = paths::from_home(&folder.path);
     let file = root.join(".env.local");
-    if all {
-        let ignored = std::process::Command::new("git")
-            .args(["check-ignore", "-q", ".env.local"])
-            .current_dir(&root)
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ignored {
-            bail!(
-                UserError::new(format!(
-                    "{} isn't ignored by git, and --all writes secrets into it",
-                    paths::contract(&file)
-                ))
-                .resolution("Add .env.local to the project's .gitignore, or pull without --all")
-            );
-        }
+    if all && !ignored(&root, ".env.local")? {
+        bail!(
+            UserError::new(format!(
+                "{} isn't ignored by git, and --all writes secrets into it",
+                paths::contract(&file)
+            ))
+            .resolution("Add .env.local to the project's .gitignore, or pull without --all")
+        );
     }
     let mut pairs = Vec::new();
     for (n, e) in of_seat(cfg, seat) {
@@ -568,7 +561,17 @@ pub fn pull(
     let _held = store::lock(&record)?;
     let mut pulled: BTreeMap<String, Pulled> = store::read_json(&record)?.unwrap_or_default();
     let key = crate::folders::key_string(&file);
-    if let Some(there) = store::read(&file)?
+    let there = store::read(&file)?;
+    // It reads the same already. Whoever wrote it, there is nothing to do, and nothing to call seatwise's own.
+    if !force
+        && there.as_deref() == Some(body.as_bytes())
+        && pulled
+            .get(&key)
+            .is_none_or(|p| p.digest != digest(body.as_bytes()))
+    {
+        return Ok((file, pairs.len()));
+    }
+    if let Some(there) = there
         && !force
         && there != body.as_bytes()
     {
@@ -602,11 +605,39 @@ pub fn pull(
     );
     store::write_json(&record, &pulled)?;
     if all {
-        store::write_private(&file, body)?;
+        store::write_private_from(&file, body, &staging(&root)?).with_context(|| {
+            format!(
+                "if the repository's git folder is on another drive, git has to ignore {STAGED} next to the file too"
+            )
+        })?;
     } else {
         store::write(&file, body)?;
     }
     Ok((file, pairs.len()))
+}
+
+/// Whether git ignores `name` in `root`, asked of the repository `root` lies in, whatever the environment names.
+fn ignored(root: &std::path::Path, name: &str) -> Result<bool> {
+    Ok(crate::git::command(root)?
+        .args(["check-ignore", "-q", name])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .context("running git")?
+        .success())
+}
+
+/// What `.env.local` is called while it is being written.
+const STAGED: &str = ".env.local.seatwise.tmp";
+
+/// Where secrets on their way into a project's `.env.local` are written first. Killed halfway, the file stays: so it
+/// lies where git can't pick it up, next to its place if that is ignored too, else in the git folder itself.
+fn staging(root: &std::path::Path) -> Result<PathBuf> {
+    if ignored(root, STAGED)? {
+        return Ok(root.join(STAGED));
+    }
+    let dir = crate::git::read(root, &["rev-parse", "--absolute-git-dir"])
+        .context("git doesn't say where the repository's git folder is")?;
+    Ok(PathBuf::from(dir).join(STAGED))
 }
 
 // ---- where secret values live ----
@@ -628,6 +659,76 @@ fn keychain() -> bool {
 
 fn vault_dir() -> PathBuf {
     paths::data_dir().join("vault")
+}
+
+/// The name of this data folder's items in the keychain, which all data folders share. A folder without one of its own
+/// uses the plain name: the default folder, and any from before there were others.
+fn service_file() -> PathBuf {
+    vault_dir().join("keychain.json")
+}
+
+fn service() -> Result<String> {
+    Ok(store::read_json(&service_file())?.unwrap_or_else(|| SERVICE.to_string()))
+}
+
+/// [`service`], decided at the first value stored in a data folder that isn't the default one.
+fn service_to_write(idx: &[String]) -> Result<String> {
+    if idx.is_empty() && !service_file().exists() && std::env::var_os("SEATWISE_DATA").is_some() {
+        use sha2::{Digest as _, Sha256};
+        let seed = format!(
+            "{} {} {:?}",
+            vault_dir().display(),
+            std::process::id(),
+            std::time::SystemTime::now()
+        );
+        let own: String = Sha256::digest(seed)
+            .iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        store::write_json(&service_file(), &format!("{SERVICE}-{own}"))?;
+    }
+    service()
+}
+
+/// Whose values the seats' and scopes' are: the config they were set with, by account. Several configs can use one data
+/// folder, each with a seat of the same name.
+fn owners_file() -> PathBuf {
+    vault_dir().join("owners.json")
+}
+
+fn owners() -> Result<BTreeMap<String, String>> {
+    Ok(store::read_json(&owners_file())?.unwrap_or_default())
+}
+
+fn this_config() -> String {
+    crate::folders::key_string(&paths::config_file())
+}
+
+/// The keychain prints a value with anything but plain characters in it as hex, which can't be told from a value that
+/// is hex. So such a value is kept as hex of our own, marked.
+const HEX: &str = "seatwise-hex:";
+
+fn packed(value: &str) -> String {
+    if value.bytes().all(|b| (0x20..0x7f).contains(&b)) && !value.starts_with(HEX) {
+        return value.into();
+    }
+    let hex: String = value.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("{HEX}{hex}")
+}
+
+fn unpacked(kept: &str) -> Result<String> {
+    let Some(hex) = kept.strip_prefix(HEX) else {
+        return Ok(kept.into());
+    };
+    let bytes: Option<Vec<u8>> = hex
+        .as_bytes()
+        .chunks(2)
+        .map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok())
+        .collect();
+    bytes
+        .and_then(|b| String::from_utf8(b).ok())
+        .context("a value in the keychain is damaged")
 }
 
 /// Which values exist (names only, never values), so the screen can say "own", "shared" or "missing" without
@@ -662,11 +763,38 @@ fn write_file_store(map: &BTreeMap<String, String>) -> Result<()> {
 pub fn store(name: &str, seat: Option<&str>, value: &str) -> Result<()> {
     let acct = account(name, seat);
     let _held = store::lock(&index_file())?;
-    // Read first: a value must not be stored that the index then cannot name.
     let mut idx = index()?;
+    let service = if keychain() {
+        service_to_write(&idx)?
+    } else {
+        String::new()
+    };
+    // In the index before it is stored: stopped in between, the value is said to be missing. The other way round the
+    // shared one would be used in its place, and nothing would know of the stored one.
+    let new = !idx.contains(&acct);
+    if new {
+        idx.push(acct.clone());
+        save_index(idx.clone())?;
+    }
+    let stored = put(&service, &acct, value);
+    if stored.is_err() && new {
+        idx.retain(|a| *a != acct);
+        save_index(idx)?;
+    }
+    stored?;
+    // After the value: one that couldn't be written over stays its config's.
+    if seat.is_some() {
+        let mut owners = owners()?;
+        owners.insert(acct.clone(), this_config());
+        store::write_json(&owners_file(), &owners)?;
+    }
+    Ok(())
+}
+
+fn put(service: &str, acct: &str, value: &str) -> Result<()> {
     if keychain() {
         // Through stdin and as hex, so the value is never on a command line.
-        let hex: String = value.bytes().map(|b| format!("{b:02x}")).collect();
+        let hex: String = packed(value).bytes().map(|b| format!("{b:02x}")).collect();
         let mut child = std::process::Command::new("/usr/bin/security")
             .arg("-i")
             .stdin(std::process::Stdio::piped())
@@ -679,7 +807,7 @@ pub fn store(name: &str, seat: Option<&str>, value: &str) -> Result<()> {
             let mut stdin = child.stdin.take().context("security's input")?;
             writeln!(
                 stdin,
-                "add-generic-password -U -s {SERVICE} -a {acct} -X {hex}"
+                "add-generic-password -U -s {service} -a {acct} -X {hex}"
             )?;
         }
         let out = child.wait_with_output()?;
@@ -691,31 +819,50 @@ pub fn store(name: &str, seat: Option<&str>, value: &str) -> Result<()> {
         }
     } else {
         let mut map = read_file_store()?;
-        map.insert(acct.clone(), value.into());
+        map.insert(acct.into(), value.into());
         write_file_store(&map)?;
     }
-    idx.push(acct);
-    save_index(idx)
+    Ok(())
 }
 
-/// A secret's value, read only where it is used (a connector starting, an exported variable).
+/// A secret's value, read only where it is used (a connector starting, an exported variable). One that is on record but
+/// not in its store is an error: another value must not take its place unsaid.
 fn fetch(name: &str, seat: Option<&str>) -> Result<Option<String>> {
     let acct = account(name, seat);
     if !index()?.contains(&acct) {
         return Ok(None);
     }
+    let gone = || {
+        let of = seat.map_or_else(|| "the shared".to_string(), |s| format!("{s}'s"));
+        let flag = seat.map_or_else(String::new, |s| format!(" --seat {s}"));
+        UserError::new(format!("{of} value of {name} is on record, but {} doesn't have it", if keychain() { "the keychain" } else { "seatwise's own file" }))
+            .resolution(format!(
+                "Set it again (seat vault set {name}{flag}), or do without it (seat vault unset {name}{flag}). A value \
+                 set with SEATWISE_NO_KEYCHAIN is only found with it, and the other way round"
+            ))
+    };
     if !keychain() {
-        return Ok(read_file_store()?.get(&acct).cloned());
+        return match read_file_store()?.remove(&acct) {
+            Some(v) => Ok(Some(v)),
+            None => Err(gone().into()),
+        };
     }
     let out = std::process::Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-s", SERVICE, "-a", &acct, "-w"])
+        .args([
+            "find-generic-password",
+            "-s",
+            &service()?,
+            "-a",
+            &acct,
+            "-w",
+        ])
         .output()
         .context("running security")?;
     if out.status.success() {
         let value = String::from_utf8_lossy(&out.stdout);
-        Ok(Some(value.trim_end_matches('\n').to_string()))
+        unpacked(value.trim_end_matches('\n')).map(Some)
     } else if out.status.code() == Some(NOT_IN_KEYCHAIN) {
-        Ok(None)
+        Err(gone().into())
     } else {
         bail!(
             "the keychain didn't give the value of {name}: {}",
@@ -739,7 +886,7 @@ pub fn forget(name: &str, seat: Option<&str>) -> Result<bool> {
     }
     if keychain() {
         let out = std::process::Command::new("/usr/bin/security")
-            .args(["delete-generic-password", "-s", SERVICE, "-a", &acct])
+            .args(["delete-generic-password", "-s", &service()?, "-a", &acct])
             .stdout(std::process::Stdio::null())
             .output()
             .context("running security")?;
@@ -757,25 +904,75 @@ pub fn forget(name: &str, seat: Option<&str>) -> Result<bool> {
     }
     idx.retain(|a| *a != acct);
     save_index(idx)?;
+    let mut owners = owners()?;
+    if owners.remove(&acct).is_some() {
+        store::write_json(&owners_file(), &owners)?;
+    }
     Ok(true)
 }
 
-/// The secrets with a value held by one of `holders` (seats, or scope references), each with its holder.
-pub fn secrets_of(holders: &[String]) -> Result<Vec<(String, String)>> {
-    Ok(index()?
-        .iter()
-        .filter_map(|a| a.split_once('@'))
-        .filter(|(_, h)| holders.iter().any(|x| x == h))
-        .map(|(n, h)| (n.to_string(), h.to_string()))
-        .collect())
+/// Which config a stored value was set with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Whose {
+    ThisConfig,
+    AnotherConfig,
+    /// Stored before seatwise kept that.
+    Unknown,
 }
 
-/// Drop every secret value one of `holders` has: a seat that comes later under the same name is another one.
-pub fn forget_all(holders: &[String]) -> Result<()> {
-    for (name, holder) in secrets_of(holders)? {
-        forget(&name, Some(&holder))?;
+/// A stored value of a secret, by its holder (a seat, or a scope reference).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Held {
+    pub name: String,
+    pub holder: String,
+    pub whose: Whose,
+}
+
+/// The names in `held`, each once, for a person.
+pub fn names<'a>(held: impl IntoIterator<Item = &'a Held>) -> String {
+    let names: std::collections::BTreeSet<&str> =
+        held.into_iter().map(|h| h.name.as_str()).collect();
+    names.into_iter().collect::<Vec<_>>().join(", ")
+}
+
+/// The secrets with a value held by one of `holders` (seats, or scope references).
+pub fn secrets_of(holders: &[String]) -> Result<Vec<Held>> {
+    let (owners, here) = (owners()?, this_config());
+    let mut out: Vec<Held> = index()?
+        .iter()
+        .filter_map(|a| a.split_once('@').map(|(n, h)| (a, n, h)))
+        .filter(|(_, _, h)| holders.iter().any(|x| x == h))
+        .map(|(a, n, h)| Held {
+            name: n.into(),
+            holder: h.into(),
+            whose: match owners.get(a) {
+                Some(o) if *o == here => Whose::ThisConfig,
+                Some(_) => Whose::AnotherConfig,
+                None => Whose::Unknown,
+            },
+        })
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// Drop these values, all of them that can be. An error names the ones still stored.
+pub fn forget_all(held: &[Held]) -> Result<()> {
+    let mut left = Vec::new();
+    let mut why = String::new();
+    for h in held {
+        if let Err(e) = forget(&h.name, Some(&h.holder)) {
+            left.push(h);
+            why = format!("{e:#}");
+        }
     }
-    Ok(())
+    if left.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "values of secrets are still stored: {} ({why})",
+        names(left)
+    )
 }
 
 /// Where a seat's value of an entry comes from.
@@ -1150,6 +1347,44 @@ pub fn wired_url(cfg: &Config, e: &Entry, seat: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_comes_back_from_the_keychain_as_it_went_in() {
+        for v in [
+            "plain",
+            "a\tb",
+            "é",
+            "line\nline\n",
+            "6869",
+            "seatwise-hex:6869",
+            "",
+        ] {
+            let kept = packed(v);
+            assert!(kept.bytes().all(|b| (0x20..0x7f).contains(&b)), "{kept}");
+            assert_eq!(unpacked(&kept).unwrap(), v);
+        }
+        assert_eq!(packed("plain"), "plain");
+        assert!(unpacked("seatwise-hex:6").is_ok() && unpacked("seatwise-hex:zz").is_err());
+    }
+
+    #[test]
+    fn secrets_on_their_way_into_a_project_lie_where_git_ignores_them() {
+        let t = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(t.path()).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(root.join(".gitignore"), ".env.local\n").unwrap();
+        let at = staging(&root).unwrap();
+        assert!(at.starts_with(root.join(".git")), "{}", at.display());
+        std::fs::write(root.join(".gitignore"), ".env*\n").unwrap();
+        assert_eq!(staging(&root).unwrap(), root.join(STAGED));
+    }
 
     #[test]
     fn references_are_found_and_placeholders_filled_for_granted_seats() {

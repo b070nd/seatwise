@@ -479,7 +479,7 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 Level::Info,
                 format!(
                     "folder {} isn't there now. If it is gone for good: `seat unlink --missing` removes such entries, \
-                     with their vault values",
+                     with the values set for them in the config (a secret stays where it is stored)",
                     f.path
                 ),
             )),

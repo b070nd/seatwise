@@ -534,11 +534,10 @@ fn copy_new(from: &Path, to: &Path) -> Result<()> {
 
 /// Put a finished copy in its place, never in the place of a file that appeared meanwhile.
 fn publish(staged: &Path, to: &Path) -> Result<()> {
-    // A link, unlike a rename, refuses an existing file. Where there are no hard links, a new file does too.
-    match std::fs::hard_link(staged, to) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(there_already(to)),
-        Err(_) => copy_new(staged, to),
+    if store::put_new(staged, to).with_context(|| format!("writing {}", to.display()))? {
+        Ok(())
+    } else {
+        Err(there_already(to))
     }
 }
 
@@ -642,11 +641,23 @@ pub fn move_to(cfg: &Config, id: &str, from: Option<&str>, to: &str, force: bool
         let published =
             store::write_json(&record, &list).and_then(|()| publish(&staged, &target_transcript));
         if let Err(e) = published {
-            if !extras.is_empty() {
-                let _ = std::fs::remove_dir_all(&target_beside);
+            let mut left = Vec::new();
+            if !extras.is_empty()
+                && let Err(e) = std::fs::remove_dir_all(&target_beside)
+            {
+                left.push(format!("{} is still there ({e})", target_beside.display()));
             }
-            let _ = store::write_json(&record, &before);
-            return Err(e);
+            if let Err(e) = store::write_json(&record, &before) {
+                left.push(format!("the move is still on record ({e:#})"));
+            }
+            return Err(if left.is_empty() {
+                e
+            } else {
+                e.context(format!(
+                    "the move couldn't be taken back whole: {}",
+                    left.join("; ")
+                ))
+            });
         }
         Ok((worked, overridden))
     })();

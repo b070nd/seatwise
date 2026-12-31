@@ -658,6 +658,7 @@ pub fn task_new(cfg: &Config, caller: &Caller, t: NewTask) -> Result<Task> {
         remote: None,
         board: None,
         step_due: false,
+        asked: false,
         at: now,
         updated: now,
     };
@@ -916,15 +917,20 @@ fn finish(cfg: &Config, caller: &Caller, mut task: Task, result: &str, ok: bool)
             remote: None,
             board: None,
             step_due: false,
+            asked: false,
             at: now,
             updated: now,
         };
-        // Made before, by a call that was cut off before it could say so.
-        let made = resumed
-            && board::tasks(cfg)?
-                .iter()
-                .any(|t| t.parent.as_ref() == Some(id));
+        // Put on record before, by a call that was cut off before it could say so. Kuayle may lack it still.
+        let before = match resumed {
+            true => board::tasks(cfg)?
+                .into_iter()
+                .find(|t| t.parent.as_ref() == Some(id)),
+            false => None,
+        };
+        let made = before.as_ref().is_some_and(|t| !t.asked);
         if !made {
+            let step = before.unwrap_or(step);
             board::save_task(cfg, &step).with_context(|| {
                 format!(
                     "task {id} is done and its result is saved, but the next step isn't on the board: finish it again"

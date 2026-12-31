@@ -163,20 +163,15 @@ impl Plan {
 #[derive(Debug, Default)]
 pub struct Leftovers {
     name: String,
-    secrets: Vec<String>,
+    secrets: Vec<crate::vault::Held>,
     mail: bool,
     handoffs: Vec<String>,
 }
 
 pub fn leftovers(name: &str) -> Result<Leftovers> {
-    let mut secrets: Vec<String> = crate::vault::secrets_of(&[name.to_string()])?
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
-    secrets.sort();
     Ok(Leftovers {
         name: name.into(),
-        secrets,
+        secrets: crate::vault::secrets_of(&[name.to_string()])?,
         mail: crate::board::has_mail(name)?,
         handoffs: crate::handoff::ids_of(name)?,
     })
@@ -187,10 +182,21 @@ impl Leftovers {
         self.secrets.is_empty() && !self.mail && self.handoffs.is_empty()
     }
 
+    /// The secrets that were set with another config on the same data folder: they aren't left over, that config has
+    /// a seat of the name (or had one). Not this one's to give away or delete.
+    pub fn of_another_config(&self) -> Option<String> {
+        let theirs: Vec<_> = self
+            .secrets
+            .iter()
+            .filter(|h| h.whose == crate::vault::Whose::AnotherConfig)
+            .collect();
+        (!theirs.is_empty()).then(|| crate::vault::names(theirs))
+    }
+
     pub fn text(&self) -> String {
         let mut out = Vec::new();
         if !self.secrets.is_empty() {
-            out.push(format!("secrets ({})", self.secrets.join(", ")));
+            out.push(format!("secrets ({})", crate::vault::names(&self.secrets)));
         }
         if self.mail {
             out.push("team mail".into());
@@ -202,7 +208,7 @@ impl Leftovers {
     }
 
     pub fn drop_all(&self) -> Result<()> {
-        crate::vault::forget_all(std::slice::from_ref(&self.name))?;
+        crate::vault::forget_all(&self.secrets)?;
         crate::board::drop_mail(&self.name)?;
         for id in &self.handoffs {
             crate::handoff::delete(id)?;

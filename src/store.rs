@@ -106,18 +106,67 @@ fn parent(path: &Path) -> Result<&Path> {
 }
 
 fn replace(path: &Path, data: &[u8], private: bool) -> Result<()> {
+    let tmp = beside(&target(path))?;
+    replace_from(path, data, private, &tmp)
+}
+
+/// [`write_private`] with the unfinished file at `staged`, on the same drive, instead of next to `path`. One writer at a
+/// time: what an earlier one left there is replaced.
+pub fn write_private_from(path: &Path, data: impl AsRef<[u8]>, staged: &Path) -> Result<()> {
+    if there(staged)? {
+        fs::remove_file(staged).with_context(|| format!("removing {}", staged.display()))?;
+    }
+    replace_from(path, data.as_ref(), true, staged)
+}
+
+/// Write a file that isn't there yet, whole at once. False, with nothing written, when there is one by now.
+pub fn write_new(path: &Path, data: impl AsRef<[u8]>) -> Result<bool> {
+    let tmp = beside(path)?;
+    write(&tmp, data)?;
+    let put = put_new(&tmp, path);
+    let _ = fs::remove_file(&tmp);
+    put.with_context(|| format!("writing {}", path.display()))
+}
+
+/// Give the file `from` the name `to` as well, unless that is taken (false).
+pub fn put_new(from: &Path, to: &Path) -> std::io::Result<bool> {
+    // A link, unlike a rename, refuses an existing file. Where there are no hard links, a new file does too.
+    let copied = || -> std::io::Result<()> {
+        let mut new = fs::File::create_new(to)?;
+        let copy = fs::File::open(from).and_then(|mut f| std::io::copy(&mut f, &mut new));
+        if copy.is_err() {
+            let _ = fs::remove_file(to);
+        }
+        copy.map(|_| ())
+    };
+    let done = match fs::hard_link(from, to) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => copied(),
+        r => r,
+    };
+    match done {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// A name of its own next to `path` for the file while it is written.
+fn beside(path: &Path) -> Result<PathBuf> {
     static COUNT: AtomicU64 = AtomicU64::new(0);
-    let path = target(path);
-    let dir = parent(&path)?;
+    let dir = parent(path)?;
     let name = path
         .file_name()
         .ok_or_else(|| anyhow!("{} is not a file", path.display()))?;
-    let tmp = dir.join(format!(
+    Ok(dir.join(format!(
         ".{}.{}.{}.tmp",
         name.to_string_lossy(),
         std::process::id(),
         COUNT.fetch_add(1, Ordering::Relaxed)
-    ));
+    )))
+}
+
+fn replace_from(path: &Path, data: &[u8], private: bool, tmp: &Path) -> Result<()> {
+    let path = target(path);
     let written = (|| -> std::io::Result<()> {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -125,7 +174,7 @@ fn replace(path: &Path, data: &[u8], private: bool) -> Result<()> {
         if private {
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         }
-        let mut file = options.open(&tmp)?;
+        let mut file = options.open(tmp)?;
         if !private && let Ok(old) = fs::metadata(&path) {
             // A rename would go straight through the protection someone put on the file.
             if old.permissions().readonly() {
@@ -136,10 +185,10 @@ fn replace(path: &Path, data: &[u8], private: bool) -> Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, &path)
+        fs::rename(tmp, &path)
     })();
     if written.is_err() {
-        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(tmp);
     }
     written.with_context(|| format!("writing {}", path.display()))
 }
@@ -209,6 +258,16 @@ fn lock_file(path: &Path) -> Result<(PathBuf, fs::File)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_file_never_goes_over_one_that_came_meanwhile() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("settings.json");
+        assert!(write_new(&file, "mine").unwrap());
+        assert!(!write_new(&file, "again").unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+        assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn only_a_missing_file_reads_as_nothing() {

@@ -248,7 +248,7 @@ token = "KUAYLE_TOKEN"        # a vault secret: seat vault add KUAYLE_TOKEN, the
 ```
 
 - **The token** is a Kuayle personal access token (Settings, API Tokens) with `teams:read`, `issues:read`,
-  `issue:create`, `issue:update`, `labels:read` and `label:manage`. It is a vault secret, sent only to `url`,
+  `issue:create`, `issue:update`, `comments:read`, `labels:read` and `label:manage`. It is a vault secret, sent only to `url`,
   which has to be `https://` unless the server is on this computer (`localhost`).
 - **What maps to what.** Open is an unstarted issue, claimed a started one, done completed, cancelled cancelled, and
   failed cancelled with the label `failed`. The address is the label `to:<seat, role or #topic>`, the seat that has
@@ -364,7 +364,12 @@ values = { "#k7m2" = "eu-central-1" }
   Outside every project, a seat's scratch workspace included, it refuses and writes nothing. It refreshes its own
   file only: one it didn't write, or that was changed since, stays unless you say `--force` (not from an agent
   session), and so do pulled secrets when `--all` is missing. A link is never written through.
-  `--all` adds the secrets in plain text, so it is refused unless git ignores the file, and from an agent session.
+  `--all` adds the secrets in plain text, so it is refused unless git ignores the file, and from an agent session. They
+  are written to a file in the repository's git folder first, so a pull that is killed leaves nothing git could pick up.
+- **A value on record that its store no longer has** stops what needs it, and says so: the shared value isn't used in its
+  place. Set it again, or unset it to do without.
+- **Several configs on one data folder** (`SEATWISE_CONFIG`) share the vault, mail and handoffs, by the seats' names.
+  seatwise records which config a seat's or scope's secret was set with, and `seat remove` deletes only its own config's.
 
 ## Limits of teams
 

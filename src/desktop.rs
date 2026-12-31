@@ -713,6 +713,20 @@ pub fn quit(cfg: &Config, seat: &Seat) -> Result<Vec<String>> {
     let Some(i) = instance_of(seat, &running) else {
         return Ok(vec![format!("seat '{}' desktop isn't running", seat.name)]);
     };
+    if let Some(other) = shares_data(cfg, seat)
+        && i.seat.as_deref() != Some(&seat.name)
+    {
+        bail!(
+            crate::error::UserError::new(format!(
+                "seats '{}' and '{}' share a desktop data folder, so the app running on it ({}) may be '{}'s",
+                seat.name,
+                other.name,
+                i.label(),
+                other.name
+            ))
+            .resolution("Quit it in the app itself, then give each seat a folder of its own")
+        );
+    }
     let label = i.label();
     quit_pid(cfg, i.pid, &label, &format!("seat '{}' desktop", seat.name))?;
     Ok(vec![format!("quit seat '{}' desktop ({label})", seat.name)])

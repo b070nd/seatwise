@@ -27,15 +27,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `seat doctor --fix` no longer removes folder entries. A drive that isn't plugged in looks like a deleted folder, and
   the folder's owner and vault values went with the entry. It says which are gone; `seat unlink --missing` removes them.
-- `seat remove` deletes the seat's own secrets where they are stored, and says which. `seat add` stops when an earlier
+- `seat remove` deletes the seat's own secrets where they are stored, and says which. A secret set with another config
+  on the same data folder, or before seatwise recorded that, stays and is named. It exits with 1 when one couldn't be
+  deleted. `seat add` stops when an earlier
   seat of that name left secrets, team mail or handoffs, until you say `--leftovers keep` or `--leftovers drop`. A new
   seat used to get them without a word.
 - `[tasks] url` has to be `https://`, unless the Kuayle server is on this computer: the token went out unencrypted.
 - `seat desktop` doesn't open a seat whose desktop data folder another seat uses too, and `seat doctor` reports it:
-  the two would share one login.
+  the two would share one login. `seat desktop --quit` doesn't quit an app there that may be the other seat's.
+- A secret that is on record but missing from the keychain (or the vault's file) is an error. The shared value was used
+  in its place without a word.
+- With Kuayle, the token also needs `comments:read`, to see whether a result got through when the answer didn't.
 
 ### Fixed
 
+- `seat vault pull --all`, killed halfway, could leave the secrets in a file next to `.env.local` that git doesn't ignore,
+  and a `GIT_DIR` in the environment made it ask another repository whether `.env.local` is ignored.
+- The keychain gave back a secret with a tab, a line break or an accented letter in it as hex. Such secrets have to be set
+  again. (Read from Apple's source; not tried with a real keychain.)
+- Data folders set with `SEATWISE_DATA` shared their keychain items. A new one now has its own.
+- A link in the shared folder could bring a seat the file of another one, and `seat add --from` the login of the seat it
+  copies. A project inside a seat's own folder wasn't protected from shared files.
+- After going back from Kuayle to the local board, Kuayle's tasks were shown as local ones.
+- A Kuayle issue list that doesn't say whether it goes on, or is very long, was cut off without a word.
 - `seat vault pull` wrote over a `.env.local` that wasn't its own. It now replaces only what it wrote itself, unless you
   say `--force`, and never writes through a link.
 - Shared files and a home repo's skills could be written through a link into another seat's folder, or into a project of
@@ -44,7 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   same organization. With `strict`, such a prompt is now refused, and so is one where the app doesn't say which account
   it is on.
 - With Kuayle, an issue was marked done before its result was posted, so a failure in between lost the result, and a
-  chain could end without its next step. Finishing the task again now goes on from where it stopped.
+  chain could end without its next step. Finishing the task again now goes on from where it stopped, also when Kuayle did it and only its answer was lost.
 - After a change of the Kuayle server, workspace or team, issues with the same number took over the folder and the claims
   of the ones on the board before.
 - `seat team work --worktree` failed every issue that was made in Kuayle.

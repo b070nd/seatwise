@@ -32,7 +32,7 @@ pub struct Tasks {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
     /// The vault secret holding a personal access token (scopes: teams:read, issues:read, issue:create, issue:update,
-    /// labels:read, label:manage).
+    /// comments:read, labels:read, label:manage).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
 }
@@ -105,6 +105,12 @@ impl Issue {
             .find_map(|l| l.name.strip_prefix(prefix).map(str::to_string))
     }
 
+    /// Whether this is the issue the task was put in as.
+    pub fn reads_as(&self, t: &Task) -> bool {
+        same_text(&self.title, &t.title)
+            && same_text(self.description.as_deref().unwrap_or_default(), &t.body)
+    }
+
     fn has(&self, name: &str) -> bool {
         self.labels.iter().any(|l| l.name == name)
     }
@@ -158,12 +164,34 @@ impl Issue {
             remote: None,
             board: None,
             step_due: false,
+            asked: false,
             at: now,
             updated: now,
         };
         self.onto(&mut t);
         t
     }
+}
+
+/// Whether two texts say the same. Kuayle takes Markdown or HTML and sanitizes it, and doesn't say what comes back: so
+/// only letters and digits count, outside anything that looks like a tag.
+fn same_text(a: &str, b: &str) -> bool {
+    fn bare(s: &str) -> String {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(at) = rest.find('<') {
+            out.push_str(&rest[..at]);
+            match rest[at..].find('>') {
+                Some(end) => rest = &rest[at + end + 1..],
+                None => {
+                    rest = &rest[at + 1..];
+                }
+            }
+        }
+        out.push_str(rest);
+        out.chars().filter(|c| c.is_alphanumeric()).collect()
+    }
+    bare(a) == bare(b)
 }
 
 const TO: &str = "to:";
@@ -258,9 +286,15 @@ impl Client {
 
     /// Which board this is: an identifier means something on its own board only.
     pub fn board(&self) -> String {
+        // The server's name has no case; what follows it does.
+        let host = self.base.find("://").map_or(0, |n| n + 3);
+        let path = self.base[host..]
+            .find('/')
+            .map_or(self.base.len(), |n| host + n);
         format!(
-            "{} {} {}",
-            self.base.to_lowercase(),
+            "{}{} {} {}",
+            self.base[..path].to_lowercase(),
+            &self.base[path..],
             self.workspace,
             self.team_key
         )
@@ -281,6 +315,27 @@ impl Client {
     }
 
     fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        let (status, v) = self.send(method, path, body)?;
+        if (200..300).contains(&status) {
+            return Ok(v);
+        }
+        let said = v["error"]["message"].as_str().unwrap_or("").to_string();
+        match status {
+            401 => bail!(
+                UserError::new("Kuayle refused the token (expired or revoked)").resolution(
+                    "Make a new one in Kuayle (Settings, API Tokens) and seat vault set it"
+                )
+            ),
+            403 => bail!(UserError::new(format!(
+                "Kuayle: the token may not {method} {path} ({said}); it needs teams:read, issues:read, issue:create, \
+                 issue:update, comments:read, labels:read and label:manage"
+            ))),
+            _ => bail!("Kuayle answered {status} to {method} {path}: {said}"),
+        }
+    }
+
+    /// A request, and the status and body of the answer to it.
+    fn send(&self, method: &str, path: &str, body: Option<Value>) -> Result<(u16, Value)> {
         let url = self.url(path);
         let auth = format!("Bearer {}", self.token);
         let ua = format!("seatwise/{}", env!("CARGO_PKG_VERSION"));
@@ -323,22 +378,7 @@ impl Client {
             }
             let text = resp.body_mut().read_to_string().unwrap_or_default();
             let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            if (200..300).contains(&status) {
-                return Ok(v);
-            }
-            let said = v["error"]["message"].as_str().unwrap_or("").to_string();
-            match status {
-                401 => bail!(
-                    UserError::new("Kuayle refused the token (expired or revoked)").resolution(
-                        "Make a new one in Kuayle (Settings, API Tokens) and seat vault set it"
-                    )
-                ),
-                403 => bail!(UserError::new(format!(
-                    "Kuayle: the token may not {method} {path} ({said}); it needs teams:read, issues:read, issue:create, \
-                     issue:update, labels:read and label:manage"
-                ))),
-                _ => bail!("Kuayle answered {status} to {method} {path}: {said}"),
-            }
+            return Ok((status, v));
         }
         bail!("Kuayle kept answering 429 (too many requests)")
     }
@@ -405,7 +445,7 @@ impl Client {
     pub fn issues(&self) -> Result<Vec<Issue>> {
         let team = self.team_id()?;
         let mut out = Vec::new();
-        for page in 1..=100 {
+        for page in 1..=1000 {
             let v = self.call(
                 "GET",
                 &format!("/issues?team={team}&page={page}&per_page=100"),
@@ -414,11 +454,13 @@ impl Client {
             let data: Vec<Issue> = serde_json::from_value(v["data"].clone())
                 .context("Kuayle's issue list can't be read")?;
             out.extend(data);
-            if !v["has_more"].as_bool().unwrap_or(false) {
-                break;
+            match v["has_more"].as_bool() {
+                Some(true) => {}
+                Some(false) => return Ok(out),
+                None => bail!("Kuayle's issue list doesn't say whether there is more of it"),
             }
         }
-        Ok(out)
+        bail!("Kuayle's issue list doesn't end: over 100,000 issues")
     }
 
     /// Put a new task in as an issue; its identifier.
@@ -461,6 +503,20 @@ impl Client {
         Ok(())
     }
 
+    /// Whether the issue has this comment. A token that may not read comments can't tell: then no, as a result that is
+    /// there twice is better than one that is missing.
+    pub fn has_comment(&self, id: &str, text: &str) -> Result<bool> {
+        let path = format!("/issues/{id}/comments");
+        if self.send("GET", &path, None)?.0 == 403 {
+            return Ok(false);
+        }
+        let all = self.call("GET", &path, None)?;
+        let all = all.as_array().context("Kuayle's comments can't be read")?;
+        Ok(all
+            .iter()
+            .any(|c| c["body"].as_str().is_some_and(|b| same_text(b, text))))
+    }
+
     pub fn comment(&self, id: &str, text: &str) -> Result<()> {
         self.call(
             "POST",
@@ -468,5 +524,37 @@ impl Client {
             Some(json!({"body": text})),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_text_is_known_in_the_form_a_server_gives_it_back() {
+        assert!(same_text(
+            "done (b): **x** in\nout/",
+            "<p>done (b): <strong>x</strong> in<br>out/</p>"
+        ));
+        assert!(!same_text("done (b): x", "failed (b): x"));
+        assert!(same_text("a < b", "a < b"));
+    }
+
+    #[test]
+    fn a_board_is_told_apart_by_the_case_of_its_path_but_not_of_its_server() {
+        let board = |base: &str| {
+            Client {
+                base: base.into(),
+                workspace: "w".into(),
+                team_key: "SW".into(),
+                token: String::new(),
+                agent: ureq::Agent::new_with_defaults(),
+            }
+            .board()
+        };
+        assert_eq!(board("https://K.example/a"), board("https://k.example/a"));
+        assert_ne!(board("https://k.example/A"), board("https://k.example/a"));
+        assert_eq!(board("https://K.example"), board("https://k.example"));
     }
 }

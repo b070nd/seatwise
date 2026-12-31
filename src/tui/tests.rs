@@ -627,6 +627,7 @@ fn task(id: &str, status: crate::board::Status) -> crate::board::Task {
         remote: None,
         board: None,
         step_due: false,
+        asked: false,
         at: 1,
         updated: 1,
     }

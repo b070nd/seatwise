@@ -191,6 +191,15 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             // Only the name ties these to a seat, and an earlier one may have been another account's.
             let left = seatwise::remove::leftovers(&name)?;
             let taken = Config::load().is_ok_and(|c| c.seat_named(&name).is_ok());
+            if !taken && let Some(theirs) = left.of_another_config() {
+                bail!(
+                    seatwise::error::UserError::new(format!(
+                        "a seat '{name}' of another config that uses the same data folder has secrets ({theirs}), which \
+                         a new seat of that name would get"
+                    ))
+                    .resolution("Take another name")
+                );
+            }
             if !left.is_empty() && !taken && leftovers.is_none() {
                 bail!(
                     seatwise::error::UserError::new(format!(
@@ -217,16 +226,21 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     Some(f) => Some(cfg.seat_named(f)?.clone()),
                     None => None,
                 };
+                if let Some(src) = &source {
+                    share::check_setup(&cfg, src, &name)?;
+                }
+                // Once the seat is known to be one that can be added, and before it is there: it must never start
+                // with what should be gone.
+                if !left.is_empty() && leftovers.as_deref() == Some("drop") {
+                    left.drop_all().context(
+                        "nothing was added: what the earlier seat left couldn't all be deleted",
+                    )?;
+                    outln!("deleted from the earlier seat '{name}': {}", left.text());
+                }
                 Ok((cfg, source))
             })?;
-            // After the config: a seat that is refused must not have cost anything.
-            if !left.is_empty() {
-                if leftovers.as_deref() == Some("drop") {
-                    left.drop_all()?;
-                    outln!("deleted from the earlier seat '{name}': {}", left.text());
-                } else {
-                    outln!("kept from the earlier seat '{name}': {}", left.text());
-                }
+            if !left.is_empty() && leftovers.as_deref() != Some("drop") {
+                outln!("kept from the earlier seat '{name}': {}", left.text());
             }
             let seat = cfg.seat(&name).expect("just added");
             std::fs::create_dir_all(seat.config_dir())?;
@@ -290,16 +304,23 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 outln!("{line}");
             }
             let holders = seatwise::remove::holders_gone(&cfg, &plan, &seat)?;
-            let mut secrets: Vec<String> = seatwise::vault::secrets_of(&holders)?
-                .into_iter()
-                .map(|(n, _)| n)
-                .collect();
-            secrets.sort();
-            secrets.dedup();
-            if !secrets.is_empty() {
+            let held = seatwise::vault::secrets_of(&holders)?;
+            let (gone, stay): (Vec<_>, Vec<_>) = held
+                .iter()
+                .cloned()
+                .partition(|h| h.whose == seatwise::vault::Whose::ThisConfig);
+            if !gone.is_empty() {
                 outln!(
-                    "  deleted: its own values of secrets: {} (cannot be undone)",
-                    secrets.join(", ")
+                    "  to be deleted: its own values of secrets: {} (cannot be undone)",
+                    seatwise::vault::names(&gone)
+                );
+            }
+            if !stay.is_empty() {
+                outln!(
+                    "  kept: values of secrets not known to be this config's seat's: {} (`seat vault unset <name> \
+                     --seat {}` before the removal deletes one; later `seat add` asks about them)",
+                    seatwise::vault::names(&stay),
+                    seat.name
                 );
             }
             if !dry_run {
@@ -351,6 +372,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     return Ok(0);
                 }
             }
+            let mut failed = false;
             let ((), settled) = seatwise::intent::transact_then(
                 &seatwise::intent::Ctx {
                     exe: &exe,
@@ -360,6 +382,14 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     // The question may have waited long. From here on, `save` refuses a config that changed.
                     let now = file.config()?;
                     plan.still_holds(&now)?;
+                    if seatwise::vault::secrets_of(&holders)? != held {
+                        bail!(
+                            seatwise::error::UserError::new(
+                                "its secrets changed meanwhile, so nothing was removed"
+                            )
+                            .resolution("Run it again: it shows what removing the seat means now")
+                        );
+                    }
                     if !yes {
                         not_in_use(&now)?;
                     }
@@ -373,8 +403,12 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     if let Err(e) = seatwise::desktop::login::forget(&seat.name) {
                         outln!("{e:#}");
                     }
-                    if let Err(e) = seatwise::vault::forget_all(&holders) {
-                        outln!("its values of secrets are still stored: {e:#}");
+                    if let Err(e) = seatwise::vault::forget_all(&gone) {
+                        errln!(
+                            "seat: the seat is gone, but its {e:#}; `seat add {}` asks about them",
+                            seat.name
+                        );
+                        failed = true;
                     }
                     if !purge || plan.default_location {
                         for note in seatwise::remove::detach(after, &seat, &exe) {
@@ -395,7 +429,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             if !plan.commands.is_empty() {
                 outln!("its commands are gone from new shells ({})", reload_hint());
             }
-            Ok(0)
+            Ok(i32::from(failed))
         }
         Cmd::Clean {
             apply,

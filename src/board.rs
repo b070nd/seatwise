@@ -4,7 +4,7 @@
 //! No server.
 
 use crate::{paths, store};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -278,6 +278,10 @@ pub struct Task {
     /// Done, with the chain's next step not on the board yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub step_due: bool,
+    /// Kuayle was asked for the issue (no `remote` yet) or to take the result, and its answer isn't on record: it may
+    /// have done it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
     pub at: u64,
     pub updated: u64,
 }
@@ -380,39 +384,54 @@ pub fn save_task(cfg: &crate::config::Config, t: &Task) -> Result<()> {
     let record = task_file(&t.id);
     let mut before: Option<Task> = store::read_json(&record)?;
     t.board = Some(k.board());
-    // Each thing Kuayle took is on record before the next is asked of it: whatever fails, asking again goes on from
-    // there, and doesn't do it twice.
+    t.asked = false;
+    // Each thing asked of Kuayle is on record before, and as done after: whatever fails, or if its answer is lost,
+    // asking again goes on from there and doesn't do it twice.
     let id = match &t.remote {
         Some(id) => id.clone(),
         None => {
             let mut first = before.take().unwrap_or_else(|| t.clone());
-            let id = k.create(&first)?;
-            first.remote = Some(id.clone());
             first.board = t.board.clone();
+            first.asked = true;
+            store::write_json(&record, &first)?;
+            let id = k.create(&first).with_context(|| {
+                format!(
+                    "task {} is on record here, but whether Kuayle has it isn't known; don't add it again: \
+                     the seat that takes it puts it there if it is missing",
+                    t.id
+                )
+            })?;
+            first.remote = Some(id.clone());
+            first.asked = false;
             store::write_json(&record, &first)?;
             t.remote = Some(id.clone());
             before = Some(first);
             id
         }
     };
-    let finished = matches!(t.status, Status::Done | Status::Failed);
-    if finished
-        && let Some(r) = t.result.as_deref().filter(|r| !r.is_empty())
-        && before.as_ref().and_then(|b| b.result.as_deref()) != Some(r)
-    {
-        k.comment(
-            &id,
-            &format!(
+    if matches!(t.status, Status::Done | Status::Failed) {
+        let mut told = before.unwrap_or_else(|| t.clone());
+        told.remote = t.remote.clone();
+        told.board = t.board.clone();
+        if let Some(r) = t.result.as_deref().filter(|r| !r.is_empty())
+            && told.result.as_deref() != Some(r)
+        {
+            let text = format!(
                 "{} ({}): {r}",
                 t.status.as_str(),
                 t.owner.as_deref().unwrap_or("?")
-            ),
-        )?;
-        // The status last: an issue that is finished can't be finished again to add the result.
-        let mut told = before.unwrap_or_else(|| t.clone());
+            );
+            if !(told.asked && k.has_comment(&id, &text)?) {
+                told.asked = true;
+                store::write_json(&record, &told)?;
+                k.comment(&id, &text)?;
+            }
+        }
+        // The status last: an issue that is finished can't be finished again to add the result. What is left to do
+        // after it is on record before.
+        told.asked = false;
         told.result = t.result.clone();
-        told.remote = t.remote.clone();
-        told.board = t.board.clone();
+        told.step_due = t.step_due;
         store::write_json(&record, &told)?;
     }
     let issue = k.issues()?.into_iter().find(|i| i.identifier == id);
@@ -438,7 +457,7 @@ pub fn task(cfg: &crate::config::Config, id: &str) -> Option<Task> {
 /// [`task`] that says so when the record is there but can't be read, or Kuayle can't be asked.
 pub fn read_task(cfg: &crate::config::Config, id: &str) -> Result<Option<Task>> {
     if remote(cfg)?.is_none() {
-        return store::read_json(&task_file(id));
+        return Ok(store::read_json(&task_file(id))?.filter(of_this_board));
     }
     let mut all = tasks(cfg)?;
     // By its own id, else by what people call the issue.
@@ -449,12 +468,17 @@ pub fn read_task(cfg: &crate::config::Config, id: &str) -> Result<Option<Task>> 
     Ok(at.map(|n| all.swap_remove(n)))
 }
 
+/// Whether a record is of seatwise's own board, not what this computer knows of an issue in Kuayle.
+fn of_this_board(t: &Task) -> bool {
+    t.remote.is_none() && t.board.is_none()
+}
+
 /// Every task. With Kuayle, its issues are the tasks (what this computer knows of each laid under them); one deleted
 /// there is gone, and Kuayle out of reach is an error, never an empty board.
 pub fn tasks(cfg: &crate::config::Config) -> Result<Vec<Task>> {
     let local: Vec<Task> = list(&tasks_dir());
     let Some(k) = remote(cfg)? else {
-        return Ok(local);
+        return Ok(local.into_iter().filter(of_this_board).collect());
     };
     // An identifier means something on its own board only. (A record from before boards were noted counts as this one's.)
     let board = k.board();
@@ -462,7 +486,24 @@ pub fn tasks(cfg: &crate::config::Config) -> Result<Vec<Task>> {
         .into_iter()
         .partition(|t| t.board.as_ref().is_none_or(|b| *b == board));
     let mut out = Vec::new();
-    for i in k.issues()? {
+    let issues = k.issues()?;
+    // An issue it was asked for and whose answer didn't come: the one that reads the same and is nobody's yet.
+    let known = |local: &[Task], id: &str| {
+        local
+            .iter()
+            .any(|t| t.remote.as_deref() == Some(id) || t.id == id)
+    };
+    for n in 0..local.len() {
+        if local[n].asked
+            && local[n].remote.is_none()
+            && let Some(i) = issues
+                .iter()
+                .find(|i| i.reads_as(&local[n]) && !known(&local, &i.identifier))
+        {
+            local[n].remote = Some(i.identifier.clone());
+        }
+    }
+    for i in issues {
         match local.iter().position(|t| {
             t.remote.as_deref() == Some(i.identifier.as_str()) || t.id == i.identifier
         }) {

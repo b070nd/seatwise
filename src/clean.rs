@@ -933,14 +933,17 @@ pub fn prune_apply(plan: &Prune) -> Result<PathBuf> {
     let to = trash(&plan.file)?;
     // Claude Code may have added a rule in the last moment: then that file goes back.
     if std::fs::read_to_string(&to).ok().as_ref() != Some(&plan.text) {
-        if plan.file.symlink_metadata().is_err() {
-            std::fs::rename(&to, &plan.file)
-                .with_context(|| format!("it is in the trash: {}", paths::contract(&to)))?;
-        }
+        crate::store::put_new(&to, &plan.file)
+            .with_context(|| format!("it is in the trash: {}", paths::contract(&to)))?;
         return Err(changed());
     }
-    if !empty {
-        crate::store::write_json(&plan.file, &json)?;
+    let text = serde_json::to_string_pretty(&json)? + "\n";
+    if !empty && !crate::store::write_new(&plan.file, text)? {
+        // Written anew while the old one went: that one stays.
+        return Err(changed().context(format!(
+            "the file as it was is in the trash: {}",
+            paths::contract(&to)
+        )));
     }
     Ok(to)
 }
