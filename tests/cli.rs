@@ -20252,7 +20252,7 @@ fn a_marketplace_copied_from_another_seat_is_seatwises() {
         let at = &now["extraKnownMarketplaces"]["seatwise"]["source"]["path"];
         assert_eq!(
             at,
-            &p(&e.home.join(".seat-b/seatwise-plugins")),
+            &p(&e.home.join(".seat-b").join("seatwise-plugins")),
             "{recorded}"
         );
     }
