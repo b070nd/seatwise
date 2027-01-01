@@ -18037,6 +18037,13 @@ fn uninstall_leaves_the_seats_and_projects_as_they_were_without_seatwise() {
         assert!(t.contains(said), "{said}: {t}");
     }
     let mut left = tree_of(&e.home, &["config.toml", "data", ".Trash", ".local", &fake]);
+    // Left beside the config where there is no trash, and named.
+    if cfg!(windows) {
+        assert!(
+            left.remove("config.toml.lock").is_none() || t.contains("config.toml.lock"),
+            "{t}"
+        );
+    }
     // Claude Code's own records, as its commands leave them.
     for seat in [".seat-a", ".seat-b"] {
         let state: serde_json::Value =
