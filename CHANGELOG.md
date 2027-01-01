@@ -136,6 +136,11 @@ Tasks and team:
 - A handoff whose `status.json` was missing counted as not started, so finished work could be started again.
 - A connector whose address needs headers was wired into Codex without them. It isn't wired, and `seat doctor` says so.
 
+Security:
+
+- A flaw in a library `seat` uses for desktop notifications on Linux could stop a D-Bus service from answering
+  (RUSTSEC-2026-0752, in `zbus`). `zbus` is now 6.12.0.
+
 Wrong or missing messages:
 
 - `seat check` said "signed in" for a login that had ended. It only looks whether one is stored, and says just that.
