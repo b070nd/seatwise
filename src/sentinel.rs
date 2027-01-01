@@ -1106,6 +1106,46 @@ pub fn unschedule() -> Schedule {
     }
 }
 
+/// The background job, as far as it can be told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    None,
+    Here,
+    /// It runs for another config or data folder.
+    Elsewhere,
+}
+
+pub fn job() -> Result<Job> {
+    let s = unschedule();
+    if cfg!(windows) {
+        let there = std::process::Command::new("schtasks")
+            .args(["/Query", "/TN", "seatwise-sentinel"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .context("running schtasks")?
+            .success();
+        return Ok(if there { Job::Here } else { Job::None });
+    }
+    let mut text = String::new();
+    for (file, _) in &s.files {
+        text.push_str(&crate::store::read_text(file)?.unwrap_or_default());
+    }
+    if text.is_empty() {
+        return Ok(Job::None);
+    }
+    let here = paths::chosen();
+    let elsewhere = ["SEATWISE_CONFIG", "SEATWISE_DATA"].iter().any(|k| {
+        match here.iter().find(|(h, _)| h == k) {
+            None => text.contains(k),
+            Some((_, v)) => ![xml(v), quote::systemd(&format!("{k}={v}"))]
+                .iter()
+                .any(|said| text.contains(said)),
+        }
+    });
+    Ok(if elsewhere { Job::Elsewhere } else { Job::Here })
+}
+
 fn uid() -> String {
     std::process::Command::new("id")
         .arg("-u")
@@ -1116,16 +1156,12 @@ fn uid() -> String {
         .unwrap_or_else(|| "501".into())
 }
 
-/// Write the files (empty text: remove) and run the commands. The first command of an install (unloading an old
-/// job) may fail; the rest may not.
+/// Write the files and run the commands, or run them and remove the files. The first command of an install (unloading
+/// an old job) may fail; the rest may not.
 pub fn carry_out(s: &Schedule, install: bool) -> Result<()> {
-    for (path, text) in &s.files {
-        if text.is_empty() {
-            let _ = std::fs::remove_file(path);
-        } else {
-            std::fs::create_dir_all(path.parent().expect("has parent"))?;
-            crate::store::write(path, text)?;
-        }
+    for (path, text) in s.files.iter().filter(|_| install) {
+        std::fs::create_dir_all(path.parent().expect("has parent"))?;
+        crate::store::write(path, text)?;
     }
     for (i, argv) in s.commands.iter().enumerate() {
         let ok = std::process::Command::new(&argv[0])
@@ -1137,6 +1173,15 @@ pub fn carry_out(s: &Schedule, install: bool) -> Result<()> {
         let may_fail = (install && i == 0 && s.commands.len() > 1) || !install;
         if !ok && !may_fail {
             anyhow::bail!("`{}` failed", argv.join(" "));
+        }
+    }
+    // Last: the system finds the job to stop by its file.
+    for (path, _) in s.files.iter().filter(|_| !install) {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing {}", path.display()));
+            }
+            _ => {}
         }
     }
     Ok(())

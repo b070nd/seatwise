@@ -154,6 +154,7 @@ pub(crate) fn run(cmd: Cmd) -> Result<i32> {
         | Cmd::Init { .. }
         | Cmd::Add { .. }
         | Cmd::Remove { .. }
+        | Cmd::Uninstall { .. }
         | Cmd::Clean { .. }
         | Cmd::Login { .. }
         | Cmd::Pin { .. }

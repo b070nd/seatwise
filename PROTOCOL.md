@@ -137,6 +137,7 @@ states, who moves it, and how it gets out of each one.
 | Callback comments | edited → asked for → given | `comments` |
 | Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged; its secrets deleted, if this config set them → the other seats settled. Mail and handoffs of its name stay until `seat add` asks about them | `edit`, `remove`, `intent::transact_then` |
 | Update from 0.21.1 or before | nothing left from it, or something to do (named by `seat doctor`) → told once at a start (`upgrade.json`) → done, when what it left is gone. It goes by the records, not by a version on record | `upgrade` |
+| Uninstall | shown → every seat's folder, the project presets and the sentinel's job cleaned (a failure stops here, with the config and the records in place, and running it again goes on) → secrets deleted → data folder to the trash → config to the trash, last. The data folder stays while another config has records in it, or while something of the person's lies in it | `uninstall`, `remove::detach` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install --replace-edited` writes over the third | `skills` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
@@ -148,7 +149,7 @@ states, who moves it, and how it gets out of each one.
 
 ### Known holes
 
-Open as of 2026-12-31. Remove a line only with the fix and its test.
+Open as of 2027-01-01. Remove a line only with the fix and its test.
 
 - A claim stays with a session that is open but forgot it. It is reminded on every call (inbox and footer), but that it
   then acts on it has not been seen in a live session; nothing else can tell a forgetful session from a busy one. A claim with no record of its processes stays while any tool
@@ -203,6 +204,12 @@ Open as of 2026-12-31. Remove a line only with the fix and its test.
   Claude Code doesn't expect.
 - `seat remove` killed right after the config is written leaves the seat's hooks (or with `--purge` its folder), and the
   seat can't be named any more: `seat add <name> --config-dir <folder>` takes it back, to remove it again.
+- `seat uninstall` knows another config on the same data folder by the secrets and project presets it has on record
+  there, or when it is the usual one. One without either isn't noticed, and its tasks and mail go to the trash too.
+- `seat uninstall` has run against the real Claude Code in a temporary folder (2027-01-01), not on a setup in use, nor
+  with a real keychain or a real background job.
+- On Windows the sentinel's background job doesn't say which config it runs for: `seat uninstall` removes it whoever
+  made it.
 - `seat team quickstart` looks for a Codex login in `auth.json` only; Codex can also keep it in the system's credential
   store, and such a seat is called not signed in.
 - That the desktop app's account differs from the command line's is read from what the app sets for its sessions

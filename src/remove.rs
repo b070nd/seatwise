@@ -115,7 +115,7 @@ impl Plan {
         list(&mut out, "its shell commands go", &self.commands);
         if !purge || self.default_location {
             out.push(
-                "  seatwise's guard hooks, status line and team tools come out of its folder"
+                "  seatwise's guard hooks, status line, tools, skills and enforced settings come out of its folder"
                     .into(),
             );
         }
@@ -259,15 +259,26 @@ pub fn in_use(cfg: &Config, seat: &Seat) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Take what seatwise put into a removed seat's files out of them again, so its folder keeps working: the guard hooks
+/// Take what seatwise put into a seat's files out of them again, so its folder keeps working without it: the guard hooks
 /// would block every tool call there for a seat the config no longer has, and the team tools could no longer start.
-/// `after` is the config without the seat, `seat` the seat as it was. Run after the config is written; what can't be
-/// taken out is said, with how to do it.
-pub fn detach(after: &Config, seat: &Seat, exe: &Path) -> Vec<String> {
-    let mut notes = Vec::new();
+/// `after` is the config without the seat, `seat` the seat as it was. Values seatwise replaced come back. One step's
+/// failure doesn't stop the others. Safe to repeat.
+pub fn detach(after: &Config, seat: &Seat, exe: &Path) -> crate::intent::Settled {
+    let mut out = crate::intent::Settled::default();
     let file = paths::contract(&seat.hooks_file());
+    // Nothing in this one asks for anything in the seat, so each step takes its own back.
+    let bare = Config {
+        seats: after.seats.clone(),
+        track: after.track.clone(),
+        ..Config::default()
+    };
+    let seat = &Seat {
+        compact: None,
+        sandbox: None,
+        ..seat.clone()
+    };
     let mut taken = Vec::new();
-    let edited = crate::settings::edit(after, seat, false, |settings| {
+    let edited = crate::settings::edit(&bare, seat, false, |settings| {
         let before = settings.clone();
         crate::claude::remove_hooks(settings);
         if *settings != before {
@@ -281,25 +292,42 @@ pub fn detach(after: &Config, seat: &Seat, exe: &Path) -> Vec<String> {
     match edited {
         Ok(_) => {
             for what in taken {
-                notes.push(format!("{what} taken out of {file}"));
+                out.notes.push(format!("{what} taken out of {file}"));
             }
         }
-        Err(e) => notes.push(format!(
+        Err(e) => out.failed.push(format!(
             "seatwise's entries are still in {file} ({e:#}): delete the `hook` commands that name `seat` from it"
         )),
     }
-    match crate::wiring::ensure(after, seat, exe) {
-        Ok(done) => notes.extend(done),
-        Err(e) => notes.push(format!(
-            "its team tools are still wired ({e:#}): remove them with `{} mcp remove`",
+    match crate::wiring::ensure(&bare, seat, exe) {
+        Ok(done) => out.notes.extend(done),
+        Err(e) => out.failed.push(format!(
+            "the team tools of seat '{}' are still wired ({e:#}): remove them with `{} mcp remove`",
+            seat.name,
             seat.agent.binary()
         )),
     }
-    notes
+    let mut step = |what: &str, done: Result<Vec<String>>| match done {
+        Ok(notes) => out.notes.extend(notes),
+        Err(e) => out
+            .failed
+            .push(format!("the {what} of seat '{}' stays: {e:#}", seat.name)),
+    };
+    step(
+        "compaction window",
+        crate::compact::enforce(&bare, seat)
+            .map(|c| c.map(|c| c.note(&file)).into_iter().collect()),
+    );
+    step(
+        "sandbox level",
+        crate::sandbox::enforce(&bare, seat).map(|n| n.into_iter().collect()),
+    );
+    step("skillset", crate::skills::remove(&bare, seat, exe));
+    out
 }
 
 /// Whether `dir`, wherever its links lead, is a folder strictly inside `outer`.
-fn inside(dir: &Path, outer: &Path) -> bool {
+pub(crate) fn inside(dir: &Path, outer: &Path) -> bool {
     let (dir, outer) = (place(dir), place(outer));
     dir.len() > outer.len() && dir.starts_with(&outer)
 }
@@ -310,7 +338,7 @@ fn place(p: &Path) -> Vec<String> {
 }
 
 /// Whether a link inside `dir` is on the way to `path`, as written: deleting `dir` would cut it, wherever it leads.
-fn reached_through(path: &Path, dir: &Path) -> bool {
+pub(crate) fn reached_through(path: &Path, dir: &Path) -> bool {
     let mut at = path.to_path_buf();
     // A link can lead through further links; a circle of them leads nowhere.
     for _ in 0..40 {

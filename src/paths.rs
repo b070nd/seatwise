@@ -103,6 +103,12 @@ pub fn data_dir() -> PathBuf {
     usual_data()
 }
 
+/// The usual config, when it is there, isn't the one in use, and has the same data folder.
+pub fn usual_config_beside() -> Option<PathBuf> {
+    let usual = usual_config();
+    (data_dir() == usual_data() && config_file() != usual && usual.exists()).then_some(usual)
+}
+
 /// Where the data is, likewise.
 fn usual_data() -> PathBuf {
     let base = if cfg!(windows) {

@@ -7,6 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `seat uninstall` takes seatwise off a computer, after showing what that is and asking. What it put into your seats'
+  folders, your projects and the system comes out, its stored secrets are deleted, and its records and config go to the
+  trash. Your logins, chats and projects stay. `--dry-run` only shows it.
+
+### Fixed
+
+- `seat remove` also takes the skills, the enforced compaction window and the sandbox level out of the seat's folder,
+  and puts back the values they replaced. They stayed there before.
+- `seat sentinel uninstall` stops the background job before it deletes the job's file, by which the
+  system finds it. It deleted the file first.
+
 ## [0.22.0] - 2027-01-01
 
 Keeps what belongs to one seat, project or config from reaching another, and asks before it replaces or removes what may

@@ -504,6 +504,106 @@ fn claude(seat: &Seat, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Take the skills out of a seat's files again, with the plugin and its marketplace. A skill someone edited stays, and
+/// is named. `cfg` is the config without the seat. Safe to repeat.
+pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
+    // Codex seats can share the folder: another one still uses them.
+    if seat.agent == Agent::Codex && cfg.seats.iter().any(|s| target(s) == target(seat)) {
+        return Ok(Vec::new());
+    }
+    let mut notes = Vec::new();
+    let root = marketplace_dir(seat);
+    if seat.agent == Agent::Claude {
+        let here = Some(root.to_str().context("the seat's folder isn't text")?);
+        let of_ours = |v: &Value| v["source"]["path"].as_str() == here;
+        let settings = crate::settings::read(&crate::settings::file(seat))?;
+        let known = read_json(&seat.config_dir().join("plugins/known_marketplaces.json"))?;
+        let known = of_ours(&known[MARKETPLACE]);
+        // By its name alone it could be someone else's plugin.
+        if known || of_ours(&settings["extraKnownMarketplaces"][MARKETPLACE]) || root.exists() {
+            let installed = read_json(&installed_file(seat))?;
+            if !installed["plugins"][plugin_id()].is_null() {
+                claude(seat, &["plugin".into(), "uninstall".into(), plugin_id()])?;
+            }
+            if known {
+                let args = ["plugin", "marketplace", "remove", MARKETPLACE];
+                claude(seat, &args.map(String::from))?;
+            }
+        }
+        // What is left of it when Claude Code never registered the plugin.
+        crate::settings::edit(cfg, seat, false, |settings| {
+            let Some(top) = settings.as_object_mut() else {
+                return Ok(());
+            };
+            let mut take = |key: &str, name: &str, ours: &dyn Fn(&Value) -> bool| {
+                let Some(list) = top.get_mut(key).and_then(Value::as_object_mut) else {
+                    return false;
+                };
+                let taken = list.get(name).is_some_and(ours) && list.remove(name).is_some();
+                if list.is_empty() {
+                    top.remove(key);
+                }
+                taken
+            };
+            if take("extraKnownMarketplaces", MARKETPLACE, &of_ours) || root.exists() {
+                take("enabledPlugins", &plugin_id(), &|_| true);
+            }
+            Ok(())
+        })?;
+    }
+    let (removed, kept) = remove_files(&record(), files(seat, exe))?;
+    for (file, _) in files(seat, exe) {
+        // Each folder that is empty by now, up to the seat's own. One that isn't stays.
+        let top = match seat.agent {
+            Agent::Claude => seat.config_dir(),
+            Agent::Codex => target(seat),
+        };
+        for dir in file.ancestors().skip(1).take_while(|d| *d != top) {
+            if std::fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
+    }
+    if removed {
+        notes.push(format!(
+            "skills taken out of {}",
+            paths::contract(&target(seat))
+        ));
+    }
+    notes.extend(kept.iter().chain(&legacy(seat)).map(|f| {
+        format!(
+            "kept: {}, which was edited or isn't known to be seatwise's; delete it if you don't need it",
+            paths::contract(f)
+        )
+    }));
+    Ok(notes)
+}
+
+/// Delete the files that are as seatwise wrote them. Whether any was, and those left.
+fn remove_files(record: &Path, files: Vec<(PathBuf, String)>) -> Result<(bool, Vec<PathBuf>)> {
+    let _lock = crate::store::lock(record)?;
+    let was: BTreeMap<String, String> = crate::store::read_json(record)?.unwrap_or_default();
+    let mut written = was.clone();
+    let (mut removed, mut kept) = (false, Vec::new());
+    for (path, text) in files {
+        let Some(now) = crate::store::read(&path)? else {
+            continue;
+        };
+        let key = path.display().to_string();
+        if now != text.as_bytes() && was.get(&key) != Some(&digest(&now)) {
+            kept.push(path);
+            continue;
+        }
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        written.remove(&key);
+        removed = true;
+    }
+    if written != was {
+        crate::store::write_json(record, &written)?;
+    }
+    Ok((removed, kept))
+}
+
 /// `claude plugin marketplace add` + `claude plugin install`, in the seat's own config folder.
 fn register(seat: &Seat, claude: impl Fn(&Seat, &[String]) -> Result<()>) -> Result<()> {
     let dir = marketplace_dir(seat);

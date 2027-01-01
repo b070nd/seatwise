@@ -17899,3 +17899,460 @@ fn a_refused_share_says_what_to_do() {
     let t = text(&e.seat("", &["list"]).output().unwrap());
     assert!(t.contains("take it out of `share`"), "{t}");
 }
+
+/// Every file below `dir` (not below `but`) with its content, by its path there.
+fn tree_of(dir: &Path, but: &[&str]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(at) = left.pop() {
+        for f in fs::read_dir(&at).unwrap().map(|f| f.unwrap().path()) {
+            let name = p(f.strip_prefix(dir).unwrap()).replace('\\', "/");
+            if but.contains(&name.as_str()) {
+            } else if f.is_dir() {
+                left.push(f);
+            } else {
+                out.insert(name, fs::read(&f).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// Two seats with everything seatwise puts into their folders, their projects and the computer, next to what is the
+/// person's own. Returns also what the folders held before seatwise.
+fn all_set_up() -> (Env, std::collections::BTreeMap<String, Vec<u8>>) {
+    let e = setup_with("");
+    let put = |at: &str, text: &str| {
+        let file = e.home.join(at);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let mine = serde_json::json!({
+        "autoCompactWindow": 300_000,
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}]},
+        "model": "opus",
+        "permissions": {"deny": ["Edit"]},
+        "statusLine": {"command": "my-line", "type": "command"},
+    });
+    let pretty = serde_json::to_string_pretty(&mine).unwrap() + "\n";
+    put(".seat-a/settings.json", &pretty);
+    put(".seat-a/projects/x/chat.jsonl", "{\"said\": \"hi\"}\n");
+    put(".seat-a/skills/mine/SKILL.md", "my skill");
+    put("proj-b/main.rs", "fn main() {}");
+    put(
+        "proj-b/.claude/settings.local.json",
+        "{\n  \"model\": \"haiku\"\n}\n",
+    );
+    fs::create_dir_all(e.home.join("proj-b/.git")).unwrap();
+    put(
+        ".zshrc",
+        "# seat shell-init is off\nexport A=1\neval \"$(seat shell-init zsh)\"\n",
+    );
+    let fake = format!("fake-claude{}", std::env::consts::EXE_SUFFIX);
+    let before = tree_of(&e.home, &["config.toml", &fake]);
+
+    let c = read(&e.config);
+    fs::write(
+        &e.config,
+        format!(
+            "enforcement = \"strict\"\ncompact = \"sharp\"\ntrack = [\"settings.json\"]\n{c}\n\
+             [role.dev]\nseats = [\"a\", \"b\"]\nsandbox = \"read\"\n\
+             [vault.TOKEN]\nkind = \"secret\"\ngrant = [\"*\"]\n\
+             [preset.fast.settings]\neffortLevel = \"low\"\n\
+             [[group]]\nname = \"g\"\npaths = [\"~/proj-b\"]\npreset = \"fast\"\napply = \"project\"\n"
+        ),
+    )
+    .unwrap();
+    for seat in ["a", "b"] {
+        ok(&e.seat("", &["skills", "install", seat]).output().unwrap());
+        ok(&e
+            .seat("", &["statusline", "install", seat])
+            .output()
+            .unwrap());
+    }
+    ok(&e.seat("", &["team", "sync"]).output().unwrap());
+    let grant = [
+        "vault",
+        "add",
+        "NOTE",
+        "--kind",
+        "placeholder",
+        "--grant",
+        "a",
+    ];
+    ok(&e.seat("", &grant).output().unwrap());
+    ok(&e.seat("", &["shim", "install"]).output().unwrap());
+    set_secret(&e, &["TOKEN"], "shared-value");
+    set_secret(&e, &["TOKEN", "--seat", "b"], "own-value");
+    let s = read(&e.home.join(".seat-a/settings.json"));
+    for put_in in [
+        "hook tool a",
+        "statusline --seat a",
+        "150000",
+        "sandbox",
+        "seatwise-plugins",
+    ] {
+        assert!(s.contains(put_in), "{put_in}: {s}");
+    }
+    assert!(read(&e.home.join(".seat-b/.claude.json")).contains("mcpServers"));
+    assert!(read(&e.home.join("proj-b/.claude/settings.local.json")).contains("effortLevel"));
+    (e, before)
+}
+
+#[test]
+fn uninstall_leaves_the_seats_and_projects_as_they_were_without_seatwise() {
+    let (e, before) = all_set_up();
+    let fake = format!("fake-claude{}", std::env::consts::EXE_SUFFIX);
+    let now = || tree_of(&e.home, &["data/logs", "data/locks"]);
+
+    // Shown, and refused without an answer: nothing changes.
+    let was = now();
+    let t = ok(&e.seat("", &["uninstall", "--dry-run"]).output().unwrap());
+    for said in [
+        "~/.seat-a",
+        "~/.seat-b",
+        "~/proj-b",
+        "TOKEN",
+        "cannot be undone",
+        "logins",
+        "shim",
+    ] {
+        assert!(t.contains(said), "{said}: {t}");
+    }
+    let out = e.seat("", &["uninstall"]).output().unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("--yes"),
+        "{}",
+        text(&out)
+    );
+    assert!(now() == was, "{t}");
+
+    let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert!(
+        !t.contains("shared-value") && !t.contains("own-value"),
+        "{t}"
+    );
+    // How to go on without it, and what only the person can take out.
+    for said in ["CLAUDE_CONFIG_DIR", ".seat-a", ".zshrc, line 3"] {
+        assert!(t.contains(said), "{said}: {t}");
+    }
+    let mut left = tree_of(&e.home, &["config.toml", "data", ".Trash", ".local", &fake]);
+    // Claude Code's own records, as its commands leave them.
+    for seat in [".seat-a", ".seat-b"] {
+        let state: serde_json::Value =
+            serde_json::from_slice(&left[&format!("{seat}/.claude.json")]).unwrap();
+        assert!(state["oauthAccount"].is_object(), "{state}");
+        assert!(
+            state["mcpServers"].as_object().is_none_or(|m| m.is_empty()),
+            "{state}"
+        );
+        let plugins = left
+            .remove(&format!("{seat}/plugins/installed_plugins.json"))
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&plugins).contains("seatwise"));
+    }
+    // A file seatwise made for its own entries can stay, empty.
+    assert_eq!(left.remove(".seat-b/settings.json").unwrap(), b"{}\n");
+    for (name, text) in &before {
+        if !name.ends_with(".claude.json") {
+            let now = left
+                .get(name)
+                .map(|t| String::from_utf8_lossy(t).into_owned());
+            assert_eq!(
+                now.as_deref(),
+                Some(&*String::from_utf8_lossy(text)),
+                "{name}"
+            );
+        }
+    }
+    let more: Vec<_> = left.keys().filter(|n| !before.contains_key(*n)).collect();
+    assert!(more.is_empty(), "{more:?}");
+
+    // Its own files are in the trash, where there is one seatwise can use, and no secret with them.
+    assert_eq!(e.config.exists(), cfg!(windows));
+    assert_eq!(e.home.join("data").exists(), cfg!(windows));
+    for (name, text) in tree_of(&e.home, &[&fake]) {
+        let text = String::from_utf8_lossy(&text);
+        assert!(
+            !text.contains("shared-value") && !text.contains("own-value"),
+            "{name}"
+        );
+    }
+    if !cfg!(windows) {
+        let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+        assert!(t.contains("nothing"), "{t}");
+        assert!(!e.home.join("data").exists(), "{t}");
+    }
+}
+
+#[test]
+fn uninstall_that_cant_finish_keeps_what_it_needs_to_go_on() {
+    let (e, _) = all_set_up();
+    let file = e.home.join(".seat-b/settings.json");
+    let good = read(&file);
+    fs::write(&file, "{ damaged").unwrap();
+    let out = e.seat("", &["uninstall", "--yes"]).output().unwrap();
+    let t = text(&out);
+    assert!(
+        !out.status.success() && t.contains(".seat-b") && t.contains("again"),
+        "{t}"
+    );
+    assert!(e.config.exists() && e.home.join("data").exists(), "{t}");
+    assert!(
+        read(&e.home.join("data/vault/secrets.json")).contains("own-value"),
+        "{t}"
+    );
+    assert_eq!(read(&file), "{ damaged");
+
+    fs::write(&file, good).unwrap();
+    ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert_eq!(read(&file), "{}\n");
+    assert_eq!(e.config.exists(), cfg!(windows));
+}
+
+#[test]
+fn uninstall_is_a_persons_and_waits_for_running_sessions() {
+    let e = setup_with("");
+    let was = tree_of(&e.home, &["data"]);
+    let out = e
+        .seat("", &["uninstall", "--yes"])
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    let out = e
+        .seat("", &["uninstall", "--yes"])
+        .env("SEATWISE_PS_UNREADABLE", "1")
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("process list"),
+        "{}",
+        text(&out)
+    );
+    assert!(tree_of(&e.home, &["data"]) == was);
+}
+
+#[test]
+fn uninstall_leaves_what_another_config_keeps_in_the_data_folder() {
+    let e = secret_env();
+    set_secret(&e, &["TOKEN", "--seat", "b"], "mine");
+    let other = e.home.join("other.toml");
+    fs::copy(&e.config, &other).unwrap();
+    assert!(with_config(&e, &other, "", &["vault", "list"]).0);
+    let (done, t) = with_config(&e, &other, "", &["uninstall", "--yes"]);
+    assert!(done && t.contains("config.toml"), "{t}");
+    assert!(
+        read(&e.home.join("data/vault/secrets.json")).contains("mine"),
+        "{t}"
+    );
+    assert!(e.config.exists());
+    assert_eq!(other.exists(), cfg!(windows));
+}
+
+#[test]
+fn uninstall_leaves_a_data_folder_that_holds_what_isnt_seatwises() {
+    let e = setup_with("");
+    let c = read(&e.config).replace("~/.seat-b", "~/data/seat-b");
+    fs::write(&e.config, c).unwrap();
+    fs::create_dir_all(e.home.join("data")).unwrap();
+    fs::rename(e.home.join(".seat-b"), e.home.join("data/seat-b")).unwrap();
+    ok(&e.seat("", &["shim", "install"]).output().unwrap());
+    let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert_eq!(
+        fs::read_dir(e.home.join("data/bin")).unwrap().count(),
+        0,
+        "{t}"
+    );
+    assert!(t.contains("seat 'b'"), "{t}");
+    assert!(e.home.join("data/seat-b/.credentials.json").exists(), "{t}");
+}
+
+#[test]
+fn uninstall_stops_for_a_seat_whose_folder_cant_be_seen() {
+    let e = setup_with("");
+    let c = read(&e.config).replace("~/.seat-b", "~/drive/seat-b");
+    fs::write(&e.config, c).unwrap();
+    let out = e.seat("", &["uninstall", "--yes"]).output().unwrap();
+    let t = text(&out);
+    assert!(
+        !out.status.success() && t.contains("drive") && t.contains("seat remove b"),
+        "{t}"
+    );
+    assert!(e.config.exists());
+}
+
+#[test]
+fn uninstall_keeps_a_skill_someone_edited_and_names_it() {
+    let (e, _) = all_set_up();
+    let dir = e.home.join(".seat-a/seatwise-plugins");
+    let skill = dir.join("plugins/seatwise/skills/status/SKILL.md");
+    fs::write(&skill, "my words").unwrap();
+    let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert!(t.contains("status"), "{t}");
+    assert_eq!(tree_of(&dir, &[]).len(), 1, "{t}");
+    assert_eq!(read(&skill), "my words");
+}
+
+#[test]
+fn a_removed_seats_folder_keeps_nothing_of_seatwises() {
+    let (e, before) = all_set_up();
+    ok(&e.seat("", &["remove", "a", "--yes"]).output().unwrap());
+    let left = read(&e.home.join(".seat-a/settings.json"));
+    assert_eq!(left.as_bytes(), before[".seat-a/settings.json"]);
+    assert!(!e.home.join(".seat-a/seatwise-plugins").exists());
+    // The other seat's stay.
+    assert!(e.home.join(".seat-b/seatwise-plugins").exists());
+    assert!(read(&e.home.join(".seat-b/settings.json")).contains("150000"));
+}
+
+/// Both stop the job while its file is still there: afterwards the system doesn't know which one is meant.
+#[cfg(unix)]
+#[test]
+fn the_sentinels_job_is_stopped_before_its_file_goes() {
+    for args in [&["sentinel", "uninstall"][..], &["uninstall", "--yes"]] {
+        let e = setup_with("");
+        let bin = e.home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let (tool, file, last) = if cfg!(target_os = "macos") {
+            let plist = "Library/LaunchAgents/io.github.seatwise.sentinel.plist";
+            ("launchctl", plist, "bootout")
+        } else {
+            let unit = ".config/systemd/user/seatwise-sentinel.timer";
+            ("systemctl", unit, "disable")
+        };
+        let (file, log) = (e.home.join(file), e.home.join("calls"));
+        let fake = format!(
+            "#!/bin/sh\n[ -e '{}' ] && there=yes || there=no\necho \"$* $there\" >> '{}'\n",
+            p(&file),
+            p(&log)
+        );
+        executable(&bin.join(tool), fake);
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let run = |args: &[&str]| ok(&e.seat("", args).env("PATH", &path).output().unwrap());
+        run(&["sentinel", "install"]);
+        assert!(file.exists(), "{}", p(&file));
+        fs::remove_file(&log).unwrap();
+        run(args);
+        let calls = read(&log);
+        assert!(
+            calls.contains(last) && !calls.contains(" no"),
+            "{args:?}: {calls}"
+        );
+        assert!(!file.exists());
+    }
+}
+
+#[test]
+fn uninstall_names_what_it_leaves_and_why() {
+    let (e, _) = all_set_up();
+    // In a folder of its own, with what is the person's beside it.
+    let dir = e.home.join("conf/seatwise");
+    fs::create_dir_all(dir.join("shared")).unwrap();
+    fs::write(dir.join("shared/CLAUDE.md"), "mine").unwrap();
+    for name in [
+        "config.toml",
+        "config.toml.bak",
+        "config.toml.bak.2",
+        "config.toml.backup-mine",
+    ] {
+        fs::copy(&e.config, dir.join(name)).unwrap();
+    }
+    fs::remove_file(&e.config).unwrap();
+    let config = dir.join("config.toml");
+    // The preset was written by the config at its old place, which is gone: that one's, not this one's.
+    let (done, t) = with_config(&e, &config, "", &["uninstall", "--dry-run"]);
+    assert!(
+        done && t.contains("kept: ~/data") && t.contains("~/config.toml, which isn't there now"),
+        "{t}"
+    );
+    for f in fs::read_dir(e.home.join("data/preset")).unwrap() {
+        fs::remove_file(f.unwrap().path()).unwrap();
+    }
+    fs::remove_dir_all(e.home.join("data/vault")).unwrap();
+    let (done, t) = with_config(&e, &config, "", &["team", "sync"]);
+    assert!(done, "{t}");
+    let pulled = e.home.join("proj-b/.env.local");
+    fs::create_dir_all(e.home.join("data/vault")).unwrap();
+    let record = serde_json::json!({ p(&pulled): {"digest": "x", "all": true} });
+    fs::write(e.home.join("data/vault/pulled.json"), record.to_string()).unwrap();
+    fs::write(&pulled, "A=1\n").unwrap();
+
+    let (done, t) = with_config(&e, &config, "", &["uninstall", "--yes"]);
+    assert!(
+        done && t.contains("~/proj-b/.env.local") && t.contains("conf/seatwise/shared"),
+        "{t}"
+    );
+    assert!(pulled.exists());
+    let mut left = tree_of(&dir, &[]);
+    if cfg!(windows) {
+        left.retain(|n, _| !n.starts_with("config.toml") || n.contains("backup"));
+    }
+    let left: Vec<_> = left.into_keys().collect();
+    assert_eq!(left, ["config.toml.backup-mine", "shared/CLAUDE.md"], "{t}");
+}
+
+#[test]
+fn uninstall_goes_on_without_a_project_that_isnt_there() {
+    let (e, _) = all_set_up();
+    let (at, away) = (e.home.join("proj-b"), e.home.join("away"));
+    fs::rename(&at, &away).unwrap();
+    let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert!(t.contains("~/proj-b isn't there"), "{t}");
+    assert!(!at.exists());
+    assert!(read(&away.join(".claude/settings.local.json")).contains("effortLevel"));
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_leaves_another_setups_sentinel_job() {
+    let e = setup_with("");
+    let bin = e.home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = e.home.join("calls");
+    for tool in ["launchctl", "systemctl"] {
+        executable(
+            &bin.join(tool),
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", p(&log)),
+        );
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let other = e.home.join("other.toml");
+    fs::copy(&e.config, &other).unwrap();
+    let run = |config: &Path, args: &[&str]| {
+        let mut seat = e.seat("", args);
+        ok(&seat
+            .env("PATH", &path)
+            .env("SEATWISE_CONFIG", config)
+            .output()
+            .unwrap())
+    };
+    run(&other, &["sentinel", "install"]);
+    fs::remove_file(&log).unwrap();
+    let t = run(&e.config, &["uninstall", "--yes"]);
+    assert!(t.contains("another config"), "{t}");
+    assert!(!log.exists(), "{}", read(&log));
+    // Its own goes.
+    run(&other, &["uninstall", "--yes"]);
+    assert!(log.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_says_that_linked_files_stay() {
+    let e = setup_with("");
+    let (data, real) = (e.home.join("data"), e.home.join("drive"));
+    fs::create_dir_all(real.join("logs")).unwrap();
+    let _ = fs::remove_dir_all(&data);
+    std::os::unix::fs::symlink(&real, &data).unwrap();
+    let dotfile = e.home.join("dotfile.toml");
+    fs::rename(&e.config, &dotfile).unwrap();
+    std::os::unix::fs::symlink(&dotfile, &e.config).unwrap();
+    let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert!(
+        t.contains("kept: ~/data") && t.contains("dotfile.toml"),
+        "{t}"
+    );
+    assert!(real.exists() && dotfile.exists());
+    assert!(e.config.symlink_metadata().is_err(), "{t}");
+}

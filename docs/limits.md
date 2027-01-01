@@ -8,7 +8,7 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
 
 - <a id="changes-are-yours"></a>**Changes are yours, sessions read** (not yet seen in a live session). Inside a
   session, `seat` refuses (exit 3) every command that changes seats, folders or the guard: `link`, `unlink`,
-  `import`, `enable`, `disable`, `install-hooks`, `doctor --fix`, `init`, `add`, `remove`, `login`, `pin`,
+  `import`, `enable`, `disable`, `install-hooks`, `doctor --fix`, `init`, `add`, `remove`, `uninstall`, `login`, `pin`,
   `home init`, `hybrid --link` and `--preset`, `share`, `skills install`, `desktop --own-folder` and
   `--update --yes`, `update --yes`, setting a `profile`, `compact` or `sandbox`, changing presets, folder groups,
   shell commands or the vault, `shim`, `statusline install` and `uninstall`, `sync restore`, `sentinel install`, `uninstall`, `ignore`

@@ -1238,15 +1238,41 @@ pub fn secrets_of(holders: &[String]) -> Result<Vec<Held>> {
     let mut out: Vec<Held> = index()?
         .iter()
         .filter(|a| parts(a).is_some_and(|(_, h, _)| holders.iter().any(|x| x == h)))
-        .filter_map(|a| held(a, &owners))
+        .map(|a| held(a, &owners))
         .collect();
     out.sort();
     Ok(out)
 }
 
-fn held(account: &str, owners: &Owners) -> Option<Held> {
-    let (name, holder, config) = parts(account)?;
-    Some(Held {
+/// The values that go with this config: its own, and with `alone` (no other config uses the data folder) every one.
+pub fn secrets_here(alone: bool) -> Result<Vec<Held>> {
+    let owners = owners()?;
+    let mut out: Vec<Held> = index()?.iter().map(|a| held(a, &owners)).collect();
+    out.retain(|h| alone || h.whose == Whose::ThisConfig);
+    out.sort();
+    Ok(out)
+}
+
+/// The configs on record as having set a value here.
+pub fn configs() -> Result<Vec<String>> {
+    Ok(owners()?.into_values().map(|o| o.config).collect())
+}
+
+/// The files `seat vault pull` wrote that are still there.
+pub fn pulled_files() -> Result<Vec<PathBuf>> {
+    let pulled: BTreeMap<PathBuf, Pulled> = store::read_json(&pulled_file())?.unwrap_or_default();
+    // On record in the form that compares; asked for again as they are called.
+    Ok(pulled
+        .into_keys()
+        .filter(|f| f.exists())
+        .map(|f| dunce::canonicalize(&f).unwrap_or(f))
+        .collect())
+}
+
+/// A shared value has no holder (an empty one here) and is every config's.
+fn held(account: &str, owners: &Owners) -> Held {
+    let (name, holder, config) = parts(account).unwrap_or((account, "", None));
+    Held {
         name: name.into(),
         holder: holder.into(),
         whose: match config {
@@ -1256,7 +1282,7 @@ fn held(account: &str, owners: &Owners) -> Option<Held> {
         },
         account: account.into(),
         rev: owners.get(account).map(|o| o.rev.clone()),
-    })
+    }
 }
 
 /// Drop a value if it is still the one `h` was made of.
@@ -1266,7 +1292,7 @@ fn forget_held(h: &Held) -> Result<()> {
     if !idx.contains(&h.account) {
         return Ok(());
     }
-    if held(&h.account, &owners()?).as_ref() != Some(h) {
+    if held(&h.account, &owners()?) != *h {
         bail!("it was set again meanwhile");
     }
     drop_value(&h.account, idx)

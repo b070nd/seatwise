@@ -499,7 +499,8 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                         failed = true;
                     }
                     if !purge || plan.default_location {
-                        for note in seatwise::remove::detach(after, &seat, &exe) {
+                        let done = seatwise::remove::detach(after, &seat, &exe);
+                        for note in done.notes.iter().chain(&done.failed) {
                             outln!("{note}");
                         }
                     }
@@ -518,6 +519,122 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 outln!("its commands are gone from new shells ({})", reload_hint());
             }
             Ok(i32::from(failed))
+        }
+        Cmd::Uninstall { yes, dry_run } => {
+            if let Some(text) = seatwise::uninstall::nothing_here()? {
+                outln!("{text}");
+                return Ok(0);
+            }
+            let cfg = Config::load()?;
+            let plan = seatwise::uninstall::plan(&cfg)?;
+            for line in plan.lines(&cfg) {
+                outln!("{line}");
+            }
+            if !dry_run {
+                by_a_person("uninstalling seatwise")?;
+            }
+            if !plan.unseen.is_empty() {
+                let (named, drop): (Vec<_>, Vec<_>) = plan
+                    .unseen
+                    .iter()
+                    .map(|(seat, dir)| {
+                        (
+                            format!("seat '{seat}' ({})", paths::contract(dir)),
+                            format!("`seat remove {seat}`"),
+                        )
+                    })
+                    .unzip();
+                let e = seatwise::error::UserError::new(format!(
+                    "the folder of {} isn't there, so what seatwise put into it can't be taken out",
+                    named.join(", ")
+                ))
+                .resolution(format!(
+                    "If it is on a drive, connect it. If it is gone, take the seat out first: {}",
+                    drop.join(", ")
+                ));
+                if !dry_run {
+                    bail!(e);
+                }
+                outln!("{e:#}");
+            }
+            if dry_run {
+                return Ok(0);
+            }
+            let not_in_use = || -> Result<()> {
+                for seat in &cfg.seats {
+                    let busy = seatwise::remove::in_use(&cfg, seat).map_err(|e| {
+                        seatwise::error::UserError::new(format!(
+                            "can't tell whether seat '{}' is in use: {e:#}",
+                            seat.name
+                        ))
+                        .resolution(
+                            "Quit the sessions that can't be read, or uninstall once they and the process list can be",
+                        )
+                    })?;
+                    if !busy.is_empty() {
+                        bail!(
+                            seatwise::error::UserError::new(format!(
+                                "seat '{}' is in use: {}",
+                                seat.name,
+                                busy.join(", ")
+                            ))
+                            .resolution("Quit them, then uninstall")
+                        );
+                    }
+                }
+                Ok(())
+            };
+            not_in_use()?;
+            if !yes {
+                if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+                    bail!(
+                        seatwise::error::UserError::new("nothing uninstalled")
+                            .resolution("Pass --yes to uninstall")
+                    );
+                }
+                if !matches!(
+                    ask("Uninstall seatwise? [y/N]")?.as_str(),
+                    "y" | "Y" | "yes"
+                ) {
+                    outln!("nothing uninstalled");
+                    return Ok(0);
+                }
+                // The question may have waited long.
+                not_in_use()?;
+                let now = Config::load()?;
+                if toml::to_string(&now)? != toml::to_string(&cfg)?
+                    || seatwise::uninstall::plan(&now)? != plan
+                {
+                    bail!(
+                        seatwise::error::UserError::new(
+                            "something changed meanwhile, so nothing was uninstalled"
+                        )
+                        .resolution("Run it again: it shows what uninstalling means now")
+                    );
+                }
+            }
+            let next = seatwise::uninstall::afterwards(&cfg, &exe);
+            let done = plan.carry_out(&cfg, &exe);
+            for note in &done.notes {
+                outln!("{note}");
+            }
+            if !done.failed.is_empty() {
+                bail!(
+                    seatwise::error::UserError::new(format!(
+                        "not finished: {}",
+                        done.failed.join("; ")
+                    ))
+                    .resolution(
+                        "Fix that and run `seat uninstall` again: the config and the records it needs are still there. \
+                         A seat that can't be fixed can be taken out with `seat remove <seat>`"
+                    )
+                );
+            }
+            outln!("seatwise is uninstalled");
+            for line in next {
+                outln!("{line}");
+            }
+            Ok(0)
         }
         Cmd::Clean {
             apply,

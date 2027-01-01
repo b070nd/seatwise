@@ -14,7 +14,7 @@ use crate::config::{Agent, Apply, Config, Group, NONE, Seat};
 use crate::folders::{key, normalize};
 use crate::paths;
 use crate::settings::Write;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -364,7 +364,12 @@ pub fn settle_project(
     if w.of_another() || as_project(&resolve(cfg, seat, &w.from)) {
         return Ok(None);
     }
-    let path = crate::settings::local_file(&root);
+    undo(&root, &record, &w)
+}
+
+/// Take a preset out of a project's settings, then off the record. The caller holds the record's lock.
+fn undo(root: &Path, record: &Path, w: &Written) -> Result<Option<Change>> {
+    let path = crate::settings::local_file(root);
     let mut changed = false;
     if path.try_exists()? {
         let mut s = crate::settings::read(&path)?;
@@ -375,8 +380,56 @@ pub fn settle_project(
             crate::store::write_json(&path, &s)?;
         }
     }
-    std::fs::remove_file(&record)?;
+    std::fs::remove_file(record)?;
     Ok(changed.then_some(Change::TakenBack(path)))
+}
+
+/// The presets on record as applied into projects.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// This config's, by the record and the project.
+    pub ours: Vec<(PathBuf, PathBuf)>,
+    /// Other configs that have one.
+    pub configs: Vec<String>,
+}
+
+pub fn applied(cfg: &Config) -> Result<Applied> {
+    let mut out = Applied::default();
+    let records = paths::data_dir().join("preset");
+    let entries = match std::fs::read_dir(&records) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        r => r.with_context(|| format!("reading {}", records.display()))?,
+    };
+    for entry in entries {
+        let file = entry?.path();
+        if file.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Some(w) = crate::store::read_json::<Written>(&file)? else {
+            continue;
+        };
+        let here = match &w.config {
+            Some(c) => crate::kept::config(c) == crate::kept::Config::This,
+            // As when settling: one that doesn't say whose it is counts where this config has a folder.
+            None => crate::folders::owner_of(cfg, &w.from).is_some(),
+        };
+        if here {
+            out.ours.push((file, project_root(&w.from)));
+        } else {
+            out.configs.extend(w.config);
+        }
+    }
+    out.ours.sort();
+    Ok(out)
+}
+
+/// Take a preset of [`Applied::ours`] out of its project.
+pub fn take_out((record, root): &(PathBuf, PathBuf)) -> Result<Option<Change>> {
+    let _lock = crate::store::lock(record)?;
+    match crate::store::read_json::<Written>(record)? {
+        Some(w) => undo(root, record, &w),
+        None => Ok(None),
+    }
 }
 
 /// Merge the preset into the project's local settings, from what was there without the last one. Lists get its items

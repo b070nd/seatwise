@@ -69,6 +69,7 @@ pub mod sync;
 pub mod team;
 pub mod term;
 pub mod tui;
+pub mod uninstall;
 pub mod update;
 pub mod upgrade;
 pub mod usage;

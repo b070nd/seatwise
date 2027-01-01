@@ -117,3 +117,36 @@ fn codex_starts_on_a_guarded_seat() {
         "hooks.json",
     );
 }
+
+/// What the fake can't show: which files the real one keeps about a plugin, and that its own commands clear them.
+#[test]
+#[ignore = "needs the real Claude Code CLI (SEATWISE_HOST_CLAUDE)"]
+fn claude_code_forgets_the_skills_when_seatwise_is_uninstalled() {
+    let bin = host("SEATWISE_HOST_CLAUDE").expect("set SEATWISE_HOST_CLAUDE to the real binary");
+    let (_tmp, home, config) = setup("claude");
+    let dir = home.join(".seat-s");
+    fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| {
+        let out = seat(&home, &config, args)
+            .env("SEATWISE_CLAUDE", &bin)
+            .env("DISABLE_AUTOUPDATER", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {text}");
+        text
+    };
+    let about = |name: &str| fs::read_to_string(dir.join("plugins").join(name)).unwrap();
+    run(&["skills", "install", "s"]);
+    for file in ["installed_plugins.json", "known_marketplaces.json"] {
+        assert!(about(file).contains("seatwise"), "{}", about(file));
+    }
+    let text = run(&["uninstall", "--yes"]);
+    for file in ["installed_plugins.json", "known_marketplaces.json"] {
+        assert!(!about(file).contains("seatwise"), "{}\n{text}", about(file));
+    }
+    let settings = fs::read_to_string(dir.join("settings.json")).unwrap();
+    assert!(!settings.contains("seatwise"), "{settings}");
+    assert!(!dir.join("seatwise-plugins").exists(), "{text}");
+}

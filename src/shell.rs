@@ -132,6 +132,51 @@ pub fn beaten_by_aliases(cfg: &Config) -> (Vec<(&'static str, String)>, Vec<Stri
     (found, unread)
 }
 
+/// The lines of the shell start-up files that run `seat` or put its folder on PATH, as "file, line n", and the files
+/// that can't be read. Never what is in them: such a line can hold a secret.
+pub fn start_up_lines() -> (Vec<String>, Vec<String>) {
+    let (mut lines, mut unread) = (Vec::new(), Vec::new());
+    let shim = crate::shim::dir()
+        .display()
+        .to_string()
+        .to_ascii_lowercase();
+    for name in [
+        ".zshenv",
+        ".zprofile",
+        ".zshrc",
+        ".zlogin",
+        ".profile",
+        ".bash_profile",
+        ".bashrc",
+        ".config/fish/config.fish",
+        "Documents/PowerShell/Microsoft.PowerShell_profile.ps1",
+        "Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1",
+    ] {
+        let text = match crate::store::read_text(&crate::paths::home().join(name)) {
+            Ok(text) => text.unwrap_or_default(),
+            Err(e) => {
+                unread.push(format!("{e:#}"));
+                continue;
+            }
+        };
+        for (n, line) in text.lines().enumerate() {
+            let low = line.trim().to_ascii_lowercase();
+            let runs = [
+                "seat shell-init",
+                "seat completions",
+                "seat run",
+                "seatwise",
+            ];
+            if !low.starts_with('#')
+                && (low.contains(&shim) || runs.iter().any(|r| low.contains(r)))
+            {
+                lines.push(format!("~/{name}, line {}", n + 1));
+            }
+        }
+    }
+    (lines, unread)
+}
+
 /// Every command, the switched-off ones too, in the order they are defined. A custom one takes the place of a
 /// generated one of the same name.
 pub fn commands(cfg: &Config) -> Vec<ShellCommand> {

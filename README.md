@@ -113,6 +113,8 @@ To update, run the same command again, or download the newer release. From a che
 the latest release (`./build.sh 0.18.1` a given one, `main` the unreleased main, `.` the checkout as it is). `seat
 doctor --fix` then updates the seats' skills you didn't edit.
 
+To remove seatwise, run `seat uninstall`. It shows what it will do and asks. Your logins, chats and projects stay.
+
 ## Get started in two minutes
 
 **1. Find your accounts.** seatwise looks for the Claude Code config folders on this computer. It proposes one seat for

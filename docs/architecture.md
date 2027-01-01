@@ -59,6 +59,7 @@ one file per command area.
 | `listing` | The Skill listing budget (`skillListingBudgetFraction`): the value that applies, the Skills a session lists, and whether they likely fit (read only; used by the sentinel, doctor and the TUI) |
 | `clean` | `seat clean`: the report, moving to the trash, pruning a project's allow list (`--project`; never the home folder's or a seat's own), and the keychain audit (item names only) |
 | `remove` | `seat remove`: what removing a seat touches, the config edit, and `--purge` (sign-out, then deleting its folders) |
+| `uninstall` | `seat uninstall`: the plan, `remove::detach` for every seat, project presets, the sentinel's job, secrets, then the records and the config to the trash |
 | `term`, `hybrid`, `skills`, `home` | The desktop app and terminal side by side, the installed skills, home repos |
 | `desktop::login` | Whether the desktop app is on the command line's account: the prompt hook keeps a digest of the account the app tells its sessions, and `status` compares it with the seat's state file. A cache: nothing is allowed or refused by it |
 | `desktop`, `desktop::update` | `seat desktop`: one desktop app instance per seat (start, quit, restart, finding windows without a seat), and in `desktop/update.rs` the app's updater: what it has downloaded and installed, and `--update`, which takes the seats' instances through one update in turns, with a note of what it quit |

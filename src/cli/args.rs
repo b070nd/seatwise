@@ -88,6 +88,17 @@ pub(crate) enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Take seatwise off this computer, after showing what that is: its entries come out of every seat's folder, the
+    /// projects and the system, its secrets are deleted, its records and config go to the trash. Logins, chats and
+    /// projects stay
+    Uninstall {
+        /// Don't ask
+        #[arg(long)]
+        yes: bool,
+        /// Only show what it would do
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Open a terminal window with the CLI for this project (or --dir) on its seat; for working next to the desktop app
     Term {
         /// The seat (default: the seat of the session this runs in, else the folder's owner)
