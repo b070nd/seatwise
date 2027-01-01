@@ -389,11 +389,19 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
         }
         let skills = crate::skills::state(seat, exe);
         if crate::skills::installed(seat, exe, &skills) && !skills.current() {
-            out.push(Finding {
-                level: Level::Info,
-                message: format!("seat '{n}': seatwise skills {}", skills.summary()),
-                fix: Some(Fix::Skills(n.clone())),
-            });
+            let message = format!("seat '{n}': seatwise skills {}", skills.summary());
+            out.push(
+                if matches!(crate::skills::repairable(seat, exe, &skills), Ok(false)) {
+                    let remedy = crate::skills::remedy(seat, exe, &skills);
+                    finding(Level::Info, format!("{message} ({remedy})"))
+                } else {
+                    Finding {
+                        level: Level::Info,
+                        message,
+                        fix: Some(Fix::Skills(n.clone())),
+                    }
+                },
+            );
         }
         if let Some(a) = &st.account {
             let plan = crate::plan::Plan::of(a);

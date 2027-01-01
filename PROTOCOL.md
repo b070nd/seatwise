@@ -81,6 +81,10 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
 17. **Does an exemption reach further than its reason?** `seat run` printed account details as they are, since it hands
    the terminal to the agent. `--dry-run` came under the same exemption and starts no agent.
 
+18. **Did the repair repair it?** `seat doctor --fix` said "fixed", left the file alone, and offered itself again for it.
+   Every update from 0.21.1 came to this, and the tests only ever updated by hand-written records. Run the repair, then
+   the check again, on what an earlier version really left.
+
 ### How to look when nobody says where
 
 Review diffs, and also, before a release or when asked to audit, sweep the whole codebase by assumption:
@@ -204,8 +208,8 @@ Open as of 2027-01-01. Remove a line only with the fix and its test.
 - `seat list`, `seat doctor` and `seat team quickstart` take a stored login for a working one, and an unreadable one for
   none; only `seat check --login` asks Claude Code whether it has ended. That a real ended login is reported as
   `claude auth status` documents it has not been seen.
-- The record of the skills seatwise wrote starts with 0.22.0. An outdated skill from before counts as
-  edited until `seat skills install --replace-edited` is run once.
+- The record of the skills seatwise wrote starts with 0.22.0. An outdated skill from before (not the plugin's manifest)
+  counts as edited until `seat skills install --replace-edited` is run once.
 - The `claude` shim runs `seat run auto`, so in a folder of a Codex seat it starts Codex, which an IDE that asked for
   Claude Code doesn't expect.
 - `seat remove` killed right after the config is written leaves the seat's hooks (or with `--purge` its folder), and the

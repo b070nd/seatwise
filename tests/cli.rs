@@ -17699,6 +17699,72 @@ fn a_closed_folder_never_picks_a_seat() {
     }
 }
 
+/// A seat as 0.21.1 left it: its own version in the plugin's manifest, and no record of what it wrote.
+fn skills_from_0_21_1(e: &Env) -> PathBuf {
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    let plugin = e
+        .home
+        .join(".seat-a/seatwise-plugins/plugins/seatwise/.claude-plugin/plugin.json");
+    let now = format!("\"version\": \"{}\"", env!("CARGO_PKG_VERSION"));
+    let shipped = read(&plugin);
+    assert!(shipped.contains(&now), "{shipped}");
+    fs::write(&plugin, shipped.replace(&now, "\"version\": \"0.21.1\"")).unwrap();
+    fs::remove_file(e.home.join("data/skills.json")).unwrap();
+    // As after `claude plugin install`, which the stand-in doesn't do.
+    let installed = e.home.join(".seat-a/plugins/installed_plugins.json");
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    fs::write(installed, r#"{"plugins":{"seatwise@seatwise":[]}}"#).unwrap();
+    plugin
+}
+
+#[test]
+fn doctor_fix_updates_the_plugin_manifest_of_an_earlier_version() {
+    let e = setup();
+    let doctor = |args: &[&str]| text(&e.seat("", &[&["doctor"], args].concat()).output().unwrap());
+    let plugin = skills_from_0_21_1(&e);
+    let t = doctor(&[]);
+    assert!(t.contains("plugin manifest [--fix]"), "{t}");
+    let t = doctor(&["--fix"]);
+    assert!(
+        t.contains("skills installed") && !t.contains("left alone") && !t.contains("manifest"),
+        "{t}"
+    );
+    assert!(read(&plugin).contains(env!("CARGO_PKG_VERSION")));
+
+    // Edited in more than the version: it stays, and no repair is promised or reported.
+    fs::remove_file(e.home.join("data/skills.json")).unwrap();
+    let mine = read(&plugin)
+        .replace(env!("CARGO_PKG_VERSION"), "0.21.1")
+        .replace("MIT", "mine");
+    fs::write(&plugin, &mine).unwrap();
+    for args in [&[][..], &["--fix"]] {
+        let t = doctor(args);
+        let line = t.lines().find(|l| l.contains("manifest")).unwrap_or("");
+        assert!(
+            line.contains("--replace-edited") && !line.contains("[--fix]"),
+            "{t}"
+        );
+        assert!(!t.contains("skills installed"), "{t}");
+    }
+    assert_eq!(read(&plugin), mine);
+    let t = text(&e.seat("", &["check", "a"]).output().unwrap());
+    assert!(t.contains("--replace-edited"), "{t}");
+    ok(&e
+        .seat("", &["skills", "install", "a", "--replace-edited"])
+        .output()
+        .unwrap());
+    assert!(!doctor(&[]).contains("manifest"));
+}
+
+#[test]
+fn removing_a_seat_takes_the_plugin_manifest_of_an_earlier_version_out() {
+    let e = setup();
+    let plugin = skills_from_0_21_1(&e);
+    let t = text(&e.seat("", &["remove", "a", "--yes"]).output().unwrap());
+    assert!(!plugin.exists(), "{t}");
+    assert!(!t.contains("plugin.json"), "{t}");
+}
+
 #[test]
 fn unlink_missing_shows_what_goes_and_asks() {
     let e = setup_with("");

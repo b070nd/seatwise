@@ -352,6 +352,61 @@ fn digest(text: &[u8]) -> String {
         .collect()
 }
 
+/// Whether `now`, what lies at `path`, is as seatwise wrote it: by the record, or, for the plugin's manifest, by being
+/// what is written today (`text`) with another version number. 0.21.1 and before kept no record.
+fn ours(written: &BTreeMap<String, String>, path: &Path, now: &[u8], text: &str) -> bool {
+    if written.get(&path.display().to_string()) == Some(&digest(now)) {
+        return true;
+    }
+    if !path.ends_with(".claude-plugin/plugin.json") {
+        return false;
+    }
+    let version = |v: &str| format!("\"version\": {}", json!(v));
+    serde_json::from_slice::<Value>(now)
+        .ok()
+        .and_then(|v| Some(version(v["version"].as_str()?)))
+        .is_some_and(|then| {
+            text.replacen(&version(env!("CARGO_PKG_VERSION")), &then, 1)
+                .as_bytes()
+                == now
+        })
+}
+
+/// Whether an install with [`Edited::Keep`] would bring a seat in this `state` further. Not when all that is out of
+/// date is what it leaves alone.
+pub fn repairable(seat: &Seat, exe: &Path, state: &State) -> Result<bool> {
+    if state.unreadable.is_some() || !state.listed || !state.registered {
+        return Ok(true);
+    }
+    for id in &state.retired {
+        let old = id.split('@').next().unwrap_or(id);
+        if !crate::store::there(&marketplace_dir(seat).join("plugins").join(old))? {
+            return Ok(true);
+        }
+    }
+    let written = crate::store::read_json(&record())?.unwrap_or_default();
+    for (path, text) in files(seat, exe) {
+        match crate::store::read(&path)? {
+            Some(now) if now == text.as_bytes() => {}
+            Some(now) if !ours(&written, &path, &now, &text) => {}
+            _ => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
+/// The command that brings a seat in this `state` up to date.
+pub fn remedy(seat: &Seat, exe: &Path, state: &State) -> String {
+    let install = format!("seat skills install {}", seat.name);
+    match repairable(seat, exe, state) {
+        Ok(false) => format!(
+            "left alone, as edited or not known to be seatwise's own; `{install} --replace-edited` replaces or removes it"
+        ),
+        // What can't be read is named by the install.
+        Ok(true) | Err(_) => format!("`{install}`"),
+    }
+}
+
 /// Write `files`, but with [`Edited::Keep`] none that someone may have edited; returns those left.
 fn write_files(
     record: &Path,
@@ -370,7 +425,7 @@ fn write_files(
         if now.as_deref() != Some(text.as_bytes()) {
             let ours = now
                 .as_deref()
-                .is_none_or(|now| written.get(&key) == Some(&digest(now)));
+                .is_none_or(|now| ours(&written, &path, now, &text));
             if !ours && edited == Edited::Keep {
                 kept.push(path);
                 continue;
@@ -590,7 +645,7 @@ fn remove_files(record: &Path, files: Vec<(PathBuf, String)>) -> Result<(bool, V
             continue;
         };
         let key = path.display().to_string();
-        if now != text.as_bytes() && was.get(&key) != Some(&digest(&now)) {
+        if now != text.as_bytes() && !ours(&was, &path, &now, &text) {
             kept.push(path);
             continue;
         }

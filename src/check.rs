@@ -430,9 +430,9 @@ fn skill_state(c: &Context) -> (Status, String) {
         (
             Status::Warn,
             format!(
-                "{} (`seat skills install {}`)",
+                "{} ({})",
                 state.summary(),
-                c.seat.name
+                skills::remedy(c.seat, c.exe, &state)
             ),
         )
     }

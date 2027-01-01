@@ -404,7 +404,9 @@ findings. It goes by what the earlier version left in the data folder: done with
 `seat doctor --fix` repairs every finding marked `[--fix]`. A seatwise skill you edited stays as it is and is named;
 `seat skills install --replace-edited` writes over it. The folder of the plugin seatwise 0.4 shipped its skills as (`b070nd`) stays
 too; the same command removes it. An outdated skill from seatwise 0.21 or earlier is left as well: that version kept
-no record of what it wrote, so nothing shows whether you edited it. Doctor exits 1 while any error is left, so it also works as
+no record of what it wrote, so nothing shows whether you edited it. The plugin's manifest is known without one: it only
+differs in the version number. When all that is outdated is left alone, the finding names that command and has no
+`[--fix]`. Doctor exits 1 while any error is left, so it also works as
 a check in a script.
 
 ## Sandboxes

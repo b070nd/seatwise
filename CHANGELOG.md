@@ -20,6 +20,9 @@ There is nothing you have to do. Two things can matter to a script:
   nothing. It went to the agent before, and later in the arguments it still does.
 - `seat enable` and `seat disable` exit with 4 for a name that doesn't exist, as documented. It was 1.
 
+After an update to 0.22.0 from an earlier version, `seat doctor` may still say "plugin manifest" is outdated:
+`seat doctor --fix` updates it now.
+
 ### Added
 
 - `seat uninstall` takes seatwise off a computer, after showing what that is and asking. What it put into your seats'
@@ -39,6 +42,10 @@ There is nothing you have to do. Two things can matter to a script:
 
 ### Fixed
 
+- `seat doctor --fix` updates the skills plugin's manifest from 0.21.1 and before, and `seat remove` and `seat uninstall`
+  take it out. They took it for a file you had edited.
+- `seat doctor` no longer offers `--fix` for skills it would leave alone as edited, nor calls them fixed. It names the
+  command that replaces them.
 - What `seat run` itself prints shows placeholders instead of account details to an agent or a pipe, as the other commands
   do.
 - `seat remove` also takes the skills, the enforced compaction window and the sandbox level out of the seat's folder,
