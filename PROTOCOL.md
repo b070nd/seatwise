@@ -17,10 +17,28 @@ A doc, a comment, a task list, an issue, a memory note or this page may say one 
 - If the code's behaviour is the wrong one, that is a bug. Say so, and change the code with a test. Until then, the
   text does not make it true.
 
+### Five things that always hold
+
+A change that breaks one of these stops a release; most findings don't.
+
+1. **Selection.** The account and project shown before a start are those of the start, while nothing changes in between.
+2. **Ownership.** Nothing is replaced or removed because it looks like something seatwise could have made.
+3. **Completion.** A 0 means that what was asked for is there. What is only partly done can be told from it.
+4. **Recovery.** What failed leaves enough behind for a person to see where things stand and go on.
+5. **Honesty.** No text promises a stronger border between accounts or files than the code can hold. Say "guard", not
+   "isolation", and say at `strict` that it isn't a sandbox.
+
 ## 2. You own the whole thing
 
 A task is where you start, not where your responsibility ends. When you see a problem next to your change, fix it if it
 is small and covered by a test, otherwise write it down in section 6 or an issue and say it in your report.
+
+Ask of each change: does it keep a promise we made, or take on one more situation? Another old format, another way of
+installing, another automatic repair is a new duty for years, also when it is called a fix. That is the owner's to decide.
+Without them: leave the thing alone, name it, and say what a person can do.
+
+The same goes for reviews. There is always one more finding. What breaks one of the five comes first, and whether the rest
+is fixed now, later or never is the owner's call.
 
 ## 3. The miss that wrote this page
 

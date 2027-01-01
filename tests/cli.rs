@@ -20480,3 +20480,99 @@ fn the_way_back_for_a_seat_called_all_is_valid_toml() {
         "{t}"
     );
 }
+
+/// What `v1.0.0-rc.1` is published as, and what "the latest release" then is.
+#[cfg(unix)]
+#[test]
+fn a_release_candidate_is_not_the_latest_release() {
+    let e = setup_with("");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bin = e.home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+
+    // The release workflow's own step, with a `gh` that only writes down what it is asked.
+    let workflow = read(&root.join(".github/workflows/release.yml"));
+    let step = workflow.split("- name: GitHub release").nth(1).unwrap();
+    let step: String = step
+        .lines()
+        .skip_while(|l| l.trim() != "run: |")
+        .skip(1)
+        .map(|l| format!("{}\n", l.trim()))
+        .collect();
+    let asked = e.home.join("gh.log");
+    executable(
+        &bin.join("gh"),
+        format!("#!/bin/sh\necho \"$@\" > '{}'\n", asked.display()),
+    );
+    for (tag, early) in [
+        ("v1.0.0", false),
+        ("v1.0.0+build-7", false),
+        ("v1.0.0-rc.1", true),
+        ("v1.0.0-rc.1+build-7", true),
+    ] {
+        let out = Command::new("bash")
+            .args(["-e", "-o", "pipefail", "-c", &step])
+            .env("PATH", &path)
+            .env("GITHUB_REF_NAME", tag)
+            .env("GITHUB_REPOSITORY", "example/seatwise")
+            .current_dir(&e.home)
+            .output()
+            .unwrap();
+        ok(&out);
+        let t = read(&asked);
+        assert!(t.contains(&format!("release create {tag} ")), "{t}");
+        assert_eq!(t.contains("--prerelease"), early, "{tag}: {t}");
+        assert_eq!(t.contains("--latest=false"), early, "{tag}: {t}");
+    }
+
+    // The installer's latest release.
+    let repo = e.home.join("checkout");
+    fs::create_dir_all(repo.join("scripts")).unwrap();
+    executable(
+        &repo.join("scripts/install.sh"),
+        read(&root.join("scripts/install.sh")),
+    );
+    fs::write(repo.join("Cargo.toml"), "version = \"9.9.9\"\n").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "first"]);
+    for tag in ["v0.9.0", "v1.0.0-rc.1"] {
+        git(&repo, &["tag", tag]);
+    }
+    executable(&bin.join("cargo"), "#!/bin/sh\nexit 0\n");
+    executable(&bin.join("seat"), "#!/bin/sh\necho 'seat 0.9.0'\n");
+    let install = |want: &str| {
+        let out = Command::new("bash")
+            .arg(repo.join("scripts/install.sh"))
+            .arg(want)
+            .env("PATH", &path)
+            .env("REMOTE", p(&repo))
+            .output()
+            .unwrap();
+        text(&out)
+    };
+    let t = install("latest");
+    assert!(t.contains("the latest release, v0.9.0"), "{t}");
+    // By name it can be had.
+    let t = install("1.0.0-rc.1");
+    assert!(t.contains("release v1.0.0-rc.1"), "{t}");
+}
+
+#[test]
+fn the_guard_says_that_it_is_not_a_sandbox() {
+    let e = setup_with("");
+    for args in [
+        &["guard"][..],
+        &["guard", "strict"],
+        &["guard", "a", "warn"],
+    ] {
+        let t = ok(&e.seat("", args).output().unwrap());
+        assert!(t.contains("not a sandbox"), "{args:?}: {t}");
+    }
+    for args in [&["guard", "off"][..], &["guard", "a", "default"]] {
+        let t = ok(&e.seat("", args).output().unwrap());
+        let guarded = args[1] == "off"; // `a` still has its own level then
+        assert_eq!(t.contains("not a sandbox"), guarded, "{args:?}: {t}");
+    }
+}

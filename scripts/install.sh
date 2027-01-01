@@ -37,7 +37,8 @@ case "$want" in
     *)
         case "$want" in
             latest)
-                tags="$(releases)"
+                # Not a prerelease such as v1.0.0-rc.1: that one is installed by its name.
+                tags="$(releases | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true)"
                 ref="${tags%%$'\n'*}"
                 [ -n "$ref" ] || { echo "no release tags found on $remote" >&2; exit 1; }
                 git fetch --quiet --tags "$remote"

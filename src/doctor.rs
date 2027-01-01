@@ -518,7 +518,7 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
     {
         out.push(finding(
             Level::Warn,
-            "isolation is off: sessions can read every seat's folders. Turn the guard on: `seat guard warn` (or `strict`)",
+            "the guard is off: sessions can read every seat's folders. Turn it on: `seat guard warn` (or `strict`)",
         ));
     } else {
         for s in cfg

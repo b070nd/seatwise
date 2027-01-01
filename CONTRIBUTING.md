@@ -88,5 +88,22 @@ tested with. The merge button would add the maintainer's own identity to every m
 2. Merge that, then tag the commit `vx.y.z` and push the tag. The release workflow checks that the tag, `Cargo.toml` and
    the changelog agree, builds binaries for Linux, macOS and Windows (x86_64 and arm64) with the same workflow as the preflight, checks
    each archive, and publishes them with checksums, build provenance and the changelog section as notes.
+   A tag like `vx.y.z-rc.1` becomes a prerelease, and never the latest release.
 3. Publish the same commit to crates.io: with the tag checked out and a clean working tree, run
    `cargo publish --locked`. A published version can't be replaced, only yanked, so check the release first.
+
+An urgent security fix goes out alone, without what is under Unreleased: as a branch from the last release's tag, which
+gets into `main` by a pull request afterwards.
+
+A release waits when one of the five rules in [PROTOCOL.md](PROTOCOL.md) is broken. For example: an ordinary command
+deletes or replaces what is somebody else's, a `strict` start uses another account than the one that was checked, an
+update changes which account a project belongs to, or a command that deletes says it is done and isn't. It also waits when
+the README's first hour doesn't work with the released binary. Other findings don't hold it up. Before 1.0, and whenever one of these parts changed, also
+look at the following with the released binary, and bring "What has been seen in real use" in
+[docs/stability.md](docs/stability.md) up to date:
+
+- the README's first hour on a computer or user without Claude Code accounts;
+- an update of a setup that is in use, and that each project still belongs to the same seat;
+- a start in the wrong project, in the right one, and with a login for another organization;
+- `seat remove` and `seat uninstall`: the accounts, projects and files of your own are still there;
+- one of them stopped halfway and run again.

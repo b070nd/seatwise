@@ -231,7 +231,7 @@ pub fn seat(
             },
         ),
         fact(
-            "isolation",
+            "guard",
             format!(
                 "enforcement {}, hooks {}",
                 st.enforcement.as_str(),

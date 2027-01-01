@@ -4,7 +4,7 @@ version = "0.23.2"
 edition = "2024"
 # The oldest Rust it builds with (sysinfo needs 1.95); CI checks it.
 rust-version = "1.95"
-description = "Many Claude Code and Codex accounts on one computer, without leaks between them: a login, settings and folders per seat, an optional guard, and teams of seats"
+description = "Stop opening the wrong Claude Code account in the wrong project: a login, settings and folders per account, and a guard against mix-ups"
 license = "MIT"
 repository = "https://github.com/b070nd/seatwise"
 documentation = "https://github.com/b070nd/seatwise#readme"

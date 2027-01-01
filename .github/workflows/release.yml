@@ -57,7 +57,10 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # v1.0.0-rc.1 is a prerelease, never the latest release. What follows a `+` doesn't count.
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          early=()
+          case "${GITHUB_REF_NAME%%+*}" in *-*) early=(--prerelease --latest=false) ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${early[@]}" \
             --title "$GITHUB_REF_NAME" --notes-file dist/release-notes.md \
             dist/seatwise-* dist/checksums.txt

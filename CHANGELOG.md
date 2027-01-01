@@ -37,9 +37,15 @@ seatwise takes less for its own, and checks more of what it did.
   name.
 - `seat remove` and `seat uninstall` name the sandbox settings that stay in a seat because seatwise 0.21.1 or before wrote
   them, also when the level was turned off before.
+- A version such as `1.0.0-rc.1` would have been published as the latest release, and `./build.sh` would have installed it
+  as that.
 
 ### Changed
 
+- The README, `seat guard` and the package's description say what the guard is for: it catches mistakes, also at `strict`,
+  and doesn't isolate files. `seat show` and `seat doctor` say "guard" where they said "isolation".
+- The [stability page](docs/stability.md#what-has-been-seen-in-real-use) says what has been seen in real use, and what
+  only in tests.
 - The README's first hour works on a computer with no account and no project folder, and starts the first session with
   `seat run auto`.
 - The [stability page](docs/stability.md) says that `--purge` takes the desktop app's scratch workspaces along, and what

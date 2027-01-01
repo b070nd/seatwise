@@ -163,7 +163,7 @@ The parts seatwise relies on belong to the hosts: the hook events and their inpu
   Codex releases. It starts both on a guarded seat (`tests/host.rs`), checks that the hooks are written and current,
   and validates the `settings.json` seatwise writes against Claude Code's published settings schema.
 - That needs no account, so it can't show that a signed-in session fires the hooks. That is checked by hand before
-  each release (CONTRIBUTING.md).
+  each release (CONTRIBUTING.md). [Stability](stability.md#what-has-been-seen-in-real-use) lists what has been seen.
 
 ## Defaults
 

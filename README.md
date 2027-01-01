@@ -1,6 +1,6 @@
 # seatwise
 
-**Many Claude Code accounts on one computer, each kept to its own projects.**
+**Stop opening the wrong Claude Code account in the wrong project.**
 
 [![ci](https://github.com/b070nd/seatwise/actions/workflows/ci.yml/badge.svg)](https://github.com/b070nd/seatwise/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/seatwise.svg)](https://crates.io/crates/seatwise)
@@ -15,6 +15,9 @@ seat: /Users/you/code/acme/billing belongs to seat 'work', not 'personal'.
   resolution: Use: seat run work
 ```
 
+It prevents common mix-ups of accounts and projects. It does not isolate files: don't rely on it to keep an agent away
+from a project that it must never read. For that, use separate users on the computer, or separate computers.
+
 It catches three mistakes that are easy to make with several accounts:
 
 - **A session in the wrong folder.** A work session can read your personal projects, or another client's, as easily as
@@ -22,9 +25,9 @@ It catches three mistakes that are easy to make with several accounts:
 - **A login to the wrong organization.** With one email in two organizations, `/login` can pick the wrong one.
 - **A link in the wrong browser.** A login link from the work seat opens in your personal browser profile.
 
-seatwise guards against mistakes. It [is not a sandbox](docs/security.md), and it has
-[known gaps](docs/limits.md#limits-what-is-enforced-and-what-isnt). If you only need to switch accounts, a shell alias is
-enough: `alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'`.
+What it checks and what gets past it is in [Good to know](docs/limits.md#limits-what-is-enforced-and-what-isnt), and what
+has been seen working in real use in [Stability](docs/stability.md#what-has-been-seen-in-real-use). If you only need to
+switch accounts, a shell alias is enough: `alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'`.
 
 > **Status:** early (0.x) and looking for testers. Works on macOS, Linux and Windows, with Claude Code and Codex. Not
 > affiliated with Anthropic or OpenAI.
@@ -129,6 +132,8 @@ One seat can have a level of its own: `seat guard personal warn`, and `seat guar
 | `off` | allowed: folders only pick the seat; a wrong account is warned about | not checked |
 | `warn` | warns | asks you before touching another seat's files |
 | `strict` | refused | blocked |
+
+`strict` is strict about mistakes. It isn't a wall: a script can still open another seat's file, for example.
 
 On Codex seats, which can't ask, `warn` blocks instead (not yet seen in a live Codex session).
 

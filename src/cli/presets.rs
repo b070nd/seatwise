@@ -755,6 +755,7 @@ fn guard_cmd(target: Option<String>, level: Option<String>) -> Result<i32> {
         outln!(
             "strict   blocks that, and a start in another seat's folder or on the wrong account"
         );
+        outln!("{NOT_A_SANDBOX}");
         outln!("set it with `seat guard <level>` or `seat guard <seat> <level>`");
         return Ok(0);
     };
@@ -802,8 +803,18 @@ fn guard_cmd(target: Option<String>, level: Option<String>) -> Result<i32> {
         );
     }
     outln!("restart the sessions that are running, so that they have it too");
+    let on = |s: &Seat| cfg.enforcement_of(s) != Enforcement::Off;
+    if cfg
+        .seats
+        .iter()
+        .any(|s| seat.as_ref().is_none_or(|name| *name == s.name) && on(s))
+    {
+        outln!("{NOT_A_SANDBOX}");
+    }
     Ok(0)
 }
+
+const NOT_A_SANDBOX: &str = "the guard catches mistakes, also at strict; it is not a sandbox, and some ways to a file get past it";
 
 /// A seat's guard level, and whether its hooks fit it.
 fn guard_line(cfg: &Config, s: &Seat, exe: &std::path::Path) -> String {

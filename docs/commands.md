@@ -23,7 +23,7 @@ How every command reads its arguments:
 | [Set up seats](#set-up-seats) | `init`, `add`, `login`, `pin`, `config-path`, `enable`, `disable`, `remove`, `clean` |
 | [Give folders to seats](#give-folders-to-seats) | `link`, `unlink`, `owner`, `import projects` |
 | [Start sessions](#start-sessions) | `run`, `session`, `sessions`, `shell-init`, `command`, `shim`, `completions` |
-| [Turn on isolation](#turn-on-isolation) | `guard`, `install-hooks`, `sandbox`, `log`, `doctor` |
+| [Turn on the guard](#turn-on-the-guard) | `guard`, `install-hooks`, `sandbox`, `log`, `doctor` |
 | [See what's going on](#see-whats-going-on) | `sumup`, `list`, `show`, `projects`, `ps`, `explain`, `check`, `usage`, `statusline` |
 | [Plans, usage and compaction](#plans-usage-and-compaction) | `profile`, `compact`, `run --with` |
 | [Share skills and agents](#share-skills-and-agents) | `share`, `skills`, `home` |
@@ -314,9 +314,11 @@ since a copy on a drive that isn't there looks the same. So is one that 0.21.1 o
 it went to; it stays in the record. Configs on one data folder each resume only their own. A record that can't be read is named and left as it is, and `session move`
 then copies nothing until it is fixed or removed. Run it in your own terminal: from inside a session it is refused.
 
-## Turn on isolation
+## Turn on the guard
 
-Isolation is off until you choose a level, for every seat or for one (`seat init` proposes `warn`):
+The guard is off until you choose a level, for every seat or for one (`seat init` proposes `warn`). It catches mistakes, at
+`strict` too. It [is not a sandbox](security.md#what-it-does-not-protect-against), and
+[some ways to a file get past it](limits.md#limits-what-is-enforced-and-what-isnt).
 
 ```sh
 seat guard                  # each seat's level, and whether its hooks are in place
@@ -348,7 +350,7 @@ A seat signed into the wrong org always gets a warning, and under `strict` it is
 | `seat guard [seat] [off\|warn\|strict\|default]` | Shows or sets the level, and puts the hooks in or takes them out. It looks at the hooks again afterwards: if a seat's couldn't be put in, it names the file and exits with 1. Setting it is for a person, not a session; showing it is for anyone |
 | `seat install-hooks [seats]...` | Installs or refreshes the guard hooks in each seat's `settings.json`, or removes them where enforcement is off. Every config change made through seatwise (the TUI, `seat team sync`, any command that writes the config) does the same for each seat; a seat whose settings file can't be read is said and left alone. `seat run` also puts missing hooks back on a guarded seat, and a `strict` seat that can't get them doesn't start |
 | `seat log [-n N] [--operations]` | What the hooks blocked or warned about lately (20 events by default), and where the run logs are. `--operations` shows the end of the operation log instead (see `log_operations`) |
-| `seat doctor [--fix]` | Everything that weakens isolation or stops a seat from working; `--fix` installs or removes hooks and the shim |
+| `seat doctor [--fix]` | Everything that weakens the guard or stops a seat from working; `--fix` installs or removes hooks and the shim |
 | `seat doctor --upgrade` | After an update from 0.21.1 or before: what is left to do here and what works differently, then the findings |
 
 ```console
@@ -467,7 +469,7 @@ $ seat sandbox frontier write        # or read, full, off
 |---|---|
 | `seat sumup [--json]` | Where things stand, on one screen. See [Catching up](#catching-up) |
 | `seat list [--json]` | Every seat: config folder, account, plan, identity check, enforcement, hooks, link mode, profile, folders |
-| `seat show <seat> [--json]` | One seat in full: account, plan, identity, isolation, links, desktop app, and its projects |
+| `seat show <seat> [--json]` | One seat in full: account, plan, identity, guard, links, desktop app, and its projects |
 | `seat projects [--json]` | Every project folder: its seat, preset, sessions and when it was last used. Sessions are counted from the transcripts still on disk, so those Claude Code has deleted (`cleanupPeriodDays`) are not in the count |
 | `seat ps [--json]` | The agent sessions running now, by seat, with each one's settings fingerprint. A session whose environment can't be read is listed as `(unknown)` |
 | `seat explain [path] [--seat s] [--with p] [--json]` | What a session in a folder would run with: group, preset, each settings layer, and which layer set each value |
@@ -867,4 +869,4 @@ in `/hooks`. Enforcement doesn't work the same: its hooks can't ask, so where `w
 shows the ChatGPT plan, or "API key" for a seat signed in with an OpenAI API key (seatwise only checks that a key is
 there; it never reads or keeps it). An API-key login has no account to pin, so the org and email checks don't apply to
 it. Usage profiles and `seat usage` are Claude Code only. The exact Codex hook input is not yet checked against a real
-Codex install, so treat Codex isolation as best effort for now.
+Codex install, so treat the guard on Codex as best effort for now.

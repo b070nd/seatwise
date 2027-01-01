@@ -86,11 +86,30 @@ start that fails while it writes.
 - The guard's hooks from an earlier 1.x keep guarding after an update, as long as `seat` is where it was. The next start
   renews them. If you moved the program, run `seat doctor --fix`: until then the hooks can't run.
 
+## What has been seen in real use
+
+A version number says what stays the same, not how much something has been tried. The tests run on macOS, Linux and
+Windows with stand-ins for the agents, and every week the latest Claude Code starts on a guarded seat without an account.
+What a person, or the real program, has shown beyond that:
+
+| Part | Seen | If it changes in Claude Code |
+|---|---|---|
+| A session runs in its seat's folder, signed in | before each release, on macOS (0.23.2: 2027-01-01) | a session can be on the wrong account |
+| The guard refuses a file of another seat's folder, and an agent started past it | in the same sessions | mistakes aren't caught |
+| Its other checks | partly; each that hasn't been says so in [Good to know](limits.md) | some mistakes aren't caught |
+| A login that has ended, or is for another organization | in tests only | `seat list` can call it fine; `seat check --login` asks Claude Code |
+| The plugin with the skills, and `seat uninstall` | the real Claude Code in a temporary folder, 2027-01-01; not on a setup in use | the skills are missing, or an entry stays |
+| The vault in the macOS keychain | by hand, 2026-12-31; not with a locked keychain | not affected |
+| The desktop app on a seat | it opened with the hooks in place, 2026-12-31; not the hooks at work | the app may open on another account |
+| Updating Claude Code with `seat update` | with stand-ins for the installers only | an update isn't made, or isn't noticed |
+| Linux and Windows | in tests only, no signed-in session on record | as above |
+
 ## What is not promised
 
 - **What the guard catches.** A fix can make it refuse more, in any release. It
   [is not a sandbox](security.md#what-it-does-not-protect-against).
-- **Teams and the vault**, which are experimental.
+- **Teams and the vault**, which are experimental: their commands and files can change. Something of yours lost or
+  mixed up there is a bug all the same.
 - **Codex seats.** They work the same way, but have been tried less.
 - **What follows another program:** the desktop app, presets, usage profiles, compaction, sandboxes, usage numbers and the
   settings catalog change when Claude Code does.

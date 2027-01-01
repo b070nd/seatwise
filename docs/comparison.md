@@ -12,7 +12,7 @@ They change quickly; a correction is welcome as an issue or pull request.
 
 | Tool | The problem it solves | Pick it when |
 |---|---|---|
-| seatwise | Several accounts on one computer that must not leak into each other | work, personal or client content must stay with its own account |
+| seatwise | Opening the wrong account in the wrong project | each account has projects of its own, and mixing them up would matter |
 | [claude-swap](https://github.com/realiti4/claude-swap) (`cswap`) | Getting the most out of several subscriptions by switching the stored login before a limit is hit | the accounts are interchangeable and you want automatic rotation |
 | [claude-squad](https://github.com/smtg-ai/claude-squad) (`cs`) | Many agent sessions in parallel on one repository, each in a tmux session and git worktree | you want one screen to run, review and commit parallel work |
 | [ccusage](https://github.com/ccusage/ccusage) | Tokens and cost, read from the agents' local logs | you want reports on what you used |

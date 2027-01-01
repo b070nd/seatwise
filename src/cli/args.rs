@@ -295,7 +295,7 @@ pub(crate) enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// One seat in full: account, plan, identity, isolation, links, desktop app, and its projects
+    /// One seat in full: account, plan, identity, guard, links, desktop app, and its projects
     Show {
         seat: String,
         #[arg(long)]
@@ -319,7 +319,7 @@ pub(crate) enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Check for anything that weakens the isolation between seats or stops one from working
+    /// Check for anything that weakens the guard or stops a seat from working
     Doctor {
         /// Apply the fixes doctor knows (hooks, shim)
         #[arg(long)]

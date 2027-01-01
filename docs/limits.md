@@ -16,7 +16,7 @@ The small print: what to expect, what is checked and what isn't, and what seatwi
   down a team and deciding its requests, and `tui`. No setting hands them back. Commands that only read run, such as
   `seat list`, `owner` and `doctor`; `seat sessions` is the exception and is refused too. This holds with
   enforcement off too.
-- **Exit codes** say why a command failed: 1 failure, 2 usage error, 3 refused by the isolation guard (wrong or closed
+- **Exit codes** say why a command failed: 1 failure, 2 usage error, 3 refused by the guard (wrong or closed
   folder, wrong org), 4 no such seat, preset or group. An error may add a `resolution:` line with what to do.
 - **Logs.** Every `seat run` and every failing command writes a run log in `<data dir>/logs` (the newest 50 are kept;
   a failure ends with `log: <path>`). Hook blocks and warnings go to `hooks.log`; `seat log` shows the latest. With `log_operations`, every tool call of a Claude Code session seatwise starts goes to `operations.log` (`seat log --operations`); only calls that ran are logged, not refused ones, and Codex seats and sessions started without seatwise aren't covered. Lines
