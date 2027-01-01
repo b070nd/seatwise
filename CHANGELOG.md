@@ -7,11 +7,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.0] - 2027-01-01
+
+Easier to start with and to leave: the guard is set with a command, a start can be looked at first, and seatwise can take
+itself off a computer.
+
+### After updating
+
+There is nothing you have to do. Two things can matter to a script:
+
+- `--dry-run` right after the seat (`seat run work --dry-run`, `claude-work --dry-run`) is seatwise's now and starts
+  nothing. It went to the agent before, and later in the arguments it still does.
+- `seat enable` and `seat disable` exit with 4 for a name that doesn't exist, as documented. It was 1.
+
 ### Added
 
 - `seat uninstall` takes seatwise off a computer, after showing what that is and asking. What it put into your seats'
   folders, your projects and the system comes out, its stored secrets are deleted, and its records and config go to the
-  trash. Your logins, chats and projects stay. `--dry-run` only shows it.
+  trash. Your logins, chats and projects stay. `--dry-run` only shows it. Seen working with the real Claude Code on a test
+  setup, not yet on one in use with stored secrets or the background job.
 - `seat guard [seat] [off|warn|strict|default]` shows or sets how strict the guard is, without editing the config, and
   says when a seat's hooks couldn't be put in.
 - `seat run --dry-run <seat|auto>` shows what would start and whether it would, and starts and changes nothing.
@@ -25,9 +39,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- What `seat run` itself prints, a dry run included, shows placeholders instead of account details to an agent or a pipe,
-  as the other commands do.
-- `seat enable` and `seat disable` exit with 4 for a name that doesn't exist, as documented. It was 1.
+- What `seat run` itself prints shows placeholders instead of account details to an agent or a pipe, as the other commands
+  do.
 - `seat remove` also takes the skills, the enforced compaction window and the sandbox level out of the seat's folder,
   and puts back the values they replaced. They stayed there before.
 - `seat sentinel uninstall` stops the background job before it deletes the job's file, by which the
@@ -1067,7 +1080,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/b070nd/seatwise/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/b070nd/seatwise/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/b070nd/seatwise/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/b070nd/seatwise/compare/v0.20.0...v0.21.0
