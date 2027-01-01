@@ -119,6 +119,9 @@ fn usual_data() -> PathBuf {
     base.join("seatwise")
 }
 
+/// The variables that say where a setup is.
+pub const PLACES: [&str; 3] = ["SEATWISE_HOME", "SEATWISE_CONFIG", "SEATWISE_DATA"];
+
 /// What a process that doesn't get this one's environment needs to use the same setup; empty for the usual one.
 pub fn chosen() -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
@@ -144,7 +147,7 @@ pub fn chosen() -> Vec<(&'static str, String)> {
 /// # Safety
 /// Only while no other thread runs, as for [`std::env::set_var`].
 pub unsafe fn settle_env() {
-    for k in ["SEATWISE_HOME", "SEATWISE_CONFIG", "SEATWISE_DATA"] {
+    for k in PLACES {
         if let Some(v) = std::env::var_os(k)
             && std::path::Path::new(&v).is_relative()
             && let Ok(whole) = std::path::absolute(&v)

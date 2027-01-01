@@ -136,7 +136,7 @@ fn seatwises(seat: &Seat, name: &str, def: &Value) -> bool {
 /// This says nothing about who may change them. Codex gives a server only what its definition says, Claude Code the
 /// session's variables under it. One that is off isn't started.
 pub fn of_others(seat: &Seat) -> Result<Vec<String>> {
-    let paths = ["SEATWISE_HOME", "SEATWISE_CONFIG", "SEATWISE_DATA"];
+    let paths = crate::paths::PLACES;
     let here = crate::paths::chosen();
     let codex = seat.agent == Agent::Codex;
     let present = match present(seat) {

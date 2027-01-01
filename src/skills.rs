@@ -410,10 +410,15 @@ fn installed_plugins(seat: &Seat) -> Result<Value> {
 /// only isn't. Older records name no scope.
 fn is_installed(plugins: &Value, id: &str) -> bool {
     let everywhere = |v: &Value| v["scope"].is_null() || v["scope"] == "user";
+    installs(plugins, id).iter().any(everywhere)
+}
+
+/// The installations of `id`: a list, or one by itself.
+fn installs<'a>(plugins: &'a Value, id: &str) -> &'a [Value] {
     match &plugins[id] {
-        Value::Null => false,
-        Value::Array(installs) => installs.iter().any(everywhere),
-        install => everywhere(install),
+        Value::Null => &[],
+        Value::Array(all) => all,
+        one => std::slice::from_ref(one),
     }
 }
 
@@ -832,11 +837,7 @@ pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
             }
             // For a project: with the marketplace Claude Code takes these out too.
             let left = installed_plugins(seat).unwrap_or_default();
-            if sure
-                && left[plugin_id()]
-                    .as_array()
-                    .is_some_and(|all| !all.is_empty())
-            {
+            if sure && !installs(&left, &plugin_id()).is_empty() {
                 notes.push(format!(
                     "kept: the plugin {}, where it was installed for a project",
                     plugin_id()

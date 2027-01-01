@@ -126,7 +126,7 @@ fn reads_like_it(folder: Option<&str>, name: &str, bytes: &[u8]) -> bool {
         (None, "upgrade.json") => json == Value::Bool(true),
         // Files, and the digest of each.
         (None, _) => all(|v| v.as_str().is_some_and(|d| hex(d, 64))),
-        (Some("bin"), _) => text.contains("seatwise shim"),
+        (Some("bin"), _) => crate::shim::is_ours(&text),
         (Some("check"), n) if n.ends_with(".txt") => crate::check::is_note(&text),
         (Some("check"), _) => all(|v| v.get("stamp").is_some()),
         (Some("comments"), _) => bytes.is_empty(),
@@ -174,7 +174,8 @@ fn starts_like_it(folder: Option<&str>, name: &str, bytes: &[u8]) -> bool {
             && matches!(bytes.first(), Some(b'{' | b'['))
             && serde_json::from_slice::<Value>(bytes).is_err_and(|e| e.is_eof())
     };
-    bytes.is_empty() || cut() || reads_like_it(folder, name, bytes)
+    let shim = || folder == Some("bin") && crate::shim::is_start(&String::from_utf8_lossy(bytes));
+    bytes.is_empty() || cut() || shim() || reads_like_it(folder, name, bytes)
 }
 
 /// Whether the file is known to be seatwise's. One that can't be read isn't.

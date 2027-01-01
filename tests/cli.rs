@@ -20307,7 +20307,8 @@ fn uninstall_takes_the_records_of_an_earlier_version() {
 fn a_failed_uninstall_still_knows_the_config_copies() {
     use std::os::unix::fs::PermissionsExt;
     let e = setup_with("");
-    fs::create_dir_all(e.home.join(".claude/projects")).unwrap();
+    // Not the usual folder: a `claude` of somebody else's, started without one, counts as running on that.
+    fs::create_dir_all(e.home.join(".claude-x/projects")).unwrap();
     let dir = e.home.join("cfg");
     fs::create_dir_all(&dir).unwrap();
     let config = dir.join("config.toml");
@@ -20857,5 +20858,220 @@ fn the_guard_says_that_it_is_not_a_sandbox() {
         let t = ok(&e.seat("", args).output().unwrap());
         let guarded = args[1] == "off"; // `a` still has its own level then
         assert_eq!(t.contains("not a sandbox"), guarded, "{args:?}: {t}");
+    }
+}
+
+/// What is called like the shim and doesn't read as seatwise writes it is somebody's own.
+#[test]
+fn a_claude_of_yours_in_the_shims_folder_stays() {
+    let name = if cfg!(windows) {
+        "claude.cmd"
+    } else {
+        "claude"
+    };
+    let e = setup_with("");
+    ok(&e.seat("", &["shim", "install"]).output().unwrap());
+    let shim = e.home.join("data/bin").join(name);
+    let shipped = read(&shim);
+    for mine in [
+        "#!/bin/sh\necho mine\n".to_string(),
+        "#!/bin/sh\n# instead of the seatwise shim\nexec my-claude \"$@\"\n".into(),
+        format!("{shipped}echo mine\n"),
+        shipped.replace("run auto", "run work"),
+    ] {
+        fs::write(&shim, &mine).unwrap();
+        for args in [["shim", "install"], ["shim", "uninstall"]] {
+            let (code, t) = run_text(&e, "", &args);
+            assert!(code == Some(1) && t.contains(name), "{args:?}: {t}");
+            assert_eq!(read(&shim), mine, "{args:?}");
+        }
+        let (_, t) = run_text(&e, "", &["doctor", "--fix"]);
+        assert_eq!(read(&shim), mine, "{t}");
+        assert!(
+            t.contains("isn't known to be seatwise's shim") && !t.contains("reinstalled"),
+            "{t}"
+        );
+    }
+    let mine = read(&shim);
+    let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert_eq!(read(&shim), mine, "{t}");
+    assert!(t.contains(&format!("bin/{name}")), "{t}");
+    assert!(!t.contains("shim goes"), "{t}");
+}
+
+/// One that an older `seat` at another place wrote is still seatwise's.
+#[test]
+fn a_shim_for_another_seat_binary_is_seatwises() {
+    let e = setup_with("");
+    ok(&e.seat("", &["shim", "install"]).output().unwrap());
+    let shim = fs::read_dir(e.home.join("data/bin")).unwrap();
+    let shim = shim.map(|f| f.unwrap().path()).next().unwrap();
+    let shipped = read(&shim);
+    let old = shipped.replace(env!("CARGO_BIN_EXE_seat"), "/old/place/seat");
+    assert_ne!(old, shipped);
+    fs::write(&shim, &old).unwrap();
+    let (_, t) = run_text(&e, "", &["doctor", "--fix"]);
+    assert!(t.contains("reinstalled"), "{t}");
+    assert_eq!(read(&shim), shipped);
+    fs::write(&shim, &old).unwrap();
+    let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert!(t.contains("shim goes") && !shim.exists(), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_shims_place_is_left_with_what_it_leads_to() {
+    let e = setup_with("");
+    let (real, link) = (e.home.join("my-claude"), e.home.join("data/bin/claude"));
+    fs::write(&real, "mine").unwrap();
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    for args in [&["shim", "install"][..], &["shim", "uninstall"]] {
+        assert_eq!(run_text(&e, "", args).0, Some(1));
+    }
+    ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert!(link.symlink_metadata().is_ok() && read(&real) == "mine");
+}
+
+/// A job under the sentinel's name is seatwise's when it runs `seat` and reads as seatwise writes it.
+#[cfg(unix)]
+#[test]
+fn a_background_job_of_yours_under_the_sentinels_name_stays() {
+    let e = setup_with("");
+    let (path, last) = scheduler(&e);
+    let log = e.home.join("calls");
+    let run = |args: &[&str]| {
+        let o = e.seat("", args).env("PATH", &path).output().unwrap();
+        (o.status.code(), text(&o))
+    };
+    assert_eq!(run(&["sentinel", "install"]).0, Some(0));
+    let (file, line) = if cfg!(target_os = "macos") {
+        (last, "  <key>StartInterval</key>")
+    } else {
+        (
+            last.with_file_name("seatwise-sentinel.service"),
+            "ExecStart=",
+        )
+    };
+    let ours = read(&file);
+    let seat = env!("CARGO_BIN_EXE_seat");
+    for mine in [
+        ours.replace(seat, "/opt/mine/backup"),
+        ours.replace(line, &format!("# mine\n{line}")),
+        "mine, and nothing else\n".into(),
+        "bplist00\u{0}".into(),
+    ] {
+        assert_ne!(mine, ours);
+        fs::write(&file, &mine).unwrap();
+        fs::remove_file(&log).unwrap_or_default();
+        for args in [
+            &["sentinel", "install"][..],
+            &["sentinel", "install", "--dry-run"],
+            &["sentinel", "uninstall"],
+            &["sentinel", "uninstall", "--dry-run"],
+        ] {
+            let (code, t) = run(args);
+            assert!(
+                code == Some(1) && t.contains("isn't seatwise's") && t.contains("sentinel"),
+                "{args:?}: {t}"
+            );
+        }
+        let (code, t) = run(&["uninstall", "--dry-run"]);
+        assert!(
+            code == Some(0) && t.contains("isn't seatwise's") && !t.contains("job stops"),
+            "{t}"
+        );
+        assert_eq!(read(&file), mine);
+        assert!(!log.exists(), "{}", read(&log));
+    }
+    let (code, t) = run(&["uninstall", "--yes"]);
+    assert_eq!(code, Some(0), "{t}");
+    assert!(file.exists() && e.home.join("job").exists() && !log.exists());
+}
+
+/// With everything at its usual place the job names no config: that alone doesn't make it this one's.
+#[cfg(unix)]
+#[test]
+fn a_job_without_settings_isnt_the_usual_configs_by_that() {
+    let e = setup_with("");
+    let (path, last) = scheduler(&e);
+    let usual = e.home.join(".config/seatwise/config.toml");
+    fs::create_dir_all(usual.parent().unwrap()).unwrap();
+    fs::copy(&e.config, &usual).unwrap();
+    let run = |args: &[&str]| {
+        let mut seat = e.seat("", args);
+        for k in ["HOME", "CONFIG", "DATA"] {
+            seat.env_remove(format!("SEATWISE_{k}"));
+        }
+        for k in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+            seat.env_remove(k);
+        }
+        ok(&seat
+            .env("HOME", &e.home)
+            .env("PATH", &path)
+            .output()
+            .unwrap())
+    };
+    run(&["sentinel", "install"]);
+    assert!(!read(&last).contains("SEATWISE_CONFIG"));
+    let t = run(&["uninstall", "--dry-run"]);
+    assert!(t.contains("background job stops"), "{t}");
+    fs::write(&last, "somebody's own\n").unwrap();
+    let t = run(&["uninstall", "--dry-run"]);
+    assert!(
+        t.contains("isn't seatwise's") && !t.contains("job stops"),
+        "{t}"
+    );
+}
+
+/// What 0.21.1 and before wrote, whose settings came in another order, is seatwise's.
+#[cfg(unix)]
+#[test]
+fn a_background_job_from_an_older_version_still_goes() {
+    let e = setup_with("");
+    let (path, last) = scheduler(&e);
+    let run = |args: &[&str]| ok(&e.seat("", args).env("PATH", &path).output().unwrap());
+    run(&["sentinel", "install"]);
+    let file = if cfg!(target_os = "macos") {
+        last
+    } else {
+        last.with_file_name("seatwise-sentinel.service")
+    };
+    let text = read(&file);
+    let (env, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.contains("SEATWISE_"));
+    let first = text.lines().position(|l| l.contains("SEATWISE_")).unwrap();
+    let mut lines = rest;
+    for l in env.iter().filter(|l| !l.contains("KEYCHAIN")) {
+        lines.insert(first, l);
+    }
+    let old = (lines.join("\n") + "\n").replace(env!("CARGO_BIN_EXE_seat"), "/gone/0.9/seat");
+    assert_ne!(old, text);
+    fs::write(&file, old).unwrap();
+    let t = run(&["uninstall", "--yes"]);
+    assert!(t.contains("job is gone") && !file.exists(), "{t}");
+}
+
+/// An installation can be on record by itself as well as in a list.
+#[test]
+fn a_plugin_left_for_a_project_is_named_however_it_is_on_record() {
+    for listed in [true, false] {
+        let e = setup();
+        ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+        let plugins = e.home.join(".seat-a/plugins");
+        // Not registered any more: nothing takes the project's out with the marketplace.
+        fs::remove_file(plugins.join("known_marketplaces.json")).unwrap();
+        let one = serde_json::json!({"scope": "project", "projectPath": e.home.join("proj-a"), "installPath": "x"});
+        let one = if listed {
+            serde_json::json!([one])
+        } else {
+            one
+        };
+        let record = serde_json::json!({"version": 2, "plugins": {"seatwise@seatwise": one}});
+        fs::write(plugins.join("installed_plugins.json"), record.to_string()).unwrap();
+        let t = ok(&e.seat("", &["remove", "a", "--yes"]).output().unwrap());
+        assert!(
+            t.contains("where it was installed for a project"),
+            "listed {listed}: {t}"
+        );
     }
 }

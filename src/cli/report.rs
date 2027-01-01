@@ -397,6 +397,7 @@ pub(crate) fn schedule_out(
     install: bool,
     every: &str,
 ) -> Result<i32> {
+    seatwise::sentinel::refuse_foreign()?;
     if dry_run {
         for (path, text) in &s.files {
             if text.is_empty() {

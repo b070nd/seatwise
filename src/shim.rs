@@ -35,7 +35,60 @@ pub fn script(exe: &Path) -> String {
     }
 }
 
+/// What is in the shim's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shim {
+    None,
+    Ours,
+    /// Somebody's own, or it can't be read.
+    Other,
+}
+
+pub fn there() -> Shim {
+    let f = file();
+    match f.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Shim::None,
+        Ok(m) if m.is_file() && std::fs::read_to_string(&f).is_ok_and(|t| is_ours(&t)) => {
+            Shim::Ours
+        }
+        _ => Shim::Other,
+    }
+}
+
+/// Whether it reads as [`script`] writes it, for a `seat` anywhere.
+pub fn is_ours(text: &str) -> bool {
+    parts().is_some_and(|(start, end)| {
+        text.strip_prefix(start.as_str())
+            .and_then(|t| t.strip_suffix(end.as_str()))
+            .is_some_and(|program| !program.is_empty() && !program.contains('\n'))
+    })
+}
+
+/// Whether it is the start of one.
+pub fn is_start(text: &str) -> bool {
+    parts().is_some_and(|(start, _)| start.starts_with(text) || text.starts_with(&start))
+}
+
+/// What [`script`] writes before and after the program.
+fn parts() -> Option<(String, String)> {
+    let any = script(Path::new("?"));
+    let (start, end) = any.split_once('?')?;
+    Some((start.into(), end.into()))
+}
+
+/// Nothing of somebody else's is written over or removed.
+fn refuse_other() -> Result<()> {
+    anyhow::ensure!(
+        there() != Shim::Other,
+        "{} isn't known to be seatwise's shim, so it stays. If you don't need it, delete or move it yourself, then \
+         do this again",
+        file().display()
+    );
+    Ok(())
+}
+
 pub fn install(exe: &Path) -> Result<PathBuf> {
+    refuse_other()?;
     let f = file();
     std::fs::create_dir_all(dir())?;
     crate::store::write(&f, script(exe))?;
@@ -48,15 +101,12 @@ pub fn install(exe: &Path) -> Result<PathBuf> {
 }
 
 pub fn uninstall() -> Result<bool> {
+    refuse_other()?;
     match std::fs::remove_file(file()) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
     }
-}
-
-pub fn installed() -> bool {
-    file().is_file()
 }
 
 /// Whether a fresh login shell finds the shim first: what a new terminal (or a tool starting one) would get.

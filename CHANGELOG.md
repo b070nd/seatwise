@@ -7,6 +7,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### After updating
+
+- `seat shim install` and `uninstall`, and `seat sentinel install` and `uninstall`, exit with 1 when a file or job of
+  somebody else's has the name of seatwise's. It stays, and is named.
+
+### Fixed
+
+- `seat uninstall`, `seat shim` and `seat doctor --fix` deleted or replaced a program of yours called `claude` in the
+  shim's folder. Only a shim that reads as seatwise writes it is theirs to change.
+- `seat uninstall` and `seat sentinel` took any background job under the sentinel's name for seatwise's. It has to run
+  `seat` and read as seatwise writes it.
+- On Windows a list of tasks that came only in part counted as proof that the background job was gone.
+- On Windows `SEATWISE_NO_KEYCHAIN` made the usual config's background job look like another's, so it stayed.
+- `seat remove` and `seat uninstall` didn't name a plugin left for a project when Claude Code has it on record by itself
+  and not in a list.
+
 ## [0.23.4] - 2027-01-01
 
 What can't be shown to be seatwise's stays, and a background job counts as stopped once the system says so.

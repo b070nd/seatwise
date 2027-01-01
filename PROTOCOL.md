@@ -176,13 +176,14 @@ states, who moves it, and how it gets out of each one.
 | Uninstall | shown → every seat's folder, the project presets and the sentinel's job cleaned (a failure stops here, with the config and the records in place, and running it again goes on) → secrets deleted → the config's copies to the trash → data folder, whose record tells them → config, last; what the trash refuses stops it there. The data folder stays while another config has records in it, or while something lies in it, or directly in a folder of seatwise's there, that isn't known by name and content (`records::strangers`) | `uninstall`, `records`, `remove::detach` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install --replace-edited` writes over the third | `skills` |
-| Sentinel's job | none → files written → known to the system → stopped → seen to be gone → its files deleted. Not seen to be gone: its files stay, and it exits with 1. It is this config's when its definition names exactly this config and data folder; any other is left by `seat uninstall` and named | `sentinel::job`, `sentinel::carry_out` |
+| Sentinel's job | none → files written → known to the system → stopped → seen to be gone → its files deleted. Not seen to be gone: its files stay, and it exits with 1. It is seatwise's when its definition runs `seat` and reads as seatwise writes it; any other is never replaced, stopped or removed, and is named. It is this config's when it also names exactly this config and data folder; any other is left by `seat uninstall` and named | `sentinel::job`, `sentinel::carry_out` |
 | Skills plugin | not there → files written → listed in the settings → registered with Claude Code for the user, not only for a project (if not: `seat skills install` fails, and the next session registers it) → out of both, seen to be gone. Turned off by the person: stays off until `seat skills install`. The marketplace's name taken by another, which is any that doesn't lead to a folder with seatwise's manifest, or to one seatwise wrote that is gone: nothing is written or removed, and it is named | `skills` |
 | Copy of the config | none → on record with its digest (`config-copies.json`) → made by `seat init --force` → to the trash at the uninstall while it is unchanged. Without a record (0.23.1 and before) it stays and is named | `uninstall::note_copy` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
 | Desktop login | no app data → not known → same or different, kept by the prompt hook of the app's sessions and compared with the command line's account of now; not known again once the data folder changes or is made anew, or when two seats have one; the sessions told of a difference are on record; removed with its seat | `desktop::login` |
 | Desktop update | staged → noted → all quit → one runs alone → updated → others restarted, note removed. Killed on the way: the note (app data folder and config) stays until `--update --yes` with that config has started what is closed; another config leaves it, also on the same app data. What nobody can start (its config gone, no such seat, a name from 0.21.1) is named, then dropped. What the updater wrote and can't be read is unknown, and nothing is quit | `desktop::update` |
-| Shim and shared copies | absent, current or out of date | `shim`, `share` |
+| Shared copies | absent, current or out of date | `share` |
+| Shim | absent, current, for a `seat` elsewhere, or not known to be seatwise's: a file that reads otherwise, a link. That one is never written over or removed, and is named | `shim` |
 | Start check and sentinel | result cached or stamped → fresh → due | `check`, `sentinel` |
 | TUI | stacked input modes; a draft that differs from the file | `tui` |
 
@@ -250,7 +251,8 @@ Open as of 2027-01-01. Remove a line only with the fix and its test.
 - `seat uninstall` knows another config on the same data folder by the secrets and project presets it has on record
   there, or when it is the usual one. One without either isn't noticed, and its tasks and mail go to the trash too.
 - `seat uninstall` has run against the real Claude Code in a temporary folder (2027-01-01), not on a setup in use, nor
-  with a real keychain or a real background job.
+  with a real keychain. A real background job was set up, recognized by its preview and stopped by
+  `seat sentinel uninstall` on the same day (macOS), not by an uninstall itself.
 - `seat uninstall` knows a person's file in the data folder and directly in seatwise's folders there, no deeper: one in
   `data/snapshots/<seat>/` or `data/team/tasks/` goes to the trash with them.
 - Copies that 0.21.1 and before made of a seat's files are known as seatwise's while the seat is in the config or has a
@@ -261,8 +263,12 @@ Open as of 2027-01-01. Remove a line only with the fix and its test.
   another program's: `seat doctor` names them, and a person deletes them.
 - On Windows the sentinel's background job can't be given a config: it runs for the usual one, whichever set it up.
   `seat uninstall` takes it with the usual config, and with any other leaves it and names it.
+- A background job that a person edited, or for a `seat` that ran under another name, counts as somebody else's: it is
+  named, and a person deletes it.
 - What `systemctl --user show` and `schtasks` say about the sentinel's job is from their documentation, not seen with a
-  real job. `launchctl print` was seen to tell a missing job and a missing login from one that is there (macOS 27.2).
+  real job. How Windows gives the job's program in `schtasks /Query /XML` isn't documented for a path in quotes: if it
+  is otherwise than expected, seatwise's own job is left and named. `launchctl print` was seen to tell a missing job and a missing
+  login from one that is there (macOS 27.2).
 - `seat team quickstart` looks for a Codex login in `auth.json` only; Codex can also keep it in the system's credential
   store, and such a seat is called not signed in.
 - That the desktop app's account differs from the command line's is read from what the app sets for its sessions

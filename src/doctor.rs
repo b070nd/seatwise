@@ -608,7 +608,17 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             ),
         ));
     }
-    if shim::installed() {
+    if shim::there() == shim::Shim::Other {
+        out.push(finding(
+            Level::Warn,
+            format!(
+                "{} isn't known to be seatwise's shim, so it is left alone. If you want the shim, move it away and run \
+                 `seat shim install`",
+                shim::file().display()
+            ),
+        ));
+    }
+    if shim::there() == shim::Shim::Ours {
         let current = std::fs::read_to_string(shim::file()).ok() == Some(shim::script(exe));
         if !current {
             out.push(Finding {

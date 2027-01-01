@@ -122,7 +122,7 @@ pub fn plan(cfg: &Config) -> Result<Plan> {
         others_secrets: every.into_iter().filter(|h| !secrets.contains(h)).collect(),
         secrets,
         job: sentinel::job()?,
-        shim: others.is_empty() && shim::installed(),
+        shim: others.is_empty() && shim::there() == shim::Shim::Ours,
         data: data.try_exists()?.then_some(data),
         data_stays,
         config,
@@ -224,6 +224,7 @@ impl Plan {
                         .into(),
                 );
             }
+            sentinel::Job::Foreign => out.push(format!("  kept: {}", sentinel::foreign())),
         }
         if self.shim {
             out.push("  the `claude` shim goes".into());
