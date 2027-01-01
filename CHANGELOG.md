@@ -7,182 +7,149 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.22.0] - 2027-01-01
+
+Keeps what belongs to one seat, project or config from reaching another, and asks before it replaces or removes what may
+be yours.
+
+### After updating
+
+Run `seat doctor --upgrade`: it names what it finds of this in your setup.
+
+- **A config that shares a login, a Codex `config.toml` or `hooks.json` is refused,** and every command with it, until
+  you take that entry out of `share`.
+- Snapshots, histories and sandbox records of 0.21.1 and before say only a seat's name, which another seat can have had.
+  They stay where they are and aren't used. The first start takes new snapshots. Turning off a sandbox level that was set
+  before leaves the seat's settings as they are, and says so.
+- Copies of login files that an earlier version made, because they were in `track`, stay in the data folder until you
+  delete them or `seat clean --apply` moves them to the trash (not on Windows: delete them there).
+- On macOS, set a secret again if it has a line break, a tab or an accented letter, or is longer than about 2000
+  characters. Earlier versions could store or show it wrong.
+- A session moved before the update isn't resumed by `seat session resume`; the refusal has the command that resumes it.
+- A relative `config_dir` is taken from your home folder. Write the full path if you used it from elsewhere.
+- Scripts: `seat unlink --missing` needs `--yes`, `seat skills install` needs `--replace-edited` to write over skills you
+  edited, and `seat list --json` says `guard_configured` instead of `isolated` (the guard is on and its hooks are
+  current, which doesn't say they were seen working).
+- With Kuayle, `[tasks] url` has to be `https://` unless the server is on this computer, and the token also needs
+  `comments:read`.
+
 ### Added
 
 - `seat doctor --upgrade` says in one report what an update from 0.21.1 or before left to do, and what works differently
-  since, for the setup at hand. `seat doctor` points at it while there is something to do, and the first start once.
-- `seat clean` lists the snapshots and histories of 0.21.1 and before, which nothing uses, and says when a login is among
-  them. `--apply` moves them to the trash (not on Windows: delete them there).
-- `seat update` updates Claude Code on this computer through Homebrew, npm or Anthropic's installer, whichever put it
-  there. It leaves alone, and says why: an install it doesn't recognize (which it doesn't start either), a pinned cask,
-  an npm that would skip Claude Code's install script (npm 12) or its optional package, and a shared install whose
-  seats follow different release channels. The desktop app, Claude Duet, seats and projects aren't changed; it says
-  which seats have outdated hooks or skills. Cleaning up is left to the installer. Without `--yes` it only says what it
-  would do (tested with stand-ins for the installers, not yet seen with real ones).
-- `seat login <seat> --desktop` signs the command line in and then opens the seat's desktop app to sign in there with the
-  same account; the two keep separate logins (macOS). A Code session in the app says once when they are on different
-  accounts, and `seat list` (also `--json`: `desktop_account` and `desktop_account_seen`), `seat show`, `seat check` and
-  `seat doctor` show it, with how long ago the app said so. Not yet seen in a live desktop session.
-- `seat check --login` also asks Claude Code (`claude auth status`) whether the stored login still lasts and when it
-  ends at the latest. Claude Code may renew the login on the way, so it is never cut off and a session can't ask.
+  since, for your setup. `seat doctor` points at it while there is something to do, and the first start once.
+- `seat update` updates Claude Code through Homebrew, npm or Anthropic's installer, whichever put it there. Without
+  `--yes` it only says what it would do. It changes no seat, project or desktop app, and leaves alone, with the reason,
+  an install it doesn't recognize or can't update safely. Tested with stand-ins for the installers, not yet seen with
+  real ones.
+- `seat login <seat> --desktop` (macOS) signs the command line in, then opens the seat's desktop app to sign in there with
+  the same account. The two keep separate logins. When their accounts differ, a Code session in the app says so once,
+  and `seat list`, `seat show`, `seat check` and `seat doctor` show it. Not yet seen in a live desktop session.
+- `seat check --login` also asks Claude Code whether the stored login still lasts, and when it ends at the latest.
+- `seat clean` lists the snapshots and histories of 0.21.1 and before, and says when a login is among them.
 - `seat doctor` says that the guard doesn't cover Claude Duet, when it is installed and a seat is guarded.
 
 ### Changed
 
-- `seat run auto` never starts in a folder closed with `seat link none`. Below `strict` it took `default_seat` or asked for
-  a seat.
-- `seat skills install` leaves the skills you edited and names them; `--replace-edited` writes over them.
-- `seat unlink --missing` shows the entries and asks before it removes them (`--yes`: without asking).
-- `seat list --json` says `guard_configured` instead of `isolated`: the guard is on and its hooks are current, which
-  doesn't say they were seen working.
-- `seat doctor --fix` no longer removes folder entries. A drive that isn't plugged in looks like a deleted folder, and
-  the folder's owner and vault values went with the entry. It says which are gone; `seat unlink --missing` removes them.
-- `seat remove` deletes the seat's own secrets where they are stored, and says which. A secret set with another config
-  on the same data folder, or before seatwise recorded that, stays and is named. It exits with 1 when one couldn't be
-  deleted. `seat add` stops when an earlier
-  seat of that name left secrets, team mail or handoffs, until you say `--leftovers keep` or `--leftovers drop`. A new
-  seat used to get them without a word.
-- Files that hold a login (`.credentials.json`, `.claude.json`, `auth.json`) are no longer snapshotted when they are in
-  `track`; a start says so. Copies an earlier seatwise made stay in `snapshots` and `history` in the data folder until
-  you delete them or `seat clean --apply` moves them to the trash.
-- Snapshots, sandbox, compaction and wiring records are kept by a seat's name and its folder. Snapshots, histories and
-  sandbox records of 0.21.1 and before say only the name, which another seat can have had, so they stay where they are
-  and aren't used. **After the update:** the first start takes new snapshots, and turning off a sandbox level that was
-  set before leaves the seat's settings as they are and says so.
-- `seat add` refuses a name that differs from another seat's in capitals only, and `seat doctor` names such seats: on
-  macOS and Windows they share their mail.
-- An issue seatwise makes in Kuayle ends with a line that names its task, so that it is known again when the answer to
-  its making was lost.
-- `[tasks] url` has to be `https://`, unless the Kuayle server is on this computer: the token went out unencrypted.
-- `seat desktop` doesn't open a seat whose desktop data folder another seat uses too, and `seat doctor` reports it:
-  the two would share one login. `seat desktop --quit` doesn't quit an app there that may be the other seat's.
-- A secret that is on record but missing from the keychain (or the vault's file) is an error. The shared value was used
-  in its place without a word.
-- With Kuayle, the token also needs `comments:read`, to see whether a result got through when the answer didn't.
-- `scripts/install.sh` (and `build.sh`) no longer replaces the seats' skills. `seat doctor --fix` updates those you didn't
-  edit. The script warns when the `seat` on your `PATH` isn't the one it just installed.
-- `seat add` refuses a config folder inside another seat's, or around it. `seat doctor` names such seats.
-- `seat add` stops when it has copies and records of the files in a folder that isn't there now, until you say
-  `--leftovers keep` or `drop`. They went without being asked about.
-- A session moved with 0.21.1 or before isn't resumed by `seat session resume`: its record doesn't say which folder it
-  went to. The refusal has the `seat run` line that resumes it.
-- A seat doesn't start while a vault entry exported to it has the name of a variable that decides which account, config or
-  folder a session works with: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `HOME`, `SEATWISE_…`, or an agent's login such as
-  `ANTHROPIC_API_KEY`. The entry took effect after the account was checked. `seat doctor` names it.
-- `seat vault unset` deletes a secret set with 0.21.1 or before only with `--every-config`: every config on the data
-  folder has it.
-- `seat desktop <seat> --quit` and `--restart` are for a person: from an agent session they are refused.
-- `seat clean` leaves the records of which MCP servers seatwise wired, since another config can go by them.
+Accounts and folders:
+
+- `seat run auto` never starts in a folder closed with `seat link none`. Below `strict` it took `default_seat` or asked.
+- A seat doesn't start while a vault entry exported to it has the name of a variable that decides its account, config or
+  folder (`CLAUDE_CONFIG_DIR`, `HOME`, `ANTHROPIC_API_KEY` and others). `seat doctor` names it.
+- With `strict`, a prompt in the desktop app is refused when the app is on another account than the seat's pinned email,
+  or doesn't say which one it is on. Only the command line's account was compared.
+- `seat add` refuses a config folder inside another seat's or around it, and a name that differs from another seat's in
+  capitals only. `seat doctor` names such seats.
+- `seat desktop` doesn't open a seat whose desktop data folder another seat uses too: the two would share one login.
+  `--quit` and `--restart` are for a person, and refused from an agent session.
+- A Codex seat refuses to start with the tool servers of another seat or seatwise setup in it.
+
+Removing and replacing:
+
+- `seat remove` deletes the seat's own secrets and says which. One it can't tell the owner of stays and is named.
+- `seat add` stops when an earlier seat of that name left secrets, team mail, handoffs or copies of its files, until you
+  say `--leftovers keep` or `--leftovers drop`. A new seat used to get them without a word.
+- `seat doctor --fix` no longer removes entries of folders that aren't there, since a drive that isn't plugged in looks
+  the same. `seat unlink --missing` does, and asks first.
+- Skills you edited are left as they are and named, by `seat skills install`, `seat doctor --fix`, `seat hybrid` and
+  `seat add`. Skills of an earlier version count as edited once they are outdated, because it kept no record of what it
+  wrote.
+- `scripts/install.sh` (and `build.sh`) no longer replaces the seats' skills, and warns when the `seat` on your `PATH`
+  isn't the one it just installed.
+- `seat vault pull` replaces only a `.env.local` it wrote itself, unless you say `--force`, and never writes through a
+  link.
+
+Secrets:
+
+- A secret of a seat or a scope belongs to the config it was set with. Those set with 0.21.1 or before stay common to all
+  configs on the data folder, and `seat vault unset` deletes them only with `--every-config`.
+- A secret on record but missing from the keychain (or the vault's file) is an error. The shared value was used instead.
+- Login files are no longer snapshotted when they are in `track`, also through a link.
 
 ### Fixed
 
-- `seat vault set` cut off a secret of more than about 2000 characters in the macOS keychain (950 with line breaks or
-  accents), and its error showed the rest in hex. It is refused now, before anything is stored. If setting one failed
-  over an earlier value, set that one again.
-- `seat vault set` takes all lines of a piped secret, not only the first.
-- `seat init` could give projects of one seat to another: three or more next to each other became an entry for their
-  parent, which was lost when the parent had been used by another seat.
-- `seat login` says when the account couldn't be pinned.
+Logins, files and secrets that could reach the wrong seat:
+
 - A guarded seat could read the files of a seat whose config folder is inside its own.
-- `seat team sync`, or a start, replaced or removed an MCP server you had put in place of one of seatwise's, or that was
-  called `seatwise`. It now stays, and is named.
-- An update of a wired MCP server dropped what you had added to it: variables, tool lists, and for Codex that it was off.
-  Where keeping it would show it on a command line (Claude Code), or it can't go with a connector's change from a command
-  to an address or back, the server stays as it is and is named. A plain address you added to stays when its grant goes.
-- An MCP server changed while seatwise was at it isn't written over.
-- A Codex seat started with the tool servers of another seat or another seatwise setup in it. It now refuses, unless they
-  are turned off, and also when Codex's config can't be read.
-- A connector whose address needs headers was wired into Codex without them. It isn't wired now, and `seat doctor` says so.
-- `seat vault unset` could delete the older secret every config has when a newer one's config was gone. It now deletes
-  nothing then, and records that this config has none of its own. That also ends the error a config got that had always
-  used the shared value.
-- `seat add --leftovers drop` deleted what an earlier seat left before it found that the seat's drive isn't there.
-- `seat desktop --update` started the seats of one config for an update that another config's run had left half done.
-- `seat desktop --update` said there was nothing to update when it couldn't read what the app's updater had downloaded, or
-  when its path had characters other than plain ones.
-- `seat session move` dropped the moved sessions of another config from the record, and `seat session resume` could take
-  them for this one's.
-- The start of a session id was taken for the only match when a seat's sessions couldn't be read.
-- A hard link to a login file was snapshotted when it was in `track` (macOS and Linux).
-- A seat got the snapshots of another seat of its name (one removed before, or one of another config on the same data
-  folder): a file that was missing came back as the other seat's.
-- `seat sync restore` could put the history of `my-notes.md` into `notes.md`, and called a history it couldn't read
-  none.
-- Taking back a Codex seat's sandbox could loosen it: another seat of that name brought its earlier value along, and a
-  `sandbox_mode` you had changed yourself was written over.
-- Two configs on one data folder read, replaced and deleted each other's secrets of a seat's name. Each now has its own.
-  Only secrets from before seatwise recorded whose they are stay common to them.
-- `seat vault set` replaced a secret before it found that it couldn't record whose it is.
-- A secret set again while `seat remove` asked was deleted with the seat.
-- `seat add --leftovers drop` deleted what had come since it looked, and didn't say what was already gone when the seat
-  wasn't added after all.
-- A config took back or replaced the project preset another config had applied. It now leaves it, says whose it is, and
-  gives its own preset to the sessions `seat run` starts.
-- Codex started the team tools and connectors without the config and data folder in use when those aren't the usual ones,
-  so they worked with another setup. (From Codex's source; not yet seen in a live session.)
-- A relative `SEATWISE_CONFIG`, `SEATWISE_DATA` or `SEATWISE_HOME` meant another place in every folder, also for the
-  processes `seat` starts. It is now the one of the folder `seat` was started in.
-- An MCP server of your own could be removed from a seat because an old record had its name.
-- A tracked link to a login file was snapshotted.
-- `seat add` said the seat wasn't added when it was and only another seat couldn't be brought in line, and left the rest
-  undone. It also deleted the snapshots of a seat whose folder is on a drive that isn't there.
-- A project of another seat inside the shared folder was copied to every seat that shares it.
-- Team mail counted as read when the tasks couldn't be read and the session never saw it.
-- With Kuayle, a task whose issue wasn't made was taken for any issue with the same title and text. A result given to
-  Kuayle without an answer wasn't on record. Given as failed, it isn't reused for done, nor the other way round.
-- A value revealed in `seat tui` could stay on the screen after its 15 seconds.
-- The sandbox level `read` was described as "writes nothing"; commands can write temporary files. On Windows itself
-  Claude Code has no sandbox, and `seat sandbox` now says so.
-- `seat vault pull --all`, killed halfway, could leave the secrets in a file next to `.env.local` that git doesn't ignore,
-  and a `GIT_DIR` in the environment made it ask another repository whether `.env.local` is ignored.
-- The keychain gave back a secret with a tab, a line break or an accented letter in it as hex. Such secrets have to be set
-  again. (Read from Apple's source; not tried with a real keychain.)
-- Data folders set with `SEATWISE_DATA` shared their keychain items. A new one now has its own.
-- A link in the shared folder could bring a seat the file of another one, and `seat add --from` the login of the seat it
-  copies. A project inside a seat's own folder wasn't protected from shared files.
-- After going back from Kuayle to the local board, Kuayle's tasks were shown as local ones.
-- A Kuayle issue list that doesn't say whether it goes on, or is very long, was cut off without a word.
-- `seat vault pull` wrote over a `.env.local` that wasn't its own. It now replaces only what it wrote itself, unless you
-  say `--force`, and never writes through a link.
-- Shared files and a home repo's skills could be written through a link into another seat's folder, or into a project of
-  another seat. They are now refused.
-- A pinned email was compared with the command line's account only, so the desktop app could be on another one in the
-  same organization. With `strict`, such a prompt is now refused, and so is one where the app doesn't say which account
-  it is on.
-- With Kuayle, an issue was marked done before its result was posted, so a failure in between lost the result, and a
-  chain could end without its next step. Finishing the task again now goes on from where it stopped, also when Kuayle did it and only its answer was lost.
-- After a change of the Kuayle server, workspace or team, issues with the same number took over the folder and the claims
-  of the ones on the board before.
-- `seat team work --worktree` failed every issue that was made in Kuayle.
-- `seat team work --worktree` took a repository folder it couldn't read for an empty one, when it checked whose
-  repository it is. It now refuses.
-- A session on a seat of the same name in another seatwise config counted as this one's, so `seat remove` refused.
-- A `seat session move` that failed late could leave files in the other seat that blocked the next try.
-- `seat clean --project --apply` dropped permission rules that aren't text, and a rule added while it ran.
-- A handoff whose `status.json` was missing counted as not started, so finished work could be started again.
-- `seat check` said "signed in" for a login that had ended: it only looks whether one is stored, and now says just that.
-  A login file or keychain that can't be read is no longer reported as "no login".
-- `seat doctor --fix`, `seat hybrid` and `seat add` no longer write over a skill you edited, nor remove an old loose
-  `seat-<skill>`: they name what they left, and `seat skills install` replaces it. Skills installed by an earlier
-  seatwise count as edited once they are outdated, because it kept no record of what it wrote.
-- `seat desktop --update --yes` exits with 1 when the downloaded version wasn't installed in time, when another version
-  came instead, or when the first seat couldn't be put back on its seat. It reported success.
-- `seat remove --purge` could delete what it doesn't name: another seat's folder, the home repo it says it keeps or a
-  project inside the seat's folder, and a folder outside your home reached through a link. It now goes by where folders
-  really are, and refuses, also for a project inside the seat's desktop data and for a link that another folder is
-  reached through. It also stops when the config changed while it asked.
-- `seat remove` left the guard hooks (or, with `--purge`, the folder) behind when another seat couldn't be brought in
-  line. It now finishes the removal and then reports the other seat.
-- `share` could write over a Codex seat's login (`auth.json`), `config.toml` and `hooks.json`, and on macOS and Windows
-  over a protected file spelled with other capitals, or through a link. **A config that shares one of these is now
-  refused:** take it out of `share`.
-- `seat add --from` wrote over settings, skills and other files of a folder it adopted. It now copies only what is
-  missing and names what it left.
+- A seat got the snapshots, and a Codex seat the earlier sandbox mode, of another seat of its name.
+- `share` and a home repo's skills could write over a Codex seat's login, or through a link into another seat's folder
+  or project. A project of another seat inside the shared folder was copied along.
+- `seat init` could give projects of one seat to another, when three or more lie next to each other.
+- Data folders set with `SEATWISE_DATA` shared their keychain items. A new one has its own.
+- Codex started the team tools and connectors without the config and data folder in use, so they worked with another
+  setup when those aren't the usual ones. (From Codex's source; not yet seen in a live session.)
+
+Things of yours that were deleted or written over:
+
+- `seat remove --purge` could delete another seat's folder, a home repo or a project inside the seat's folder, or a
+  folder reached through a link. It goes by where folders really are, and refuses.
+- `seat add --from` wrote over files of the folder it adopted. It copies only what is missing and names what it left.
+- An MCP server you put in place of one of seatwise's could be replaced or removed, and what you added to one of
+  seatwise's (variables, tool lists, for Codex that it is off) was dropped. Both stay. What can't be kept safely is left
+  as it is and named.
+- A config took back or replaced the project preset that another config had applied.
 - `seat doctor --fix`, `seat hybrid` and `seat add` deleted the folder of the plugin seatwise 0.4 shipped, with anything
-  you had added to it. Now only `seat skills install` does.
-- A relative `config_dir` meant another folder in every folder `seat` ran in. It is now taken from your home folder, and
-  `seat add --config-dir` writes a relative one in full. If you have one that you used from elsewhere, write its full
-  path.
+  you had added. Only `seat skills install` does now.
+- `seat clean --project --apply` dropped permission rules that aren't text, and a rule added while it ran.
+- `seat session move` dropped the moved sessions of another config from the record, and a late failure left files that
+  blocked the next try.
+
+Secrets:
+
+- `seat vault set` cut off a secret of more than about 2000 characters in the macOS keychain (950 with line breaks or
+  accents), and its error showed the rest in hex. It is refused now, before anything is stored.
+- The keychain gave back a secret with a tab, a line break or an accented letter as hex.
+- `seat vault set` took only the first line of a piped secret.
+- `seat vault pull --all`, killed halfway, could leave the secrets in a file that git doesn't ignore, and a `GIT_DIR` in
+  the environment made it ask another repository.
+- A value revealed in `seat tui` could stay on the screen after its 15 seconds.
+
+Tasks and team:
+
+- With Kuayle, an issue was marked done before its result was posted, so a failure in between lost the result. Finishing
+  the task again goes on from where it stopped, also when only Kuayle's answer was lost.
+- With Kuayle, a task could be taken for another issue with the same title and text, or, after a change of server,
+  workspace or team, with the same number. Going back to the local board kept showing Kuayle's tasks, and a very long
+  issue list was cut off without a word.
+- `seat team work --worktree` failed every issue made in Kuayle, and took a repository folder it couldn't read for an
+  empty one.
+- Team mail counted as read when the session never saw it.
+- A handoff whose `status.json` was missing counted as not started, so finished work could be started again.
+- A connector whose address needs headers was wired into Codex without them. It isn't wired, and `seat doctor` says so.
+
+Wrong or missing messages:
+
+- `seat check` said "signed in" for a login that had ended. It only looks whether one is stored, and says just that.
+- `seat login` says when the account couldn't be pinned.
+- `seat desktop --update` reported success when the downloaded version wasn't installed, and "nothing to update" when it
+  couldn't read what had been downloaded. It could also start the seats of another config's unfinished update.
+- `seat sync restore` could put the history of `my-notes.md` into `notes.md`, and called one it couldn't read none.
+- `seat add` said the seat wasn't added when only another seat couldn't be brought in line, and `seat remove` left the
+  seat's hooks or folder behind then. `seat remove` also refused because of a session of another config.
+- The start of a session id was taken for the only match when a seat's sessions couldn't be read.
+- A relative `SEATWISE_CONFIG`, `SEATWISE_DATA` or `SEATWISE_HOME` meant another place in every folder. It is now the one
+  of the folder `seat` was started in.
+- The sandbox level `read` was described as "writes nothing"; commands can write temporary files. On Windows itself
+  Claude Code has no sandbox, and `seat sandbox` says so.
 
 ## [0.21.1] - 2026-12-31
 
@@ -1069,7 +1036,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/b070nd/seatwise/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/b070nd/seatwise/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/b070nd/seatwise/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/b070nd/seatwise/compare/v0.19.0...v0.20.0

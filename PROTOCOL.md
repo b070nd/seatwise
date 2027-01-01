@@ -197,7 +197,7 @@ Open as of 2026-12-31. Remove a line only with the fix and its test.
 - `seat list`, `seat doctor` and `seat team quickstart` take a stored login for a working one, and an unreadable one for
   none; only `seat check --login` asks Claude Code whether it has ended. That a real ended login is reported as
   `claude auth status` documents it has not been seen.
-- The record of the skills seatwise wrote starts with the release after 0.21.1. An outdated skill from before counts as
+- The record of the skills seatwise wrote starts with 0.22.0. An outdated skill from before counts as
   edited until `seat skills install --replace-edited` is run once.
 - The `claude` shim runs `seat run auto`, so in a folder of a Codex seat it starts Codex, which an IDE that asked for
   Claude Code doesn't expect.
