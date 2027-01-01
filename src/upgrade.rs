@@ -58,11 +58,23 @@ pub fn report(cfg: &Config) -> Report {
     for e in unread {
         r.todo.push(format!("can't be read: {e}"));
     }
+    // `seat clean` has no trash to move things to on Windows.
+    let (drop_logins, drop_copies) = if cfg!(windows) {
+        (
+            "Delete them",
+            "Copy back what you still need, then delete them",
+        )
+    } else {
+        (
+            "Delete them, or let `seat clean --apply` move them to the trash and empty it",
+            "Copy back what you still need. `seat clean --apply` then moves them to the trash, with the other leftovers \
+             `seat clean` lists",
+        )
+    };
     let logins: Vec<PathBuf> = copies.iter().flat_map(|c| c.logins.clone()).collect();
     if !logins.is_empty() {
         r.todo.push(format!(
-            "copies of login files are in the data folder: {}. Nothing uses them. Delete them, or let `seat clean --apply` \
-             move them to the trash and empty it",
+            "copies of login files are in the data folder: {}. Nothing uses them. {drop_logins}",
             list(&logins)
         ));
     }
@@ -70,8 +82,7 @@ pub fn report(cfg: &Config) -> Report {
         let dirs: Vec<PathBuf> = copies.iter().map(|c| c.dir.clone()).collect();
         r.todo.push(format!(
             "snapshots and histories from before aren't used any more, since they don't say which seat's they are: {}. \
-             Copy back what you still need. `seat clean --apply` then moves them to the trash, with the other leftovers \
-             `seat clean` lists",
+             {drop_copies}",
             list(&dirs)
         ));
     }

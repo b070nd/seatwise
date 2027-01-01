@@ -17816,14 +17816,7 @@ fn doctor_upgrade_says_in_one_report_what_an_update_changed_here() {
     let t = upgrade();
     assert!(!t.contains("doctor --upgrade"), "{t}");
     let (todo, other) = t.split_once("Works differently").expect(&t);
-    for said in [
-        "login",
-        "snapshots",
-        "history",
-        "seat clean",
-        "`track`",
-        "settings.json",
-    ] {
+    for said in ["login", "snapshots", "history", "`track`", "settings.json"] {
         assert!(todo.contains(said), "{said}: {t}");
     }
     for said in [
@@ -17839,8 +17832,16 @@ fn doctor_upgrade_says_in_one_report_what_an_update_changed_here() {
     let t = text(&e.seat("", &["doctor"]).output().unwrap());
     assert!(t.contains("seat doctor --upgrade"), "{t}");
 
+    // Where there is no trash to move them to, a person deletes them.
+    assert_eq!(todo.contains("seat clean --apply"), !cfg!(windows), "{t}");
+
     // Done with, it is no longer asked for.
-    ok(&e.seat("", &["clean", "--apply", "--yes"]).output().unwrap());
+    if cfg!(windows) {
+        fs::remove_dir_all(e.home.join("data/snapshots")).unwrap();
+        fs::remove_dir_all(e.home.join("data/history")).unwrap();
+    } else {
+        ok(&e.seat("", &["clean", "--apply", "--yes"]).output().unwrap());
+    }
     assert!(
         !e.home.join("data/snapshots/a").exists() && !e.home.join("data/snapshots/gone").exists()
     );

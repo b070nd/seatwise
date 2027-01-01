@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `seat doctor --upgrade` says in one report what an update from 0.21.1 or before left to do, and what works differently
   since, for the setup at hand. `seat doctor` points at it while there is something to do, and the first start once.
 - `seat clean` lists the snapshots and histories of 0.21.1 and before, which nothing uses, and says when a login is among
-  them. `--apply` moves them to the trash.
+  them. `--apply` moves them to the trash (not on Windows: delete them there).
 - `seat update` updates Claude Code on this computer through Homebrew, npm or Anthropic's installer, whichever put it
   there. It leaves alone, and says why: an install it doesn't recognize (which it doesn't start either), a pinned cask,
   an npm that would skip Claude Code's install script (npm 12) or its optional package, and a shared install whose
