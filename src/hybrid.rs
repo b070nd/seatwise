@@ -552,10 +552,8 @@ pub fn install_note(done: &skills::Installed) -> String {
     if done.off {
         out += "; the plugin stays turned off, as settings.json says (`seat skills install` turns it on)";
     }
-    match &done.note {
-        Some(why) => out += &format!("; the plugin registers when the next session starts ({why})"),
-        None if !done.registered => out += "; the plugin registers when the next session starts",
-        None => {}
+    if let Some(why) = &done.note {
+        out += &format!("; the plugin registers when the next session starts ({why})");
     }
     out
 }

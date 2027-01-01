@@ -323,7 +323,13 @@ pub fn detach(after: &Config, seat: &Seat, exe: &Path) -> crate::intent::Settled
     );
     step(
         "sandbox level",
-        crate::sandbox::enforce(&bare, seat).map(|n| n.into_iter().collect()),
+        crate::sandbox::enforce(&bare, seat).and_then(|n| {
+            match n {
+                None if crate::sandbox::recorded_before(seat)? => crate::sandbox::stays(seat),
+                n => Ok(n),
+            }
+            .map(|n| n.into_iter().collect())
+        }),
     );
     step("skillset", crate::skills::remove(&bare, seat, exe));
     out
@@ -334,8 +340,10 @@ pub fn detach(after: &Config, seat: &Seat, exe: &Path) -> crate::intent::Settled
 pub fn take_back(seat: &str, config_dir: &Path) -> String {
     let dir = paths::contract(config_dir);
     if seat.eq_ignore_ascii_case(crate::config::ALL) {
+        // As TOML writes it: a folder can have an apostrophe in its name.
+        let dir = toml_edit::Value::from(dir);
         format!(
-            "a [[seat]] with name = \"{seat}\" and config_dir = '{dir}', written into the config by hand,"
+            "a [[seat]] with name = \"{seat}\" and config_dir = {dir}, written into the config by hand,"
         )
     } else {
         format!("`seat add {seat} --config-dir {}`", quote::typed(&dir))

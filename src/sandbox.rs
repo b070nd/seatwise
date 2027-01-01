@@ -354,6 +354,13 @@ pub fn enforce(cfg: &Config, seat: &Seat) -> Result<Option<String>> {
     }))
 }
 
+/// Whether seatwise 0.21.1 or before has a level on record for a seat of this name, which isn't used.
+pub fn recorded_before(seat: &Seat) -> Result<bool> {
+    let file = records().join(format!("{}.json", seat.name));
+    file.try_exists()
+        .with_context(|| format!("looking for {}", file.display()))
+}
+
 /// What the seat's own settings still say about a sandbox once no level is set: values from before it, or ones an
 /// earlier seatwise wrote whose record isn't told apart from another seat's.
 pub fn stays(seat: &Seat) -> Result<Option<String>> {

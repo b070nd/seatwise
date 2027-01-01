@@ -85,6 +85,23 @@ fn marketplace_dir(seat: &Seat) -> PathBuf {
 
 const PLUGINS_DIR: &str = "seatwise-plugins";
 
+fn marketplace_file(root: &Path) -> PathBuf {
+    root.join(".claude-plugin").join("marketplace.json")
+}
+
+/// The marketplace as every version since 0.4.0 has written it.
+fn marketplace() -> Value {
+    json!({
+        "name": MARKETPLACE,
+        "owner": { "name": "seatwise" },
+        "plugins": [{
+            "name": PLUGIN,
+            "source": format!("./plugins/{PLUGIN}"),
+            "description": "seatwise: hybrid desktop + CLI work, terminals, seat status and home repos",
+        }],
+    })
+}
+
 /// Every file seatwise writes for a seat, with its content.
 fn files(seat: &Seat, exe: &Path) -> Vec<(PathBuf, String)> {
     let skills = target(seat);
@@ -100,15 +117,6 @@ fn files(seat: &Seat, exe: &Path) -> Vec<(PathBuf, String)> {
     if seat.agent == Agent::Claude {
         let root = marketplace_dir(seat);
         let version = env!("CARGO_PKG_VERSION");
-        let marketplace = json!({
-            "name": MARKETPLACE,
-            "owner": { "name": "seatwise" },
-            "plugins": [{
-                "name": PLUGIN,
-                "source": format!("./plugins/{PLUGIN}"),
-                "description": "seatwise: hybrid desktop + CLI work, terminals, seat status and home repos",
-            }],
-        });
         let plugin = json!({
             "name": PLUGIN,
             "version": version,
@@ -116,10 +124,7 @@ fn files(seat: &Seat, exe: &Path) -> Vec<(PathBuf, String)> {
             "homepage": "https://github.com/b070nd/seatwise",
             "license": "MIT",
         });
-        out.push((
-            root.join(".claude-plugin").join("marketplace.json"),
-            pretty(&marketplace),
-        ));
+        out.push((marketplace_file(&root), pretty(&marketplace())));
         out.push((
             root.join("plugins")
                 .join(PLUGIN)
@@ -263,7 +268,7 @@ pub fn state(seat: &Seat, exe: &Path) -> State {
             let settings = known(read_json(&seat.hooks_file()));
             let installed = known(installed_plugins(seat));
             let markets = known(read_json(&markets_file(seat)));
-            let taken = taken(&settings, &markets);
+            let taken = taken(seat, &settings, &markets);
             let off = taken.is_none() && off(&settings);
             // By their names alone these could be the other marketplace's.
             let ours = taken.is_none();
@@ -303,8 +308,8 @@ fn markets_file(seat: &Seat) -> PathBuf {
 }
 
 /// Where a marketplace of seatwise's name leads that isn't seatwise's, if the settings or Claude Code's own list have
-/// one. A plugin folder of seatwise's at another place is its own: the seat's folder was moved, or its settings copied.
-fn taken(settings: &Value, markets: &Value) -> Option<String> {
+/// one.
+fn taken(seat: &Seat, settings: &Value, markets: &Value) -> Option<String> {
     [&settings["extraKnownMarketplaces"], markets]
         .into_iter()
         .map(|list| &list[MARKETPLACE])
@@ -312,16 +317,31 @@ fn taken(settings: &Value, markets: &Value) -> Option<String> {
         .map(|entry| &entry["source"])
         .find(|source| {
             let folder = source["path"].as_str().map(Path::new);
-            !(source["source"] == "directory"
-                && folder
-                    .and_then(Path::file_name)
-                    .is_some_and(|n| n == PLUGINS_DIR))
+            !(source["source"] == "directory" && folder.is_some_and(|f| written_by_us(seat, f)))
         })
         .map(|source| {
             // An address can have a login in it.
             let at = source["path"].as_str().or(source["repo"].as_str());
             at.unwrap_or("another address").to_string()
         })
+}
+
+/// Whether a marketplace's folder is this seat's, or known to be one seatwise wrote: the seat's folder was moved, or its
+/// settings copied from another seat. That it is called like one says nothing.
+fn written_by_us(seat: &Seat, folder: &Path) -> bool {
+    if crate::folders::key_string(folder) == crate::folders::key_string(&marketplace_dir(seat)) {
+        return true;
+    }
+    if folder.file_name().is_none_or(|n| n != PLUGINS_DIR) {
+        return false;
+    }
+    let on_record = || {
+        crate::store::read_json::<BTreeMap<String, String>>(&record())
+            .ok()
+            .flatten()
+            .is_some_and(|files| files.keys().any(|f| Path::new(f).starts_with(folder)))
+    };
+    read_json(&marketplace_file(folder)).is_ok_and(|m| m == marketplace()) || on_record()
 }
 
 fn taken_by(at: &str) -> String {
@@ -342,7 +362,12 @@ fn installed_plugins(seat: &Seat) -> Result<Value> {
         Some(plugins)
             if plugins.as_object().is_some_and(|all| {
                 let ours = |id: &String| id.ends_with(&format!("@{MARKETPLACE}"));
-                let known = |v: &Value| v.is_null() || v.is_array() || v.is_object();
+                let install = |v: &Value| v.as_object().is_some_and(|o| !o.is_empty());
+                let known = |v: &Value| {
+                    v.is_null()
+                        || install(v)
+                        || v.as_array().is_some_and(|all| all.iter().all(install))
+                };
                 all.iter().all(|(id, v)| !ours(id) || known(v))
             }) =>
         {
@@ -445,8 +470,16 @@ fn record() -> PathBuf {
     paths::data_dir().join("skills.json")
 }
 
+/// The versions released with today's manifest that kept no record of what they wrote.
+const WITHOUT_RECORD: [&str; 37] = [
+    "0.4.1", "0.4.2", "0.4.3", "0.4.4", "0.4.5", "0.5.0", "0.6.0", "0.7.0", "0.8.0", "0.8.1",
+    "0.8.2", "0.8.3", "0.8.4", "0.9.0", "0.9.1", "0.9.2", "0.10.0", "0.11.0", "0.12.0", "0.13.0",
+    "0.13.1", "0.14.0", "0.15.0", "0.15.1", "0.16.0", "0.16.1", "0.16.2", "0.16.3", "0.16.4",
+    "0.16.5", "0.17.0", "0.18.0", "0.18.1", "0.19.0", "0.20.0", "0.21.0", "0.21.1",
+];
+
 /// Whether `now`, what lies at `path`, is as seatwise wrote it: by the record, or, for a plugin's manifest without one,
-/// by being what is written today (`text`) with the number of a version that kept none: 0.21.1 and before.
+/// by being what is written today (`text`) with the number of a version in [`WITHOUT_RECORD`].
 fn ours(written: &BTreeMap<String, String>, path: &Path, now: &[u8], text: &str) -> bool {
     if let Some(as_written) = written.get(&path.display().to_string()) {
         return *as_written == crate::store::digest(now);
@@ -455,14 +488,10 @@ fn ours(written: &BTreeMap<String, String>, path: &Path, now: &[u8], text: &str)
         return false;
     }
     let version = |v: &str| format!("\"version\": {}", json!(v));
-    let released = |v: &str| -> Option<[u32; 3]> {
-        let parts: Option<Vec<u32>> = v.split('.').map(|n| n.parse().ok()).collect();
-        parts?.try_into().ok()
-    };
     serde_json::from_slice::<Value>(now)
         .ok()
         .and_then(|v| Some(v["version"].as_str()?.to_string()))
-        .filter(|v| released(v).is_some_and(|v| v <= [0, 21, 1]))
+        .filter(|v| WITHOUT_RECORD.contains(&v.as_str()))
         .map(|v| version(&v))
         .is_some_and(|then| {
             text.replacen(&version(env!("CARGO_PKG_VERSION")), &then, 1)
@@ -551,7 +580,7 @@ pub fn turn_on(cfg: &Config, seat: &Seat) -> Result<()> {
     let settings = crate::settings::read(&crate::settings::file(seat))?;
     if seat.agent != Agent::Claude
         || !off(&settings)
-        || taken(&settings, &read_json(&markets_file(seat))?).is_some()
+        || taken(seat, &settings, &read_json(&markets_file(seat))?).is_some()
     {
         return Ok(());
     }
@@ -580,7 +609,7 @@ fn install_with(
 ) -> Result<Installed> {
     if seat.agent == Agent::Claude {
         let settings = crate::settings::read(&crate::settings::file(seat))?;
-        if let Some(at) = taken(&settings, &read_json(&markets_file(seat))?) {
+        if let Some(at) = taken(seat, &settings, &read_json(&markets_file(seat))?) {
             anyhow::bail!(
                 crate::error::UserError::new(format!("seat '{}': {}", seat.name, taken_by(&at)))
                     .resolution(format!(
@@ -667,8 +696,11 @@ fn install_with(
         let ran = register(seat, &claude);
         // What Claude Code has on record counts, not how its command ended.
         done.registered = state(seat, exe).registered;
-        if let (Err(e), false) = (ran, done.registered) {
-            notes.push(format!("{e:#}"));
+        if !done.registered {
+            notes.push(match ran {
+                Err(e) => format!("{e:#}"),
+                Ok(()) => "`claude plugin install` ended well, and it isn't installed".into(),
+            });
         }
     }
     if !notes.is_empty() {
@@ -721,7 +753,7 @@ pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
         let markets = read_json(&markets_file(seat))?;
         let known = of_ours(&markets[MARKETPLACE]);
         let listed = of_ours(&settings["extraKnownMarketplaces"][MARKETPLACE]);
-        let theirs = taken(&settings, &markets);
+        let theirs = taken(seat, &settings, &markets);
         if let Some(at) = &theirs {
             notes.push(format!("kept: {}, and its plugins", taken_by(at)));
         } else {
@@ -993,7 +1025,11 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(t.path().join("plugins")).unwrap();
         let installed = t.path().join("plugins/installed_plugins.json");
-        std::fs::write(&installed, "{\"plugins\": {\"b070nd@seatwise\": [{}]}}").unwrap();
+        std::fs::write(
+            &installed,
+            "{\"plugins\": {\"b070nd@seatwise\": [{\"scope\": \"user\"}]}}",
+        )
+        .unwrap();
         assert_eq!(state(&s, exe).retired, ["b070nd@seatwise"]);
 
         // A stand-in for `claude plugin ...` that records what it is asked, the way Claude Code does.
@@ -1009,9 +1045,10 @@ mod tests {
                 calls.borrow_mut().push(args.join(" "));
                 match args[1].as_str() {
                     "uninstall" => std::fs::write(&installed, "{\"plugins\": {}}")?,
-                    "install" => {
-                        std::fs::write(&installed, "{\"plugins\": {\"seatwise@seatwise\": [{}]}}")?
-                    }
+                    "install" => std::fs::write(
+                        &installed,
+                        "{\"plugins\": {\"seatwise@seatwise\": [{\"scope\": \"user\"}]}}",
+                    )?,
                     _ => {}
                 }
                 Ok(())

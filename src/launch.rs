@@ -912,36 +912,62 @@ pub fn agent_binary(agent: Agent) -> Result<PathBuf> {
 
 /// Whether the system would run the file at `path`.
 fn runs(path: &Path) -> bool {
-    #[cfg(unix)]
-    let may = |m: std::fs::Metadata| {
-        m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
-    };
-    #[cfg(not(unix))]
-    let may = |m: std::fs::Metadata| m.is_file();
-    std::fs::metadata(path).is_ok_and(may)
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && may_run(path, &m))
+}
+
+#[cfg(unix)]
+fn may_run(path: &Path, file: &std::fs::Metadata) -> bool {
+    match std::os::unix::fs::PermissionsExt::mode(&file.permissions()) & 0o111 {
+        0 => false,
+        0o111 => true,
+        // Some may and some may not. Whether we do depends on user, group and access lists: the system knows.
+        _ => Command::new("test")
+            .arg("-x")
+            .arg(path)
+            .status()
+            .map_or(true, |s| s.success()),
+    }
+}
+
+/// Windows goes by the name.
+#[cfg(not(unix))]
+fn may_run(path: &Path, _: &std::fs::Metadata) -> bool {
+    path.to_str().is_some_and(has_program_ending)
+}
+
+/// What Windows can start by itself. PATHEXT can name more (`.JS`, `.PY`), which another program would have to run.
+const PROGRAM_ENDINGS: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
+
+fn has_program_ending(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    PROGRAM_ENDINGS.iter().any(|e| name.ends_with(e))
+}
+
+/// The file names a program called `name` can have on Windows, in the order of `pathext`.
+fn windows_names(name: &str, pathext: &str) -> Vec<String> {
+    if has_program_ending(name) {
+        return vec![name.into()];
+    }
+    pathext
+        .split(';')
+        .filter(|ext| has_program_ending(ext))
+        .map(|ext| format!("{name}{ext}"))
+        .collect()
 }
 
 /// The programs called `name` in PATH, first first.
 pub fn on_path(name: &str) -> impl Iterator<Item = PathBuf> {
-    let exts: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into())
-            .split(';')
-            .map(str::to_owned)
-            .collect()
+    let names = if cfg!(windows) {
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
+        windows_names(name, &pathext)
     } else {
-        vec![String::new()]
+        vec![name.to_string()]
     };
-    let name = name.to_string();
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .collect::<Vec<_>>()
         .into_iter()
-        .flat_map(move |dir| {
-            exts.iter()
-                .map(|ext| dir.join(format!("{name}{ext}")))
-                .collect::<Vec<_>>()
-        })
+        .flat_map(move |dir| names.iter().map(|n| dir.join(n)).collect::<Vec<_>>())
         .filter(|p| runs(p))
 }
 
@@ -980,6 +1006,14 @@ fn exec(cmd: Command) -> Result<i32> {
 mod tests {
     use super::*;
     use crate::start::Mode;
+
+    #[test]
+    fn windows_finds_a_program_by_the_endings_it_can_start() {
+        let found = |name| windows_names(name, ".JS;.EXE;.cmd;.PY");
+        assert_eq!(found("claude"), ["claude.EXE", "claude.cmd"]);
+        assert_eq!(found("claude.exe"), ["claude.exe"]);
+        assert_eq!(found("claude-2.1"), ["claude-2.1.EXE", "claude-2.1.cmd"]);
+    }
 
     /// What a terminal start sets and what a desktop app instance is given are one list, for every kind of seat.
     #[test]

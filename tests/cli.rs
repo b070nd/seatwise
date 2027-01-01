@@ -15942,7 +15942,7 @@ fn a_new_data_folder_has_its_own_keychain_name_whatever_store_comes_first() {
 
 #[cfg(unix)]
 #[test]
-fn dropped_leftovers_are_named_when_the_seat_isnt_added_after_all() {
+fn leftovers_stay_when_no_new_config_can_be_written() {
     use std::os::unix::fs::PermissionsExt;
     let e = secret_env();
     old_secret(&e, "old");
@@ -15958,16 +15958,20 @@ fn dropped_leftovers_are_named_when_the_seat_isnt_added_after_all() {
     assert!(t.contains("read-only") && !t.contains("already"), "{t}");
     assert!(stored().contains("old"), "{t}");
     fs::set_permissions(&e.config, fs::Permissions::from_mode(0o644)).unwrap();
-    // A folder that takes no new file shows only at the write.
+    // A folder that takes no new file.
     fs::set_permissions(&e.home, fs::Permissions::from_mode(0o555)).unwrap();
     let out = add();
     fs::set_permissions(&e.home, fs::Permissions::from_mode(0o755)).unwrap();
     let t = text(&out);
     assert!(!out.status.success(), "{t}");
-    assert!(
-        t.contains("wasn't added") && t.contains("already deleted"),
-        "{t}"
-    );
+    assert!(!t.contains("deleted"), "{t}");
+    assert!(stored().contains("old"), "{t}");
+    let t = ok(&add());
+    assert!(t.contains("deleted from the earlier seat"), "{t}");
+    assert!(!stored().contains("old"), "{t}");
+    let names = fs::read_dir(&e.home).unwrap();
+    let mut names = names.map(|f| f.unwrap().file_name().to_string_lossy().into_owned());
+    assert!(!names.any(|n| n.ends_with(".tmp")));
 }
 
 #[test]
@@ -17733,7 +17737,11 @@ fn skills_from_0_21_1(e: &Env) -> PathBuf {
     // As after `claude plugin install`, which the stand-in doesn't do.
     let installed = e.home.join(".seat-a/plugins/installed_plugins.json");
     fs::create_dir_all(installed.parent().unwrap()).unwrap();
-    fs::write(installed, r#"{"plugins":{"seatwise@seatwise":[{}]}}"#).unwrap();
+    fs::write(
+        installed,
+        r#"{"plugins":{"seatwise@seatwise":[{"scope":"user"}]}}"#,
+    )
+    .unwrap();
     plugin
 }
 
@@ -19956,7 +19964,7 @@ fn a_plugin_record_of_another_form_is_unknown() {
     let e = setup();
     ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
     let list = e.home.join(".seat-a/plugins/installed_plugins.json");
-    for odd in ["false", "\"\"", "3"] {
+    for odd in ["false", "\"\"", "3", "[false]", "[null]", "{}", "[{}]"] {
         let text = format!(r#"{{"plugins":{{"seatwise@seatwise":{odd}}}}}"#);
         fs::write(&list, &text).unwrap();
         let (_, t) = run_text(&e, "", &["doctor"]);
@@ -20040,4 +20048,435 @@ fn stable_arguments_after_the_seat_reach_the_agent() {
             "{args:?}: {t}"
         );
     }
+}
+
+/// 0.21.1's record of a sandbox doesn't say which seat it is, so what it wrote stays. That is said, also when the level
+/// was turned off before.
+#[test]
+fn leaving_names_the_sandbox_settings_an_earlier_version_left() {
+    for args in [&["remove", "a", "--yes"][..], &["uninstall", "--yes"]] {
+        let e = from_0_21_1();
+        let t = ok(&e.seat("", args).output().unwrap());
+        assert!(
+            t.contains(".seat-a/settings.json still has sandbox settings"),
+            "{args:?}: {t}"
+        );
+        assert!(read(&e.home.join(".seat-a/settings.json")).contains("sandbox"));
+
+        // Without such a record they are the person's, and nothing to say.
+        let e = from_0_21_1();
+        fs::remove_file(e.home.join("data/sandbox/a.json")).unwrap();
+        let t = ok(&e.seat("", args).output().unwrap());
+        assert!(!t.contains("sandbox settings"), "{args:?}: {t}");
+    }
+}
+
+/// What lies under a name of seatwise's and doesn't read like its record is a person's.
+#[test]
+fn uninstall_leaves_a_persons_file_under_a_records_name() {
+    for (name, mine) in [
+        ("doctor.json", "my notes"),
+        ("doctor.json", r#"{"patients": 3}"#),
+        ("upgrade.json", "{}"),
+        ("skills.json", r#"{"cooking": "good"}"#),
+        ("config-copies.json", r#"["a", "b"]"#),
+        ("logs/mine.txt", "mine"),
+        ("history/trip/photo.txt", "mine"),
+        ("snapshots/trip/photo.txt", "mine"),
+        ("usage/report.json", r#"{"total": 1}"#),
+        ("vault/letter.md", "mine"),
+    ] {
+        let e = setup_with("");
+        let at = e.home.join("data").join(name);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, mine).unwrap();
+        let o = e.seat("", &["uninstall", "--yes"]).output().unwrap();
+        let t = text(&o);
+        assert!(at.exists(), "{name}: {t}");
+        assert_eq!(read(&at), mine, "{name}");
+        // A record of copies that can't be read stops it before anything is done.
+        if name == "config-copies.json" {
+            assert!(!o.status.success() && e.config.exists(), "{t}");
+            continue;
+        }
+        let first = name.rsplit_once('/').map_or(name, |(dir, _)| dir);
+        assert!(
+            t.contains(first) && t.contains("isn't known"),
+            "{name}: {t}"
+        );
+    }
+}
+
+/// The names and forms 0.21.1 and before used are seatwise's too.
+#[cfg(unix)]
+#[test]
+fn uninstall_takes_the_records_of_an_earlier_version() {
+    let e = from_0_21_1();
+    let put = |at: &str, text: &str| {
+        let file = e.home.join("data").join(at);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    put("history/gone/001798760695-000-CLAUDE.md", "zero");
+    put("usage/a.json", r#"{"at": 1, "usage": null}"#);
+    put("check/start-71.txt", "x");
+    put("comments/abc.edited", "");
+    put("logs/hooks.log.1", "x");
+    put("logs/seat-20261201-101112.000123.log", "x");
+    put("locks/0123456789abcdef0123456789abcdef.lock", "");
+    put("prompts/0123456789abcdef.md", "x");
+    put("term/seat-1798760695000000000.command", "x");
+    put("team/tasks/SW-1.json", "{}");
+    put("sentinel/report.txt", "x");
+    put("sentinel/last", "1798760695");
+    put("vault/.secrets.json.tmp", "{\"TO");
+    let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert!(!e.home.join("data").exists(), "{t}");
+}
+
+/// The data folder has what tells the config's copies: it goes after them.
+#[cfg(unix)]
+#[test]
+fn a_failed_uninstall_still_knows_the_config_copies() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = setup_with("");
+    fs::create_dir_all(e.home.join(".claude/projects")).unwrap();
+    let dir = e.home.join("cfg");
+    fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.toml");
+    fs::copy(&e.config, &config).unwrap();
+    let run = |args: &[&str]| {
+        let mut c = e.seat("", args);
+        c.env("SEATWISE_CONFIG", &config).output().unwrap()
+    };
+    ok(&run(&["init", "--force"]));
+    let copy = dir.join("config.toml.bak");
+    assert!(copy.exists());
+    ok(&run(&["uninstall", "--dry-run"]));
+    // Nothing can be taken out of the config's folder.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let o = run(&["uninstall", "--yes"]);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{t}");
+    assert!(t.contains("records it needs are still there"), "{t}");
+    assert!(config.exists() && e.home.join("data").exists(), "{t}");
+    let t = ok(&run(&["uninstall", "--yes"]));
+    assert!(!copy.exists() && !config.exists(), "{t}");
+    assert!(!e.home.join("data").exists(), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_doesnt_take_a_config_it_cant_see_for_none() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = setup_with("");
+    let dir = e.home.join("cfg");
+    fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.toml");
+    fs::copy(&e.config, &config).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let o = e
+        .seat("", &["uninstall", "--yes"])
+        .env("SEATWISE_CONFIG", &config)
+        .output()
+        .unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{t}");
+    assert!(!t.contains("nothing to uninstall"), "{t}");
+    assert!(config.exists());
+}
+
+/// A plugin marketplace of the person's in a folder called like seatwise's.
+#[test]
+fn a_marketplace_folder_isnt_seatwises_for_its_name() {
+    let e = setup();
+    let folder = e.home.join("plugins/seatwise-plugins");
+    let theirs = folder.join(".claude-plugin/marketplace.json");
+    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    fs::write(
+        &theirs,
+        r#"{"name":"seatwise","owner":{"name":"me"},"plugins":[]}"#,
+    )
+    .unwrap();
+    let source = serde_json::json!({"source": {"source": "directory", "path": folder}});
+    let settings = e.home.join(".seat-a/settings.json");
+    let markets = e.home.join(".seat-b/plugins/known_marketplaces.json");
+    fs::create_dir_all(markets.parent().unwrap()).unwrap();
+    // In the settings of one seat, and only in Claude Code's own list of the other.
+    fs::write(
+        &settings,
+        serde_json::json!({"extraKnownMarketplaces": {"seatwise": source}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &markets,
+        serde_json::json!({"seatwise": source}).to_string(),
+    )
+    .unwrap();
+    let before = [read(&settings), read(&markets)];
+    for seat in ["a", "b"] {
+        for more in [&[][..], &["--replace-edited"]] {
+            let (code, t) = run_text(&e, "", &[&["skills", "install", seat], more].concat());
+            assert_eq!(code, Some(1), "{t}");
+            assert!(t.contains("plugin marketplace of its own"), "{t}");
+        }
+    }
+    assert_eq!([read(&settings), read(&markets)], before);
+    let (_, t) = run_text(&e, "", &["remove", "b", "--yes"]);
+    assert!(t.contains("kept: the seat has a plugin marketplace"), "{t}");
+    assert_eq!(read(&markets), before[1]);
+}
+
+/// Settings copied from another seat name that one's folder, which seatwise wrote.
+#[test]
+fn a_marketplace_copied_from_another_seat_is_seatwises() {
+    for recorded in [true, false] {
+        let e = setup();
+        ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+        fs::copy(
+            e.home.join(".seat-a/settings.json"),
+            e.home.join(".seat-b/settings.json"),
+        )
+        .unwrap();
+        // By the record when the folder is gone, and by what lies there without one.
+        if recorded {
+            fs::remove_dir_all(e.home.join(".seat-a/seatwise-plugins")).unwrap();
+        } else {
+            fs::remove_file(e.home.join("data/skills.json")).unwrap();
+        }
+        ok(&e.seat("", &["skills", "install", "b"]).output().unwrap());
+        let now = read(&e.home.join(".seat-b/settings.json"));
+        let now: serde_json::Value = serde_json::from_str(&now).unwrap();
+        let at = &now["extraKnownMarketplaces"]["seatwise"]["source"]["path"];
+        assert_eq!(
+            at,
+            &p(&e.home.join(".seat-b/seatwise-plugins")),
+            "{recorded}"
+        );
+    }
+}
+
+/// Only versions there were wrote a manifest without a record of it.
+#[test]
+fn a_manifest_of_a_version_there_never_was_isnt_seatwises() {
+    for (version, ours) in [
+        ("0.21.0", true),
+        ("0.4.1", true),
+        ("0.20.999", false),
+        ("0.0.0", false),
+        ("0.4.0", false),
+        ("0.021.1", false),
+    ] {
+        let e = setup();
+        let plugin = skills_from_0_21_1(&e);
+        let text = read(&plugin).replace("0.21.1", version);
+        fs::write(&plugin, &text).unwrap();
+        run_text(&e, "", &["doctor", "--fix"]);
+        assert_eq!(read(&plugin) != text, ours, "{version}: doctor --fix");
+        fs::write(&plugin, &text).unwrap();
+        let _ = fs::remove_file(e.home.join("data/skills.json"));
+        run_text(&e, "", &["skills", "install", "a"]);
+        assert_eq!(read(&plugin) != text, ours, "{version}: skills install");
+        fs::write(&plugin, &text).unwrap();
+        let _ = fs::remove_file(e.home.join("data/skills.json"));
+        let (_, t) = run_text(&e, "", &["remove", "a", "--yes"]);
+        assert_eq!(!plugin.exists(), ours, "{version}: remove: {t}");
+        assert_eq!(!t.contains("plugin.json"), ours, "{version}: {t}");
+    }
+}
+
+/// The stand-in, with a change to what it stored.
+#[cfg(unix)]
+fn agent_that_changes(e: &Env, only: &str, from: &str, to: &str) -> PathBuf {
+    let program = e.home.join("claude.sh");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1 $2\" = 'mcp {only}' ]; then\n  f=\"$CLAUDE_CONFIG_DIR/.claude.json\"\n  \
+         [ {only} = remove ] || '{fake}' \"$@\"\n  sed 's|{from}|{to}|' \"$f\" > \"$f.x\" && mv \"$f.x\" \"$f\"\n\
+         else\n  '{fake}' \"$@\"\nfi\n",
+        fake = p(&e.fake_claude)
+    );
+    executable(&program, script);
+    program
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_stored_with_another_definition_isnt_called_wired() {
+    let e = setup_with("[role.dev]\nseats = [\"a\"]\n");
+    let claude = agent_that_changes(&e, "add-json", "\"--seat\"", "\"--chair\"");
+    let o = e
+        .seat("", &["team", "sync"])
+        .env("SEATWISE_CLAUDE", &claude)
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(
+        servers(&e, "a")["seatwise"].to_string().contains("--chair"),
+        "{t}"
+    );
+    assert!(!t.contains("wired 'seatwise' into"), "{t}");
+    assert!(t.contains("not as seatwise defined it"), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_that_only_changed_isnt_called_gone() {
+    // Still seatwise's with a field more, and somebody else's.
+    for (to, gone) in [
+        (r#""timeout":5,"args":["mcp""#, false),
+        (r#""args":["theirs""#, true),
+    ] {
+        let e = setup_with("[role.dev]\nseats = [\"a\"]\n");
+        ok(&e.seat("", &["team", "sync"]).output().unwrap());
+        let file = e.home.join(".seat-a/.claude.json");
+        let compact: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+        fs::write(&file, compact.to_string()).unwrap();
+        let claude = agent_that_changes(&e, "remove", r#""args":\["mcp""#, to);
+        let c = read(&e.config).replace("seats = [\"a\"]", "seats = []");
+        fs::write(&e.config, c).unwrap();
+        let o = e
+            .seat("", &["team", "sync"])
+            .env("SEATWISE_CLAUDE", &claude)
+            .output()
+            .unwrap();
+        let t = text(&o);
+        let now = servers(&e, "a")["seatwise"].to_string();
+        assert!(now.contains("timeout") || now.contains("theirs"), "{now}");
+        assert_eq!(t.contains("unwired 'seatwise'"), gone, "{t}");
+        assert_eq!(t.contains("still in the seat"), !gone, "{t}");
+    }
+}
+
+#[test]
+fn a_program_with_a_version_in_its_name_knows_its_servers() {
+    let e = setup_with("[role.dev]\nseats = [\"a\"]\n");
+    let exe = e
+        .home
+        .join(format!("seat-0.23.1{}", std::env::consts::EXE_SUFFIX));
+    copy_seat(&exe);
+    let sync = || ok(&e.seat_at(&exe, "", &["team", "sync"]).output().unwrap());
+    sync();
+    assert!(servers(&e, "a")["seatwise"].is_object());
+    // Without its record it is known by what it is.
+    fs::remove_dir_all(e.home.join("data/team/wired")).unwrap();
+    let c = read(&e.config).replace("seats = [\"a\"]", "seats = []");
+    fs::write(&e.config, c).unwrap();
+    let t = sync();
+    assert!(servers(&e, "a")["seatwise"].is_null(), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn skills_that_arent_registered_fail_the_command_that_asked_for_them() {
+    for (does_it, ends_well, code) in [(false, false, 1), (false, true, 1), (true, false, 0)] {
+        let e = setup();
+        let claude = e.home.join("claude.sh");
+        executable(&claude, agent(&e, does_it, ends_well));
+        let o = e
+            .seat("", &["skills", "install", "a"])
+            .env("SEATWISE_CLAUDE", &claude)
+            .output()
+            .unwrap();
+        let t = text(&o);
+        assert_eq!(o.status.code(), Some(code), "{t}");
+        assert!(t.contains("skills installed in"), "{t}");
+        assert_eq!(t.contains("registers when the next"), code == 1, "{t}");
+    }
+}
+
+/// A file that others may run and its owner may not.
+#[cfg(unix)]
+#[test]
+fn a_program_only_others_may_run_isnt_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = setup();
+    let file = e.home.join("agent-file");
+    fs::write(&file, "#!/bin/sh\nexit 0\n").unwrap();
+    for (mode, runs) in [(0o601, false), (0o700, true)] {
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        let o = e
+            .seat("proj-a", &["run", "--dry-run", "a"])
+            .env("SEATWISE_CLAUDE", &file)
+            .output()
+            .unwrap();
+        let t = text(&o);
+        assert_eq!(!t.contains("isn't a program"), runs, "{mode:o}: {t}");
+    }
+}
+
+/// Windows starts a file by its ending.
+#[cfg(windows)]
+#[test]
+fn a_file_windows_cant_start_isnt_a_program() {
+    let e = setup();
+    let file = e.home.join("agent-file");
+    fs::write(&file, "MZ").unwrap();
+    let o = e
+        .seat("proj-a", &["run", "--dry-run", "a"])
+        .env("SEATWISE_CLAUDE", &file)
+        .output()
+        .unwrap();
+    assert!(text(&o).contains("isn't a program"), "{}", text(&o));
+}
+
+#[test]
+fn init_leaves_a_config_alone_where_it_finds_no_folders() {
+    let e = setup();
+    let before = read(&e.config);
+    let (code, t) = run_text(&e, "", &["init"]);
+    assert_eq!(code, Some(0), "{t}");
+    assert!(t.contains("already exists"), "{t}");
+    // Nothing to replace it with.
+    let (code, t) = run_text(&e, "", &["init", "--force"]);
+    assert_eq!(code, Some(1), "{t}");
+    assert_eq!(read(&e.config), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backup_of_the_config_goes_through_no_link() {
+    let e = setup();
+    fs::create_dir_all(e.home.join(".claude/projects")).unwrap();
+    let before = read(&e.config);
+    let elsewhere = e.home.join("elsewhere.toml");
+    std::os::unix::fs::symlink(&elsewhere, e.home.join("config.toml.bak")).unwrap();
+    ok(&e.seat("", &["init", "--force"]).output().unwrap());
+    assert!(!elsewhere.exists());
+    let copy = e.home.join("config.toml.bak.2");
+    assert_eq!(read(&copy), before);
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(&copy).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn the_way_back_for_a_seat_called_all_is_valid_toml() {
+    let e = setup();
+    let folder = e.home.join("it's a");
+    fs::rename(e.home.join(".seat-a"), &folder).unwrap();
+    let c = read(&e.config).replace("aliases = [\"alpha\"]", "");
+    let c = c.replace("name = \"a\"", "name = \"all\"");
+    let c = c.replace("owner = \"a\"", "owner = \"all\"");
+    let mut doc: toml::Table = c.parse().unwrap();
+    for s in doc["seat"].as_array_mut().unwrap() {
+        if s["name"].as_str() == Some("all") {
+            s["config_dir"] = p(&folder).into();
+        }
+    }
+    fs::write(&e.config, doc.to_string()).unwrap();
+    ok(&e.seat("", &["install-hooks"]).output().unwrap());
+    fs::write(folder.join("settings.json"), "{ oops").unwrap();
+    let (code, t) = run_text(&e, "", &["remove", "all", "--yes"]);
+    assert_eq!(code, Some(1), "{t}");
+    let (_, rest) = t
+        .split_once("config_dir = ")
+        .unwrap_or_else(|| panic!("{t}"));
+    let (value, _) = rest.split_once(", written into").unwrap();
+    let line: toml::Table = format!("config_dir = {value}").parse().unwrap();
+    assert!(
+        line["config_dir"].as_str().unwrap().ends_with("it's a"),
+        "{t}"
+    );
 }

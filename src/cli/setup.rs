@@ -8,19 +8,23 @@ fn keep_old(path: &std::path::Path) -> Result<Option<std::path::PathBuf>> {
         return Ok(None);
     };
     let name = path.as_os_str().to_string_lossy();
-    let beside = (1..)
-        .map(|n| match n {
+    for n in 1.. {
+        let beside = std::path::PathBuf::from(match n {
             1 => format!("{name}.bak"),
             n => format!("{name}.bak.{n}"),
-        })
-        .map(std::path::PathBuf::from)
-        .find(|p| !p.exists())
-        .expect("a free name");
-    // First: cut short in between, the record names a file that isn't there.
-    seatwise::uninstall::note_copy(&beside, &old)?;
-    // It names accounts, like the config.
-    seatwise::store::write_private(&beside, old)?;
-    Ok(Some(beside))
+        });
+        // A link that leads nowhere has the name too.
+        if seatwise::store::there(&beside)? {
+            continue;
+        }
+        // First: cut short in between, the record names a file that isn't there.
+        seatwise::uninstall::note_copy(&beside, &old)?;
+        // It names accounts, like the config.
+        if seatwise::store::write_new_private(&beside, &old)? {
+            return Ok(Some(beside));
+        }
+    }
+    unreachable!("there is always a next number")
 }
 
 pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
@@ -103,9 +107,11 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 seatwise::skills::Edited::Keep
             };
             let cfg = Config::load()?;
+            let mut failed = false;
             for seat in pick_seats(&cfg, &seats)? {
                 seatwise::skills::turn_on(&cfg, seat)?;
                 let done = seatwise::skills::install(&cfg, seat, &exe, edited)?;
+                failed |= done.note.is_some();
                 outln!(
                     "seat '{}': skills installed in {}{}",
                     seat.name,
@@ -123,7 +129,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     );
                 }
             }
-            Ok(0)
+            Ok(i32::from(failed))
         }
         Cmd::Skills(SkillsCmd::Show { name }) => {
             let name = name
@@ -144,14 +150,23 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
         }
         Cmd::Init { print, force } => {
             let found = init::discover();
+            let target = paths::config_file();
+            let there = seatwise::store::there(&target)?;
             if found.is_empty() {
+                if there && !force && !print {
+                    errln!(
+                        "seat: {} already exists and stays as it is; no Claude Code config folders were found in your \
+                         home folder to propose others from",
+                        target.display()
+                    );
+                    return Ok(0);
+                }
                 bail!(
                     "no Claude Code config folders found in your home folder; `seat add <name>` starts one"
                 );
             }
             let proposal = init::propose(&found);
-            let target = paths::config_file();
-            if print || (target.exists() && !force) {
+            if print || (there && !force) {
                 out!("{proposal}");
                 if !print {
                     errln!(
@@ -276,8 +291,9 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 // Once the seat is known to be one that can be added, and before it is there: it must never start
                 // with what should be gone.
                 if !of_earlier.is_empty() && leftovers.as_deref() == Some("drop") {
-                    // What goes now doesn't come back: nothing that can be known may still refuse the seat.
-                    drop(file.ready()?);
+                    // What goes now doesn't come back: the new config lies beside the old one, and the old one stays
+                    // locked until it is replaced.
+                    file.ready()?;
                     if seatwise::remove::leftovers(&name)? != left {
                         bail!(
                             seatwise::error::UserError::new(format!(
@@ -650,10 +666,11 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                         "not finished: {}",
                         done.failed.join("; ")
                     ))
-                    .resolution(
-                        "Fix that and run `seat uninstall` again: the config and the records it needs are still there. \
-                         A seat that can't be fixed can be taken out with `seat remove <seat>`"
-                    )
+                    .resolution(format!(
+                        "Fix that and run `seat uninstall` again: {}. A seat that can't be fixed can be taken out \
+                         with `seat remove <seat>`",
+                        plan.left()
+                    ))
                 );
             }
             outln!("seatwise is uninstalled");

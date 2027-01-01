@@ -110,9 +110,7 @@ fn is_ours(seat: &Seat, name: &str, have: &Value, recorded: &Wired) -> bool {
 }
 
 fn is_seat(program: &str) -> bool {
-    Path::new(program.trim_matches(['"', '\'']))
-        .file_stem()
-        .is_some_and(|s| s.eq_ignore_ascii_case("seat"))
+    crate::claude::is_seatwise(program.trim_matches(['"', '\'']))
 }
 
 fn args(def: &Value) -> Vec<&str> {
@@ -517,7 +515,14 @@ fn add(seat: &Seat, name: &str, def: &Value) -> Result<()> {
     };
     crate::launch::confirm(
         agent(seat, &args),
-        || has(seat, name),
+        || match present(seat)?.get(name) {
+            Some(have) if !same(seat.agent, def, have) => bail!(
+                "'{name}' is in the seat now, but not as seatwise defined it. Look at it, take it out \
+                 (`{} mcp remove {name}` on that seat) and run it again",
+                seat.agent.binary()
+            ),
+            there => Ok(there.is_some()),
+        },
         || {
             format!(
                 "`{} mcp` ended well, and '{name}' isn't in the seat",
@@ -545,6 +550,10 @@ fn update(seat: &Seat, name: &str, def: &Value, have: &Value) -> Result<()> {
     remove(seat, name, have)?;
     unchanged(name, None, present(seat)?.get(name))?;
     add(seat, name, &new).map_err(|e| {
+        // There is one, if not the right one: nothing to put back.
+        if has(seat, name).unwrap_or(false) {
+            return e;
+        }
         // Better the old one than none, and what you added to it is kept.
         match add(seat, name, have) {
             Ok(()) => e,
@@ -619,8 +628,12 @@ fn remove(seat: &Seat, name: &str, have: &Value) -> Result<()> {
     };
     crate::launch::confirm(
         agent(seat, &args),
-        // Another one under the name is somebody's who put it there meanwhile.
-        || Ok(present(seat)?.get(name) != Some(have)),
+        // Another one under the name is somebody's who put it there meanwhile, unless it is this one with a change.
+        || {
+            Ok(present(seat)?
+                .get(name)
+                .is_none_or(|now| !same(seat.agent, have, now) && !seatwises(seat, name, now)))
+        },
         || {
             format!(
                 "`{} mcp remove` ended well, and '{name}' is still in the seat",

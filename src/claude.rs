@@ -128,18 +128,26 @@ fn hook_program(command: &str) -> Option<&str> {
 /// Only seatwise's own: another program can have hooks of the same form. It goes by the name of the program, so that one
 /// at an old path is still known.
 fn is_ours(command: &str) -> bool {
-    hook_program(command).is_some_and(|name| {
-        // Only `.exe` goes: in `seat-0.23.1` the rest is the name.
-        let plain = |n: &str| {
-            let n = n.to_ascii_lowercase();
-            n.strip_suffix(".exe").map(String::from).unwrap_or(n)
-        };
-        let name = plain(name);
-        let me = std::env::current_exe().ok();
-        let me = me.as_deref().and_then(Path::file_name);
-        ["seat", "seatwise"].contains(&name.as_str())
-            || me.is_some_and(|m| plain(&m.to_string_lossy()) == name)
-    })
+    hook_program(command).is_some_and(is_seatwise)
+}
+
+/// Whether a program of this name, with or without its path, is seatwise: by the names it is released under, or the one
+/// in use.
+pub fn is_seatwise(program: &str) -> bool {
+    // Only `.exe` goes: in `seat-0.23.1` the rest is the name. A record can come from another system: both separators.
+    let plain = |n: &str| {
+        let n = n
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(n)
+            .to_ascii_lowercase();
+        n.strip_suffix(".exe").map(String::from).unwrap_or(n)
+    };
+    let name = plain(program);
+    let me = std::env::current_exe().ok();
+    let me = me.as_deref().and_then(Path::file_name);
+    ["seat", "seatwise"].contains(&name.as_str())
+        || me.is_some_and(|m| plain(&m.to_string_lossy()) == name)
 }
 
 /// The programs of hooks in seatwise's form that aren't known to be seatwise's: left alone, and named by `seat doctor`.

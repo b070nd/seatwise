@@ -7,6 +7,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+seatwise takes less for its own, and checks more of what it did.
+
+### After updating
+
+- `seat skills install` exits with 1 when Claude Code didn't register the plugin. It was 0.
+- `seat uninstall` can leave a data folder it took before, and names what in it isn't known to be seatwise's.
+
+### Fixed
+
+- `seat add --leftovers drop` still deleted an earlier seat's secrets and then failed when the config's folder takes no
+  new file. The new config is now written beside the old one first.
+- `seat uninstall` took a file or folder of yours in its data folder that is called like one of seatwise's (`doctor.json`,
+  `history`), and one put directly into a folder of seatwise's. What is there now has to read like seatwise's too.
+- `seat uninstall` that failed at the config had already moved the records it needs to know its copies of the config. They
+  go after the copies now, and the message says what is left.
+- `seat uninstall` said there was nothing to uninstall when it couldn't look at the config.
+- A plugin marketplace of your own called `seatwise`, in a folder called `seatwise-plugins`, was replaced.
+- A plugin manifest with the number of a version there never was (`0.20.999`) was written over or removed.
+- A tool server that Claude Code or Codex stored with another definition counted as wired, and one that was only changed
+  counted as removed.
+- An entry in Claude Code's plugin list that says nothing (`[null]`, `{}`) counted as an installed plugin.
+- A program called, say, `seat-0.23.1` didn't know the tool servers it had wired once their record was gone.
+- A file that others may run and you may not was taken for the agent, and on Windows any file was; `claude.exe` was looked
+  for as `claude.exe.exe`.
+- `seat init` failed where there is a config and no Claude Code folder is found. It changes nothing there and exits with 0.
+- `seat init --force` wrote its copy of the config through a link that leads nowhere.
+- The way back after a failed `seat remove` of a seat called `all` wasn't valid when its folder has an apostrophe in its
+  name.
+- `seat remove` and `seat uninstall` name the sandbox settings that stay in a seat because seatwise 0.21.1 or before wrote
+  them, also when the level was turned off before.
+
+### Changed
+
+- The README's first hour works on a computer with no account and no project folder, and starts the first session with
+  `seat run auto`.
+- The [stability page](docs/stability.md) says that `--purge` takes the desktop app's scratch workspaces along, and what
+  `seat run --dry-run` can't foresee.
+
 ## [0.23.2] - 2027-01-01
 
 Nothing of yours goes before seatwise knows the rest will work, and a change by another program counts once it can be seen.

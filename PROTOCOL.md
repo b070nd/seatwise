@@ -89,8 +89,12 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
    depends on it, and let a step that failed reach the exit code. What if the other program says "done" and did nothing,
    or did it and ended with an error? `launch::confirm` looks; the tests have a stand-in for all four.
 20. **Could we know already that a later step will refuse?** `seat add --leftovers drop` deleted the old secrets, and then
-   the config couldn't be written. Check the whole change before its first part that can't be taken back
-   (`ConfigFile::ready`).
+   the config couldn't be written; after the first fix it still did in a folder that takes no new file. Do all of the
+   change that can fail before its first part that can't be taken back: `ConfigFile::ready` writes the new config beside
+   the old one and keeps the lock, and only the renaming is left.
+21. **Does the evidence fit only ours?** A folder called `seatwise-plugins`, a manifest of version 0.20.999 (there was
+   none), a person's `doctor.json` and a tool server with our name and other arguments all passed for seatwise's. Ask
+   what somebody else's would look like, and test with that.
 
 ### How to look when nobody says where
 
@@ -150,10 +154,10 @@ states, who moves it, and how it gets out of each one.
 | Callback comments | edited → asked for → given | `comments` |
 | Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged; its secrets deleted, if this config set them → the other seats settled. Mail and handoffs of its name stay until `seat add` asks about them | `edit`, `remove`, `intent::transact_then` |
 | Update from 0.21.1 or before | nothing left from it, or something to do (named by `seat doctor`) → told once at a start (`upgrade.json`) → done, when what it left is gone. It goes by the records, not by a version on record | `upgrade` |
-| Uninstall | shown → every seat's folder, the project presets and the sentinel's job cleaned (a failure stops here, with the config and the records in place, and running it again goes on) → secrets deleted → data folder to the trash → config to the trash, last; what the trash refuses stops it there. The data folder stays while another config has records in it, or while something lies in it that isn't on the list of what seatwise makes there, by name and kind (`uninstall::FOLDERS`, `FILES`) | `uninstall`, `remove::detach` |
+| Uninstall | shown → every seat's folder, the project presets and the sentinel's job cleaned (a failure stops here, with the config and the records in place, and running it again goes on) → secrets deleted → the config's copies to the trash → data folder, whose record tells them → config, last; what the trash refuses stops it there. The data folder stays while another config has records in it, or while something lies in it, or directly in a folder of seatwise's there, that isn't known by name and content (`records::strangers`) | `uninstall`, `records`, `remove::detach` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install --replace-edited` writes over the third | `skills` |
-| Skills plugin | not there → files written → listed in the settings → registered with Claude Code → out of both, seen to be gone. Turned off by the person: stays off until `seat skills install`. The marketplace's name taken by another: nothing is written or removed, and it is named | `skills` |
+| Skills plugin | not there → files written → listed in the settings → registered with Claude Code (if not: `seat skills install` fails, and the next session registers it) → out of both, seen to be gone. Turned off by the person: stays off until `seat skills install`. The marketplace's name taken by another, which is any that doesn't lead to a folder seatwise wrote: nothing is written or removed, and it is named | `skills` |
 | Copy of the config | none → on record with its digest (`config-copies.json`) → made by `seat init --force` → to the trash at the uninstall while it is unchanged. Without a record (0.23.1 and before) it stays and is named | `uninstall::note_copy` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
 | Desktop login | no app data → not known → same or different, kept by the prompt hook of the app's sessions and compared with the command line's account of now; not known again once the data folder changes or is made anew, or when two seats have one; the sessions told of a difference are on record; removed with its seat | `desktop::login` |
@@ -227,8 +231,12 @@ Open as of 2027-01-01. Remove a line only with the fix and its test.
   there, or when it is the usual one. One without either isn't noticed, and its tasks and mail go to the trash too.
 - `seat uninstall` has run against the real Claude Code in a temporary folder (2027-01-01), not on a setup in use, nor
   with a real keychain or a real background job.
-- `seat uninstall` knows a person's file only directly in the data folder. One put into a folder of seatwise's there
-  (`data/logs/mine.txt`) goes to the trash with it.
+- `seat uninstall` knows a person's file in the data folder and directly in seatwise's folders there, no deeper: one in
+  `data/snapshots/<seat>/` or `data/team/tasks/` goes to the trash with them.
+- Copies that 0.21.1 and before made of a seat's files are known as seatwise's while the seat is in the config or has a
+  history. Others keep the data folder at `seat uninstall`; `seat clean --apply` before it takes them.
+- A seat whose folder was moved by hand, with skills from 0.21.1 or before, names its old marketplace folder, and nothing
+  there says any more whose it was: `seat skills install` refuses until that entry is out of the seat's settings.
 - The guard's hooks of a seatwise that runs under another name than `seat`, `seatwise` or the one in use are taken for
   another program's: `seat doctor` names them, and a person deletes them.
 - On Windows the sentinel's background job doesn't say which config it runs for: `seat uninstall` removes it whoever

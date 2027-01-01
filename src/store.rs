@@ -125,13 +125,28 @@ pub fn write_private_from(path: &Path, data: impl AsRef<[u8]>, staged: &Path) ->
     replace_from(path, data.as_ref(), true, staged)
 }
 
+/// Everything about [`write`] that can fail before the file is replaced, done: what is left is the renaming. Dropped
+/// instead, it leaves nothing behind.
+pub fn stage(path: &Path, data: impl AsRef<[u8]>) -> Result<Staged> {
+    let tmp = beside(&target(path))?;
+    stage_at(path, data.as_ref(), false, &tmp)
+}
+
 /// Write a file that isn't there yet, whole at once. False, with nothing written, when there is one by now.
 pub fn write_new(path: &Path, data: impl AsRef<[u8]>) -> Result<bool> {
+    new_file(path, data.as_ref(), false)
+}
+
+/// [`write_new`] for a file only its owner may read.
+pub fn write_new_private(path: &Path, data: impl AsRef<[u8]>) -> Result<bool> {
+    new_file(path, data.as_ref(), true)
+}
+
+fn new_file(path: &Path, data: &[u8], private: bool) -> Result<bool> {
     let tmp = beside(path)?;
-    write(&tmp, data)?;
-    let put = put_new(&tmp, path);
-    let _ = fs::remove_file(&tmp);
-    put.with_context(|| format!("writing {}", path.display()))
+    // For the unfinished file alone: nothing at `path` gives it its permissions.
+    let _staged = stage_at(&tmp, data, private, &tmp)?;
+    put_new(&tmp, path).with_context(|| format!("writing {}", path.display()))
 }
 
 /// Give the file `from` the name `to` as well, unless that is taken (false).
@@ -172,18 +187,47 @@ fn beside(path: &Path) -> Result<PathBuf> {
 }
 
 fn replace_from(path: &Path, data: &[u8], private: bool, tmp: &Path) -> Result<()> {
+    stage_at(path, data, private, tmp)?.put()
+}
+
+/// A file written in full under another name, that only has to take its place.
+pub struct Staged {
+    tmp: PathBuf,
+    path: PathBuf,
+}
+
+impl Staged {
+    pub fn put(self) -> Result<()> {
+        fs::rename(&self.tmp, &self.path)
+            .with_context(|| format!("writing {}", self.path.display()))
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // Once it is in its place, there is none under this name.
+        let _ = fs::remove_file(&self.tmp);
+    }
+}
+
+fn stage_at(path: &Path, data: &[u8], private: bool, tmp: &Path) -> Result<Staged> {
     let path = target(path);
-    let mut made = false;
-    let written = (|| -> std::io::Result<()> {
+    let written = (|| -> std::io::Result<Staged> {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         if private {
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         }
-        let mut file = options.open(tmp)?;
-        made = true;
-        if !private && let Ok(old) = fs::metadata(&path) {
+        let old = fs::metadata(&path).ok().filter(|_| !private);
+        let made = options.open(tmp)?;
+        // From here on the file is ours to remove, once it is closed: `file` is dropped first.
+        let staged = Staged {
+            tmp: tmp.to_path_buf(),
+            path: path.clone(),
+        };
+        let mut file = made;
+        if let Some(old) = old {
             // A rename would go straight through the protection someone put on the file.
             if old.permissions().readonly() {
                 return Err(ErrorKind::PermissionDenied.into());
@@ -193,11 +237,8 @@ fn replace_from(path: &Path, data: &[u8], private: bool, tmp: &Path) -> Result<(
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(tmp, &path)
+        Ok(staged)
     })();
-    if written.is_err() && made {
-        let _ = fs::remove_file(tmp);
-    }
     written.with_context(|| format!("writing {}", path.display()))
 }
 

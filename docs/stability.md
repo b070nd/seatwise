@@ -43,8 +43,9 @@ said and the exit code stays 0. They are the skills `seat add` puts in, and the 
 
 **What `seat uninstall` and `seat remove` leave.** Your account folders with their logins, chats and settings, your
 projects, and what lies in seatwise's data folder and isn't known to be its own. `seat remove --purge` is the exception:
-it deletes the seat's account folder and desktop app data, as its preview shows them, with everything in them. It never
-deletes an agent's default folder, and it refuses when something that stays is inside.
+it deletes the seat's account folder and desktop app data, as its preview shows them, with everything in them, the
+desktop app's scratch workspaces included. It never deletes an agent's default folder, and it refuses when something that
+stays is inside: another seat's folder, a project in the config, seatwise's own files.
 
 ## Config
 
@@ -70,7 +71,8 @@ values can be added, so ignore those you don't know.
 ## Exit codes
 
 0 done, 1 failed, 2 wrong usage, 3 refused, 4 no such seat. Once `seat run` has started the agent, the exit code is the
-agent's own. To ask whether a start would be refused, use `seat run --dry-run`.
+agent's own. To ask whether a start would be refused, use `seat run --dry-run`. It writes nothing, so it can't foresee a
+start that fails while it writes.
 
 ## Variables
 

@@ -47,8 +47,10 @@ shows which go to the trash and which stay. Coming from 0.21.1 or before, `seat 
 
 ## Your first hour
 
-**1. Find your accounts.** seatwise looks for the Claude Code folders on this computer and proposes one seat for each,
-with the projects it has used.
+**1. Make your seats.** Never used Claude Code on this computer? Skip to "Add what is missing".
+
+Otherwise seatwise finds the Claude Code folders that are there, and proposes one seat for each with the projects it has
+used:
 
 ```sh
 seat init --print      # look at the proposal
@@ -60,15 +62,14 @@ A seat is named after its folder: `~/.claude-work` becomes `work`, and `~/.claud
 account, becomes `default`. If you have both, look at the proposal: it can leave `default` out as an old one, with a `#`
 in front. The examples here use `work` and `personal`, so put your own names in.
 
-If `seat init` finds nothing, or an account is missing, add it:
+**Add what is missing**, two commands for each account that `seat list` doesn't show:
 
 ```sh
-seat add work
-seat login work
 seat add personal
 seat login personal
-seat list              # is each seat on the account you meant?
 ```
+
+`seat list` then shows whether each seat is on the account you meant.
 
 If a login asks about a usage profile, you can leave that for later.
 
@@ -88,12 +89,16 @@ That is for zsh, the shell of macOS; do it once. Then open a new terminal. In ot
 
 You can also leave this for later: `seat run work` does the same as `claude-work`.
 
-**3. Give your projects to seats.** A folder takes its subfolders with it, unless one of them has its own owner.
+**3. Give your projects to seats.** A folder takes its subfolders with it, unless one of them has its own owner. Name
+your own project folders here, or try it with two empty ones first:
 
 ```sh
-seat link work ~/code/acme
-seat link personal ~/code/oss
+mkdir -p ~/seat-demo/work ~/seat-demo/personal
+seat link work ~/seat-demo/work
+seat link personal ~/seat-demo/personal
 ```
+
+(In PowerShell the first line is `mkdir ~/seat-demo/work, ~/seat-demo/personal`.)
 
 **4. Choose how strict the guard is.** `seat init` sets it to `warn`; without `seat init` it is off.
 
@@ -105,16 +110,16 @@ seat guard strict            # block instead of asking
 **5. Look before you start.** This shows the seat, its guard, its settings and the command, and starts nothing:
 
 ```sh
-cd ~/code/acme/billing
+cd ~/seat-demo/work
 seat owner                        # whose folder this is
 seat run --dry-run auto           # auto: the seat this folder belongs to
-seat run --dry-run personal       # the wrong one: refused
+seat run --dry-run personal       # the wrong one: refused, as it should be
 ```
 
 Then start it, with any Claude Code option you like:
 
 ```sh
-claude-work                  # or: seat run auto
+seat run auto                # or, with the commands of step 2: claude-work
 ```
 
 One seat can have a level of its own: `seat guard personal warn`, and `seat guard personal default` takes that back.
