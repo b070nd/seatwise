@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.2] - 2027-01-01
+
 Nothing of yours goes before seatwise knows the rest will work, and a change by another program counts once it can be seen.
 
 ### After updating
@@ -1169,7 +1171,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.23.1...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.23.2...HEAD
+[0.23.2]: https://github.com/b070nd/seatwise/compare/v0.23.1...v0.23.2
 [0.23.1]: https://github.com/b070nd/seatwise/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/b070nd/seatwise/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/b070nd/seatwise/compare/v0.21.1...v0.22.0
