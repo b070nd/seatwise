@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.1] - 2027-01-01
+
 What seatwise reports is now what happened, and it takes more care with what isn't its own.
 
 ### After updating
@@ -14,6 +16,7 @@ What seatwise reports is now what happened, and it takes more care with what isn
 - `seat remove` and `seat doctor --fix` exit with 1 when part of their work couldn't be done. It was 0 in some cases.
 - If you have a seat or an alias called `all`, `seat guard all`, `seat compact all` and `seat sandbox all` do nothing
   until it has another name, since they can't tell which you mean.
+- Guard hooks that were edited by hand count as out of date now: the next start puts them back as seatwise writes them.
 
 ### Fixed
 
@@ -1128,7 +1131,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/b070nd/seatwise/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/b070nd/seatwise/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/b070nd/seatwise/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/b070nd/seatwise/compare/v0.21.0...v0.21.1
