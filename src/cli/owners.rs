@@ -185,9 +185,9 @@ pub(crate) fn toggle(target: &str, on: bool) -> Result<String> {
     }
     let kind = match kinds.as_slice() {
         [k] => *k,
-        [] => bail!(
+        [] => bail!(seatwise::error::UserError::not_found(format!(
             "nothing named '{target}': use a seat, agent:claude|codex, preset:<name>, group:<name>, command:<name> or sentinel"
-        ),
+        ))),
         many => bail!(
             "'{name}' is a {}; say which, e.g. {}:{name}",
             many.join(" and a "),

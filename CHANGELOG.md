@@ -20,9 +20,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - The README is shorter and leads through a first hour. What it no longer says is in `docs/`.
+- `docs/stability.md` is a short list now: 19 commands, the config keys for seats and folders, five JSON documents, the
+  exit codes and five variables stay the same from 1.0 on. It promised every command and option before.
 
 ### Fixed
 
+- `seat enable` and `seat disable` exit with 4 for a name that doesn't exist, as documented. It was 1.
 - `seat remove` also takes the skills, the enforced compaction window and the sandbox level out of the seat's folder,
   and puts back the values they replaced. They stayed there before.
 - `seat sentinel uninstall` stops the background job before it deletes the job's file, by which the

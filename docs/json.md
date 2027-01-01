@@ -33,9 +33,11 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 
 ## Stability
 
+- From 1.0 on, `owner`, `list`, `ps`, `doctor` and `check` stay within `"schema": 1` through every 1.x
+  ([Stability](stability.md)). The other documents can move to a new schema number in a minor release.
 - Every document is one JSON object on stdout with `"schema": 1`.
 - Within a schema version, fields are only added. Renaming or removing a field, or changing what it means, raises the
-  version. Ignore fields you don't know.
+  version. Ignore fields and values you don't know.
 - Notes and warnings go to stderr, so stdout stays one document.
 - Account identifiers (org UUIDs and names, emails, account ids) are never part of these documents. The usual
   redaction applies on top, for an agent or when output isn't a terminal.
@@ -126,7 +128,8 @@ last message), `project`, `folder` (where the session works: the worktree, if it
 
 ## Exit codes
 
-These are stable from 1.0:
+These are stable from 1.0. Once `seat run` has started the agent, the exit code is the agent's own, whatever it is; to ask
+whether a start would be refused, use `seat run --dry-run`.
 
 | Code | Meaning |
 |---|---|
@@ -134,7 +137,7 @@ These are stable from 1.0:
 | 1 | Failed (and `seat doctor`: an error was found; `seat check`: a check failed) |
 | 2 | Usage error (unknown command or flag) |
 | 3 | Refused by the isolation guard (wrong or closed folder, wrong org, a guarded seat without its hooks), by `session move`, `handoff` or a task's worktree for something that would cross seats, or because only a person may do it and a session asked |
-| 4 | No such seat, preset, group, session or handoff |
+| 4 | No such seat, or preset, group, session, handoff or other thing asked for by name |
 
 The hooks Claude Code and Codex run (`seat hook prompt|tool`) exit 2 to block, as the hosts expect.
 

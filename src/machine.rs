@@ -96,17 +96,19 @@ fn seat_doc(cfg: &Config, seat: &Seat, exe: &Path) -> Value {
 pub fn sessions(cfg: &Config) -> anyhow::Result<Value> {
     let list: Vec<Value> = ps::sessions(cfg)?
         .into_iter()
-        .map(|s| {
-            json!({
-                "seat": s.seat,
-                "pid": s.pid,
-                "minutes": s.minutes,
-                "preset": s.preset,
-                "cwd": s.cwd.map(|c| c.display().to_string()),
-            })
-        })
+        .map(|s| session_doc(&s))
         .collect();
     Ok(json!({ "schema": SCHEMA, "sessions": list }))
+}
+
+fn session_doc(s: &ps::Session) -> Value {
+    json!({
+        "seat": s.seat,
+        "pid": s.pid,
+        "minutes": s.minutes,
+        "preset": s.preset,
+        "cwd": s.cwd.as_ref().map(|c| c.display().to_string()),
+    })
 }
 
 /// `seat explain --json`: what a session in a folder would run with.
@@ -140,4 +142,27 @@ pub fn doctor(findings: &[doctor::Finding]) -> Value {
         "hook_contract": claude::HOOK_CONTRACT,
         "findings": list,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// docs/stability.md promises these. The other documents are held by `tests/cli.rs`; what runs on this computer
+    /// isn't a test's to read.
+    #[test]
+    fn a_running_session_keeps_its_fields() {
+        let doc = session_doc(&ps::Session {
+            pid: 7,
+            seat: "a".into(),
+            unplaced: false,
+            cwd: Some("/w".into()),
+            minutes: 3,
+            preset: None,
+        });
+        assert_eq!(
+            doc,
+            json!({ "seat": "a", "pid": 7, "minutes": 3, "preset": null, "cwd": "/w" })
+        );
+    }
 }

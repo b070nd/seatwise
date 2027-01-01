@@ -837,6 +837,14 @@ seat owner ~/code/acme/billing --json
 seat doctor --json > doctor.json || echo "seatwise found problems"
 ```
 
+What scripts can rely on from 1.0 on is in [Stability](stability.md). These variables change where seatwise looks:
+
+| Variable | What it sets |
+|---|---|
+| `SEATWISE_CONFIG` | the config file |
+| `SEATWISE_DATA` | the data folder: snapshots, logs and records |
+| `SEATWISE_CLAUDE`, `SEATWISE_CODEX` | the program to start for Claude Code and Codex, instead of the one on `PATH` |
+
 `seat hook prompt` and `seat hook tool` are the guard hooks themselves. `install-hooks` writes them into each seat's
 `settings.json` and Claude Code runs them, so you never call them by hand. The other `seat hook` commands are given to
 one session at a time, in its `--settings`: the [operation log](presets.md#logging-what-a-session-does), a

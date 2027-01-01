@@ -18608,3 +18608,237 @@ fn run_dry_run_foresees_what_the_start_sets_up_and_where_it_stops() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
 }
+
+/// What docs/stability.md promises from 1.0 on. Adding to it is fine; taking something out needs a new major version.
+const STABLE: [(&str, &[&str]); 19] = [
+    ("run", &["--dry-run"]),
+    ("init", &["--print", "--force"]),
+    ("add", &["--config-dir", "--alias", "--from"]),
+    ("remove", &["--purge", "--dry-run", "--yes"]),
+    ("login", &[]),
+    ("pin", &[]),
+    ("link", &[]),
+    ("unlink", &[]),
+    ("owner", &["--json"]),
+    ("list", &["--json"]),
+    ("ps", &["--json"]),
+    ("guard", &[]),
+    ("doctor", &["--fix", "--json"]),
+    ("check", &["--json"]),
+    ("enable", &[]),
+    ("disable", &[]),
+    ("shell-init", &[]),
+    ("config-path", &[]),
+    ("uninstall", &["--dry-run", "--yes"]),
+];
+
+/// The words in backticks in a line.
+fn quoted(line: &str) -> Vec<&str> {
+    line.split('`').skip(1).step_by(2).collect()
+}
+
+#[test]
+fn stable_commands_are_the_ones_the_page_lists_and_the_program_has() {
+    let page = include_str!("../docs/stability.md");
+    let listed: Vec<(&str, Vec<&str>)> = page
+        .lines()
+        .filter(|l| l.starts_with("| `seat "))
+        .map(|l| {
+            let words = quoted(l);
+            let name = words[0].split(' ').nth(1).unwrap();
+            let flags = words.into_iter().filter(|w| w.starts_with("--")).collect();
+            (name, flags)
+        })
+        .collect();
+    let held: Vec<(&str, Vec<&str>)> = STABLE.iter().map(|(n, f)| (*n, f.to_vec())).collect();
+    assert_eq!(listed, held);
+
+    let e = setup();
+    for (name, flags) in STABLE {
+        let help = ok(&e.seat("", &[name, "--help"]).output().unwrap());
+        for flag in flags {
+            let there = help
+                .split_whitespace()
+                .any(|w| w.trim_end_matches(',') == *flag);
+            assert!(there, "seat {name} {flag}: {help}");
+        }
+    }
+}
+
+#[test]
+fn stable_config_keys_are_read() {
+    let e = setup();
+    let own = r#"version = 1
+enforcement = "warn"
+default_seat = "a"
+[[seat]]
+name = "a"
+aliases = ["alpha"]
+agent = "claude"
+enabled = true
+config_dir = "~/.seat-a"
+org_uuid = "org-a"
+org_name = "Org"
+email = "a@example.com"
+enforcement = "strict"
+link = "copy"
+[[folder]]
+path = "~/proj-a"
+owner = "a"
+[[folder]]
+path = "~/start"
+owner = "any"
+[[folder]]
+path = "~/closed"
+owner = "none"
+"#;
+    fs::write(&e.config, own).unwrap();
+    ok(&e.seat("", &["list"]).output().unwrap());
+    let page = include_str!("../docs/stability.md");
+    let line = |start: &str| {
+        let l = page.lines().find(|l| l.starts_with(start));
+        quoted(l.unwrap_or_else(|| panic!("no line {start}"))).split_off(1)
+    };
+    let keys = |from: &str| -> Vec<&str> {
+        own[own.find(from).unwrap()..]
+            .lines()
+            .skip(usize::from(from.starts_with('[')))
+            .take_while(|l| !l.starts_with('['))
+            .map(|l| l.split(' ').next().unwrap())
+            .collect()
+    };
+    assert_eq!(line("| top of the file (`config.toml`)"), keys("version"));
+    assert_eq!(line("| `[[seat]]`"), keys("[[seat]]"));
+    assert_eq!(line("| `[[folder]]`"), keys("[[folder]]"));
+    // A key it doesn't know is named, never passed over.
+    fs::write(&e.config, format!("no_such_key = 1\n{own}")).unwrap();
+    let out = e.seat("", &["list"]).output().unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("no_such_key"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn stable_json_keeps_its_fields() {
+    let e = setup();
+    let fields = |dir: &str, args: &[&str], at: &str| -> Vec<String> {
+        let out = e.seat(dir, args).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["schema"], 1, "{args:?}");
+        let v = v.pointer(at).unwrap_or_else(|| panic!("{args:?}: no {at}"));
+        v.as_object().unwrap().keys().cloned().collect()
+    };
+    for (args, at, held) in [
+        (
+            &["owner", "--json"][..],
+            "",
+            "schema path kind owner run_seat run_agent enforcement",
+        ),
+        (&["list", "--json"], "", "schema seats"),
+        (
+            &["list", "--json"],
+            "/seats/0",
+            "name aliases agent enabled config_dir signed_in identity desktop_account desktop_account_seen pinned \
+             plan enforcement guard_configured hooks hook_contract link profile folders",
+        ),
+        (&["ps", "--json"], "", "schema sessions"),
+        (
+            &["doctor", "--json"],
+            "",
+            "schema ok config config_format hook_contract findings",
+        ),
+        (
+            &["doctor", "--json"],
+            "/findings/0",
+            "level message fixable",
+        ),
+        (&["check", "a", "--json"], "", "schema seat path checks"),
+        (&["check", "a", "--json"], "/checks/0", "name status detail"),
+    ] {
+        let has = fields("proj-a", args, at);
+        for f in held.split_whitespace() {
+            assert!(
+                has.iter().any(|h| h == f),
+                "{args:?} {at}: no {f} in {has:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stable_exit_codes() {
+    let e = setup();
+    let code = |dir: &str, args: &[&str]| {
+        let out = e.seat(dir, args).output().unwrap();
+        (out.status.code().unwrap(), text(&out))
+    };
+    assert_eq!(code("", &["list"]).0, 0);
+    assert_eq!(code("", &["add", "a"]).0, 1);
+    assert_eq!(code("", &["list", "--no-such-flag"]).0, 2);
+    assert_eq!(code("proj-b", &["run", "a"]).0, 3);
+    let inside = e
+        .seat("", &["guard", "off"])
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(inside.status.code(), Some(3), "{}", text(&inside));
+    for args in [
+        &["run", "nobody"][..],
+        &["run", "--dry-run", "nobody"],
+        &["remove", "nobody", "--yes"],
+        &["add", "new", "--from", "nobody"],
+        &["login", "nobody"],
+        &["pin", "nobody"],
+        &["link", "nobody"],
+        &["guard", "nobody"],
+        &["guard", "nobody", "warn"],
+        &["check", "nobody"],
+        &["enable", "nobody"],
+        &["disable", "nobody"],
+    ] {
+        let (c, t) = code("", args);
+        assert_eq!(c, 4, "{args:?}: {t}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_started_agents_exit_code_is_its_own() {
+    let e = setup();
+    let agent = e.home.join("ends-with-3");
+    executable(&agent, "#!/bin/sh\nexit 3\n");
+    let mut cmd = e.seat("proj-a", &["run", "a"]);
+    let out = cmd.env("SEATWISE_CLAUDE", &agent).output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert!(!text(&out).contains("resolution"), "{}", text(&out));
+}
+
+#[test]
+fn hooks_of_any_contract_still_guard() {
+    use std::io::Write;
+    let e = setup();
+    let input = edit_input(&e, "proj-a", "proj-b/x").to_string();
+    for contract in [
+        &[][..],
+        &["--contract", "0"],
+        &["--contract", "1"],
+        &["--contract", "99"],
+    ] {
+        let mut child = e
+            .seat("", &[&["hook", "tool", "a"], contract].concat())
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{contract:?}: {}", text(&out));
+    }
+}

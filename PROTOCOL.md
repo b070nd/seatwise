@@ -259,6 +259,8 @@ Open as of 2027-01-01. Remove a line only with the fix and its test.
 - Never read a user's config, credentials or transcripts to debug, and never print account identifiers. The
   conversation leaves their computer.
 - This repository is public. No identifiers, private notes or live configuration in files or history.
+- What [docs/stability.md](docs/stability.md) lists is promised from 1.0 on, and `STABLE` and the `stable_` tests in
+  `tests/cli.rs` hold it. Put something there only if you would keep it for years; take nothing out after 1.0.
 - No attribution or co-author lines in commits or pull requests. Dates are UTC. Merge with `scripts/merge-pr.sh`.
 - Commit, push and release only when asked.
 - Report what you did not check as plainly as what you did.
