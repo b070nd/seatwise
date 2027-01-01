@@ -261,7 +261,9 @@ pub fn seat(
                 .map(|(n, _)| crate::skills::invocation(seat.agent, n))
                 .collect::<Vec<_>>()
                 .join(" ");
-            if have.current() {
+            if have.off {
+                fact("skills", "turned off in settings.json", Health::Off)
+            } else if have.current() {
                 fact("skills", names, Health::Good)
             } else if have.outdated.len() >= crate::skills::SKILLS.len() && have.legacy.is_empty() {
                 fact(

@@ -129,9 +129,8 @@ impl Plan {
         let dir = paths::contract(&self.config_dir);
         if !purge {
             out.push(format!(
-                "  kept: {dir} (its login, history and settings; `seat add {} --config-dir {}` takes it back)",
-                self.seat,
-                quote::typed(&dir)
+                "  kept: {dir} (its login, history and settings; {} takes it back)",
+                take_back(&self.seat, &self.config_dir)
             ));
         } else if self.default_location {
             out.push(format!(
@@ -328,6 +327,19 @@ pub fn detach(after: &Config, seat: &Seat, exe: &Path) -> crate::intent::Settled
     );
     step("skillset", crate::skills::remove(&bare, seat, exe));
     out
+}
+
+/// What puts a removed seat back into the config. `seat add` refuses the name `all`, which a seat from before 0.23.1
+/// can have.
+pub fn take_back(seat: &str, config_dir: &Path) -> String {
+    let dir = paths::contract(config_dir);
+    if seat.eq_ignore_ascii_case(crate::config::ALL) {
+        format!(
+            "a [[seat]] with name = \"{seat}\" and config_dir = '{dir}', written into the config by hand,"
+        )
+    } else {
+        format!("`seat add {seat} --config-dir {}`", quote::typed(&dir))
+    }
 }
 
 /// Whether `dir`, wherever its links lead, is a folder strictly inside `outer`.

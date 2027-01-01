@@ -34,13 +34,17 @@ What isn't on this page can change in any minor release. The [changelog](../CHAN
 The text they print is for people and can change. Scripts should read `--json` and the exit code.
 
 **Whose an argument is.** What stands before the seat in `seat run` is seatwise's, and so is `--dry-run` right after the
-seat. Everything else after the seat goes to the agent as it is, also in a later 1.x.
+seat, also with `--` between them. Everything else after the seat goes to the agent as it is, also in a later 1.x.
 
-**What success means.** A command that changes something exits with 0 only when all of it is done. What is left is named,
-and running the command again goes on, or the message says how.
+**What success means.** A command that changes something exits with 0 when what you asked for is done. If a part of it
+couldn't be done, it exits with 1, says what did change, and how to go on. Answering no to its question, or `seat init`
+where there is a config already, changes nothing and is a 0. Two things are extras: when they don't work out, that is
+said and the exit code stays 0. They are the skills `seat add` puts in, and the pin after `seat login`.
 
-**What `seat uninstall` and `seat remove` leave.** Your logins (without `--purge`), chats, projects, and every file in
-seatwise's folders that isn't known to be its own.
+**What `seat uninstall` and `seat remove` leave.** Your account folders with their logins, chats and settings, your
+projects, and what lies in seatwise's data folder and isn't known to be its own. `seat remove --purge` is the exception:
+it deletes the seat's account folder and desktop app data, as its preview shows them, with everything in them. It never
+deletes an agent's default folder, and it refuses when something that stays is inside.
 
 ## Config
 

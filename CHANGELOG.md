@@ -7,6 +7,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Nothing of yours goes before seatwise knows the rest will work, and a change by another program counts once it can be seen.
+
+### After updating
+
+- `seat uninstall` leaves the copies of the config that `seat init --force` made with 0.23.1 or before, and names them.
+- `seat login` exits with 1 when the sign-in failed, not with the agent's own code.
+
+### Fixed
+
+- `seat add --leftovers drop` could delete an earlier seat's secrets and then refuse to add the new one, because of
+  comments in an inline list (since 0.23.1) or a read-only config.
+- `seat uninstall` took a file of yours in its data folder for its own by the name alone (`.draft.tmp`, a file called
+  `logs`), and your own copy of the config (`config.toml.bak.2026`).
+- `seat skills install` and `seat doctor --fix` replaced a plugin marketplace of your own called `seatwise`. It stays now,
+  and they say so. A plugin you turned off stays off until you run `seat skills install`.
+- `seat remove` said it was done when Claude Code had only said that it took out the plugin or a tool server, and when the
+  record of the desktop login stayed. seatwise now looks, here and when it wires a server; a change that was made counts
+  also when the command ended with an error.
+- The plugin of seatwise 0.4.0 also goes with the seat when nothing else there names seatwise.
+- A guard hook with a word too many counted as in place, though it can't run.
+- A program called, say, `seat-0.23.1` didn't know its own hooks and added them again and again.
+- `seat run auto --version` and `--help` without a seat passed on the seat of the session they were run from.
+- `seat run --dry-run` took a file that can't be run, or a name found only in the current folder, for the agent.
+- A login with an empty email and organization could be pinned.
+- `seat doctor` said "seatwise was updated" when it only couldn't read a record.
+- A plugin manifest with the number of a version that was never released was written over, and an entry of an unknown form
+  in Claude Code's plugin list counted as installed.
+- After a failed `seat remove` of a seat called `all`, the way back it named was one `seat add` refuses.
+
+### Changed
+
+- `seat doctor --fix --json` says in `repaired` whether the repairs helped.
+- `seat owner` says when the seat `auto` picks is refused there by its own guard, and that a closed folder is closed to
+  `auto`.
+- The README's first hour has the steps for a computer without any account folder, and sets the guard before the first
+  start.
+- The [stability page](docs/stability.md) says which extras don't change the exit code, and what `--purge` deletes.
+
 ## [0.23.1] - 2027-01-01
 
 What seatwise reports is now what happened, and it takes more care with what isn't its own.

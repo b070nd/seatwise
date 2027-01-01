@@ -97,9 +97,16 @@ impl State {
     }
 }
 
+/// What a field says; an empty one says nothing.
+fn text(v: &Value) -> Option<String> {
+    v.as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+}
+
 fn claude_account(state: &Map<String, Value>) -> Option<Account> {
     let account = state.get("oauthAccount")?;
-    let field = |k: &str| account[k].as_str().map(str::to_owned);
+    let field = |k: &str| text(&account[k]);
     Some(Account {
         account_uuid: field("accountUuid"),
         email: field("emailAddress"),
@@ -136,7 +143,7 @@ fn codex_account(auth: &Map<String, Value>) -> Option<Account> {
     let payload = token.split('.').nth(1)?;
     let claims: Value = serde_json::from_slice(&base64url(payload)?).ok()?;
     let openai = &claims["https://api.openai.com/auth"];
-    let s = |v: &Value| v.as_str().map(str::to_owned);
+    let s = text;
     Some(Account {
         account_uuid: s(&claims["sub"]),
         email: s(&claims["email"]),

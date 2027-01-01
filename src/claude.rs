@@ -94,6 +94,10 @@ fn parse_hook(command: &str) -> Option<(PathBuf, &str, &str, Option<u32>)> {
         (None, _) => None,
         _ => return None,
     };
+    // `seat` refuses a word it doesn't know, and the hook fails.
+    if words.next().is_some() {
+        return None;
+    }
     Some((PathBuf::from(exe), kind, seat, contract))
 }
 
@@ -125,12 +129,16 @@ fn hook_program(command: &str) -> Option<&str> {
 /// at an old path is still known.
 fn is_ours(command: &str) -> bool {
     hook_program(command).is_some_and(|name| {
-        let name = name.to_ascii_lowercase();
-        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        // Only `.exe` goes: in `seat-0.23.1` the rest is the name.
+        let plain = |n: &str| {
+            let n = n.to_ascii_lowercase();
+            n.strip_suffix(".exe").map(String::from).unwrap_or(n)
+        };
+        let name = plain(name);
         let me = std::env::current_exe().ok();
-        let me = me.as_deref().and_then(Path::file_stem);
-        ["seat", "seatwise"].contains(&name)
-            || me.is_some_and(|m| m.to_string_lossy().eq_ignore_ascii_case(name))
+        let me = me.as_deref().and_then(Path::file_name);
+        ["seat", "seatwise"].contains(&name.as_str())
+            || me.is_some_and(|m| plain(&m.to_string_lossy()) == name)
     })
 }
 
@@ -398,5 +406,6 @@ mod tests {
             "hooks from before contracts"
         );
         assert_eq!(parse_hook("my-linter"), None);
+        assert_eq!(parse_hook(&format!("{cmd} --more")), None);
     }
 }

@@ -61,7 +61,8 @@ seatwise which seat a folder belongs to before they start `claude` or `codex`, a
 
 - `kind` is `seat`, `any` (a shared start folder), `none` (closed to every seat) or `unassigned`.
 - `owner` is the seat's name when `kind` is `seat`, else `null`.
-- `run_seat` is the seat `seat run auto` starts here without asking. It is `null` when seatwise would ask on a
+- `run_seat` is the seat `seat run auto` picks here without asking. Its start can still be refused, by the seat's own
+  guard or for its account: `seat run --dry-run auto` tells. It is `null` when seatwise would ask on a
   terminal or refuse: a shared folder, a disabled owner, or an unassigned folder without `default_seat` or under
   `strict`.
 
@@ -100,7 +101,8 @@ session's environment can't be read, and `(another user)` when that session is a
 (`name`, `path`, `exists`), `effective` (`key`, `value`, `layer`), and `defaults` (`key`, `value`: settings with a
 documented Claude Code default that nothing sets, such as `skillListingBudgetFraction`).
 
-`seat doctor --json`: `ok` (no errors), `config`, `config_format` (the config format this seatwise reads),
+`seat doctor --json`: `ok` (no errors are left), `repaired` (with `--fix`: whether every repair that was tried helped,
+which the exit code counts too; else `null`), `config`, `config_format` (the config format this seatwise reads),
 `hook_contract` (the hook contract it installs), and `findings` (`level`: `error`, `warn` or `info`; `message`;
 `fixable`, which is what `seat doctor --fix` would handle).
 

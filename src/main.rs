@@ -87,24 +87,39 @@ fn real_main() -> ExitCode {
             #[allow(clippy::disallowed_methods)] // the fake agent's own files
             let _ = std::fs::write(file, state.to_string());
         }
-        // `claude plugin install <id>` records the plugin the way Claude Code does.
-        if argv.get(1..3).is_some_and(|a| a == ["plugin", "uninstall"]) {
-            let file =
-                PathBuf::from(var("CLAUDE_CONFIG_DIR")).join("plugins/installed_plugins.json");
-            #[allow(clippy::disallowed_methods)] // the fake agent's own files
-            let _ = std::fs::write(file, "{\"plugins\": {}}");
-        }
-        if argv.get(1..3).is_some_and(|a| a == ["plugin", "install"]) {
+        // `claude plugin install|uninstall <id>` and `plugin marketplace add|remove` change Claude Code's own lists.
+        if argv.get(1).is_some_and(|a| a == "plugin") && argv.len() > 3 {
             let dir = PathBuf::from(var("CLAUDE_CONFIG_DIR")).join("plugins");
+            let market = argv[2] == "marketplace";
+            let file = dir.join(if market {
+                "known_marketplaces.json"
+            } else {
+                "installed_plugins.json"
+            });
+            let mut all: serde_json::Value = std::fs::read(&file)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            let verb = &argv[if market { 3 } else { 2 }];
+            let what = argv.last().map(String::as_str).unwrap_or_default();
+            match (market, verb.as_str()) {
+                (true, "add") => {
+                    all["seatwise"] =
+                        serde_json::json!({"source": {"source": "directory", "path": what}});
+                }
+                (true, _) => {
+                    all.as_object_mut().map(|o| o.remove(what));
+                }
+                (false, "install") => {
+                    all["plugins"][&argv[3]] = serde_json::json!([{"scope": "user"}]);
+                }
+                (false, _) => {
+                    all["plugins"].as_object_mut().map(|o| o.remove(&argv[3]));
+                }
+            }
             let _ = std::fs::create_dir_all(&dir);
             #[allow(clippy::disallowed_methods)] // the fake agent's own files
-            let _ = std::fs::write(
-                dir.join("installed_plugins.json"),
-                format!(
-                    "{{\"plugins\": {{\"{}\": [{{\"scope\": \"user\"}}]}}}}",
-                    argv[3]
-                ),
-            );
+            let _ = std::fs::write(&file, all.to_string());
         }
         return ExitCode::SUCCESS;
     }

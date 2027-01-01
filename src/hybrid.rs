@@ -281,7 +281,9 @@ pub fn plan(cfg: &Config, exe: &Path, opts: &Options) -> Result<Plan> {
     // 2. The seat has the seatwise skills.
     let have = skills::state(seat, exe);
     steps.push(if have.current() {
-        step("skills", Status::Ok, "up to date")
+        step("skills", Status::Ok, have.summary())
+    } else if have.taken.is_some() {
+        step("skills", Status::Open, have.summary())
     } else {
         step("skills", Status::Change, have.summary())
     });
@@ -546,6 +548,9 @@ pub fn install_note(done: &skills::Installed) -> String {
     }
     if !done.removed.is_empty() {
         out += &format!("; removed {} old loose skill(s)", done.removed.len());
+    }
+    if done.off {
+        out += "; the plugin stays turned off, as settings.json says (`seat skills install` turns it on)";
     }
     match &done.note {
         Some(why) => out += &format!("; the plugin registers when the next session starts ({why})"),

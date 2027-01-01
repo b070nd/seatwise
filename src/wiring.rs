@@ -479,6 +479,11 @@ fn agent(seat: &Seat, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Whether the seat has a server `name` now, by the file the agent keeps them in.
+fn has(seat: &Seat, name: &str) -> Result<bool> {
+    Ok(present(seat)?.contains_key(name))
+}
+
 fn add(seat: &Seat, name: &str, def: &Value) -> Result<()> {
     let s = |x: &str| x.to_string();
     let args: Vec<String> = match seat.agent {
@@ -510,7 +515,16 @@ fn add(seat: &Seat, name: &str, def: &Value) -> Result<()> {
             a
         }
     };
-    agent(seat, &args)
+    crate::launch::confirm(
+        agent(seat, &args),
+        || has(seat, name),
+        || {
+            format!(
+                "`{} mcp` ended well, and '{name}' isn't in the seat",
+                seat.agent.binary()
+            )
+        },
+    )
 }
 
 /// Bring a server seatwise wired up to date. What you added to it (variables, tool lists, whether it is on) stays.
@@ -603,7 +617,17 @@ fn remove(seat: &Seat, name: &str, have: &Value) -> Result<()> {
             .to_vec(),
         Agent::Codex => ["mcp", "remove", name].map(String::from).to_vec(),
     };
-    agent(seat, &args)
+    crate::launch::confirm(
+        agent(seat, &args),
+        // Another one under the name is somebody's who put it there meanwhile.
+        || Ok(present(seat)?.get(name) != Some(have)),
+        || {
+            format!(
+                "`{} mcp remove` ended well, and '{name}' is still in the seat",
+                seat.agent.binary()
+            )
+        },
+    )
 }
 
 /// What [`bring_in_line`] did, one line each.
@@ -648,15 +672,16 @@ pub fn bring_in_line(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Lined> {
             }
             Wire::Missing => {
                 // Recorded before it is added: a crash in between leaves a server seatwise still knows is its own.
+                unchanged(&name, None, present(seat)?.get(&name))?;
                 let before = known.insert(name.clone(), want[&name].clone());
                 record(seat, &known)?;
-                let added = present(seat)
-                    .and_then(|now| unchanged(&name, None, now.get(&name)))
-                    .and_then(|()| add(seat, &name, &want[&name]));
-                if let Err(e) = added {
-                    known.remove(&name);
-                    known.extend(before.map(|b| (name.clone(), b)));
-                    record(seat, &known)?;
+                if let Err(e) = add(seat, &name, &want[&name]) {
+                    // Off the record only when it is known not to be there.
+                    if has(seat, &name).is_ok_and(|there| !there) {
+                        known.remove(&name);
+                        known.extend(before.map(|b| (name.clone(), b)));
+                        record(seat, &known)?;
+                    }
                     return Err(e);
                 }
                 notes.push(format!("wired '{name}' into seat '{}'", seat.name));

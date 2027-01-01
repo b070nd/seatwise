@@ -425,7 +425,7 @@ fn skill_state(c: &Context) -> (Status, String) {
     if !skills::installed(c.seat, c.exe, &state) {
         (Status::Skipped, "seatwise skills not installed".into())
     } else if state.current() {
-        (Status::Ok, "up to date".into())
+        (Status::Ok, state.summary())
     } else {
         (
             Status::Warn,

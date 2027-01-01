@@ -5,6 +5,7 @@
 use crate::config::{Agent, Config};
 use crate::{kept, paths, preset, quote, remove, sentinel, shell, shim, vault};
 use anyhow::{Context, Result};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -131,15 +132,14 @@ pub fn plan(cfg: &Config) -> Result<Plan> {
     })
 }
 
-/// What seatwise has made directly in the data folder, in this version and every one before.
-const RECORDS: [&str; 24] = [
+/// The folders seatwise has made directly in the data folder, in this version and every one before.
+const FOLDERS: [&str; 20] = [
     "bin",
     "check",
     "comments",
     "compact",
     "desktop",
     "desktop-login",
-    "doctor.json",
     "handoff",
     "history",
     "locks",
@@ -149,16 +149,42 @@ const RECORDS: [&str; 24] = [
     "sandbox",
     "sentinel",
     "sessions",
-    "skills.json",
     "snapshots",
     "team",
     "term",
-    "upgrade.json",
     "usage",
     "vault",
-    // Finder's.
+];
+
+/// The files it has made there. The last one is Finder's.
+const FILES: [&str; 5] = [
+    "config-copies.json",
+    "doctor.json",
+    "skills.json",
+    "upgrade.json",
     ".DS_Store",
 ];
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The name of a file [`crate::store::write`] was killed on, `.<name>.<process>.<count>.tmp`, for one of [`FILES`].
+fn unfinished(name: &str) -> bool {
+    let parts = name
+        .strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".tmp"))
+        .map(|n| n.rsplitn(3, '.').collect::<Vec<_>>());
+    matches!(parts.as_deref(), Some([count, process, file])
+        if digits(count) && digits(process) && FILES.contains(file))
+}
+
+/// The name of a commit's scratch folder, `commit-<process>-<nanoseconds since 1970>`.
+fn scratch(name: &str) -> bool {
+    name.strip_prefix("commit-")
+        .and_then(|n| n.split_once('-'))
+        .is_some_and(|(process, at)| digits(process) && digits(at) && at.len() >= 19)
+}
 
 /// What lies directly in the data folder and isn't seatwise's. Anyone can put a file there, and a folder that was there
 /// before can be named as the data folder.
@@ -169,14 +195,24 @@ fn strangers(data: &Path) -> Result<Vec<String>> {
     };
     let mut out = Vec::new();
     for e in entries {
-        let name = e?.file_name().to_string_lossy().into_owned();
-        let of = |r: &str| name == r || name == format!("{r}.lock");
-        // Left by a run that was killed: a file half written, the scratch folder of a commit.
-        let unfinished = name.starts_with('.') && name.ends_with(".tmp")
-            || name.strip_prefix("commit-").is_some_and(|n| {
-                n.contains('-') && n.chars().all(|c| c.is_ascii_digit() || c == '-')
-            });
-        if !RECORDS.iter().any(|r| of(r)) && !unfinished {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let kind = e.file_type()?;
+        // A name alone says little: a person can have a file called `logs`.
+        let ours = if kind.is_dir() {
+            FOLDERS.contains(&name.as_str()) || scratch(&name)
+        } else if kind.is_file() {
+            let locks = name
+                .strip_suffix(".lock")
+                .is_some_and(|n| FOLDERS.contains(&n) || FILES.contains(&n));
+            FILES.contains(&name.as_str())
+                || unfinished(&name)
+                // Nothing is ever written into a lock file.
+                || locks && e.metadata()?.len() == 0
+        } else {
+            false
+        };
+        if !ours {
             out.push(name);
         }
     }
@@ -184,10 +220,27 @@ fn strangers(data: &Path) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// The config, the copies `seat init --force` left beside it, and its lock file; the config itself comes last. Then what
-/// has a copy's name and isn't one.
+/// What [`note_copy`] has on record: a copy's path and the digest of what was copied.
+fn copies_file() -> PathBuf {
+    paths::data_dir().join("config-copies.json")
+}
+
+/// Record that the copy of a config about to be made at `path` is seatwise's. Its name doesn't say so: a person makes
+/// a `config.toml.bak` too.
+pub fn note_copy(path: &Path, content: &[u8]) -> Result<()> {
+    let record = copies_file();
+    let _held = crate::store::lock(&record)?;
+    let mut known: BTreeMap<String, String> = crate::store::read_json(&record)?.unwrap_or_default();
+    known.insert(path.display().to_string(), crate::store::digest(content));
+    crate::store::write_json(&record, &known)
+}
+
+/// The config, the copies `seat init --force` left beside it and nobody changed since, and its lock file; the config
+/// itself comes last. Then what has a copy's name and isn't known to be one (0.23.1 and before kept no record).
 fn config_files() -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let config = paths::config_file();
+    let copies: BTreeMap<String, String> =
+        crate::store::read_json(&copies_file())?.unwrap_or_default();
     let (mut ours, mut unsure) = (Vec::new(), Vec::new());
     if let (Some(dir), Some(name)) = (config.parent(), config.file_name()) {
         let name = name.to_string_lossy();
@@ -196,20 +249,18 @@ fn config_files() -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
             let its = f.file_name().to_string_lossy().into_owned();
             let rest = its.strip_prefix(&*name);
             let copy = rest.and_then(|r| r.strip_prefix(".bak"));
-            let numbered = |r: &str| {
-                r.is_empty()
-                    || r.strip_prefix('.')
-                        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-            };
+            let numbered = |r: &str| r.is_empty() || r.strip_prefix('.').is_some_and(digits);
             let file = f.file_type()?.is_file();
             if rest == Some(".lock") {
-                // Nothing is ever written into a lock file.
                 let ours_it_is = file && f.metadata()?.len() == 0;
                 if ours_it_is { &mut ours } else { &mut unsure }.push(f.path());
             } else if copy.is_some_and(numbered) {
                 let is_copy = file
-                    && std::fs::read_to_string(f.path())
-                        .is_ok_and(|t| Config::parse(&t).is_ok_and(|c| !c.seats.is_empty()));
+                    && copies
+                        .get(&f.path().display().to_string())
+                        .is_some_and(|d| {
+                            std::fs::read(f.path()).is_ok_and(|t| *d == crate::store::digest(&t))
+                        });
                 if is_copy { &mut ours } else { &mut unsure }.push(f.path());
             }
         }
@@ -475,11 +526,36 @@ mod tests {
                         continue;
                     };
                     let name = name.split(['"', '/']).next().unwrap();
-                    assert!(RECORDS.contains(&name), "{name}, in {}", f.display());
+                    let known = FOLDERS.contains(&name) || FILES.contains(&name);
+                    assert!(known, "{name}, in {}", f.display());
                     seen += 1;
                 }
             }
         }
         assert!(seen > 20, "{seen}");
+    }
+
+    #[test]
+    fn what_a_killed_run_left_is_known_by_its_whole_name() {
+        for name in [".doctor.json.71.0.tmp", ".skills.json.123.45.tmp"] {
+            assert!(unfinished(name), "{name}");
+        }
+        for name in [
+            ".draft.tmp",
+            ".doctor.json.tmp",
+            ".doctor.json.x.0.tmp",
+            ".notes.txt.1.0.tmp",
+            "doctor.json.1.0.tmp",
+        ] {
+            assert!(!unfinished(name), "{name}");
+        }
+        assert!(scratch("commit-71-1798800000000000000"));
+        for name in [
+            "commit-2026-12",
+            "commit-71",
+            "commit-a-1798800000000000000",
+        ] {
+            assert!(!scratch(name), "{name}");
+        }
     }
 }

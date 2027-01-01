@@ -16,6 +16,8 @@ fn keep_old(path: &std::path::Path) -> Result<Option<std::path::PathBuf>> {
         .map(std::path::PathBuf::from)
         .find(|p| !p.exists())
         .expect("a free name");
+    // First: cut short in between, the record names a file that isn't there.
+    seatwise::uninstall::note_copy(&beside, &old)?;
     // It names accounts, like the config.
     seatwise::store::write_private(&beside, old)?;
     Ok(Some(beside))
@@ -102,6 +104,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             };
             let cfg = Config::load()?;
             for seat in pick_seats(&cfg, &seats)? {
+                seatwise::skills::turn_on(&cfg, seat)?;
                 let done = seatwise::skills::install(&cfg, seat, &exe, edited)?;
                 outln!(
                     "seat '{}': skills installed in {}{}",
@@ -273,6 +276,8 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 // Once the seat is known to be one that can be added, and before it is there: it must never start
                 // with what should be gone.
                 if !of_earlier.is_empty() && leftovers.as_deref() == Some("drop") {
+                    // What goes now doesn't come back: nothing that can be known may still refuse the seat.
+                    drop(file.ready()?);
                     if seatwise::remove::leftovers(&name)? != left {
                         bail!(
                             seatwise::error::UserError::new(format!(
@@ -489,13 +494,17 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 |after| {
                     outln!("seat '{}' removed", seat.name);
                     if let Err(e) = seatwise::desktop::login::forget(&seat.name) {
-                        outln!("{e:#}");
+                        errln!("seat: what is kept of its desktop login stays: {e:#}");
+                        failed = true;
                     }
                     if let Err(e) = seatwise::vault::forget_all(&gone) {
-                        errln!(
-                            "seat: the seat is gone, but its {e:#}; `seat add {}` asks about them",
-                            seat.name
-                        );
+                        let next = if seat.name.eq_ignore_ascii_case(seatwise::config::ALL) {
+                            let back = seatwise::remove::take_back(&seat.name, &seat.config_dir());
+                            format!("{back} takes it back, to remove it again")
+                        } else {
+                            format!("`seat add {}` asks about them", seat.name)
+                        };
+                        errln!("seat: the seat is gone, but its {e:#}; {next}");
                         failed = true;
                     }
                     if !purge || plan.default_location {
@@ -507,10 +516,10 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                             errln!("seat: {what}");
                         }
                         if !done.failed.is_empty() {
-                            let dir = seatwise::quote::typed(&paths::contract(&seat.config_dir()));
                             errln!(
                                 "seat: the seat is out of the config, but its clean-up isn't finished. Repair what is \
-                                 named above, then: seat add {0} --config-dir {dir}, and seat remove {0} again",
+                                 named above. Then {} takes it back, to run `seat remove {}` again",
+                                seatwise::remove::take_back(&seat.name, &seat.config_dir()),
                                 seat.name
                             );
                             failed = true;

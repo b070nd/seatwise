@@ -80,8 +80,10 @@ pub fn target(seat: &Seat) -> PathBuf {
 }
 
 fn marketplace_dir(seat: &Seat) -> PathBuf {
-    seat.config_dir().join("seatwise-plugins")
+    seat.config_dir().join(PLUGINS_DIR)
 }
+
+const PLUGINS_DIR: &str = "seatwise-plugins";
 
 /// Every file seatwise writes for a seat, with its content.
 fn files(seat: &Seat, exe: &Path) -> Vec<(PathBuf, String)> {
@@ -149,11 +151,16 @@ pub struct State {
     /// Why settings.json or Claude Code's plugin record can't be read: then whether the plugin is enabled or
     /// registered is unknown, not "no".
     pub unreadable: Option<String>,
+    /// The person turned the plugin off in settings.json: it stays so until `seat skills install` is asked for.
+    pub off: bool,
+    /// Another marketplace has the name seatwise's would have: where that one leads. Then nothing is installed.
+    pub taken: Option<String>,
 }
 
 impl State {
     pub fn current(&self) -> bool {
         self.unreadable.is_none()
+            && self.taken.is_none()
             && self.outdated.is_empty()
             && self.listed
             && self.registered
@@ -163,8 +170,15 @@ impl State {
 
     /// One line for `seat hybrid` and `seat doctor`.
     pub fn summary(&self) -> String {
+        if let Some(at) = &self.taken {
+            return format!("can't be installed: {}", taken_by(at));
+        }
         if self.current() {
-            return "up to date".into();
+            return if self.off {
+                "up to date, and turned off in settings.json".into()
+            } else {
+                "up to date".into()
+            };
         }
         let mut parts = Vec::new();
         if let Some(why) = &self.unreadable {
@@ -235,6 +249,8 @@ pub fn state(seat: &Seat, exe: &Path) -> State {
             legacy: Vec::new(),
             retired: Vec::new(),
             unreadable: None,
+            off: false,
+            taken: None,
         },
         Agent::Claude => {
             let mut unreadable = None;
@@ -246,16 +262,24 @@ pub fn state(seat: &Seat, exe: &Path) -> State {
             };
             let settings = known(read_json(&seat.hooks_file()));
             let installed = known(installed_plugins(seat));
+            let markets = known(read_json(&markets_file(seat)));
+            let taken = taken(&settings, &markets);
+            let off = taken.is_none() && off(&settings);
+            // By their names alone these could be the other marketplace's.
+            let ours = taken.is_none();
             State {
                 outdated,
-                listed: listed(&settings, seat),
-                registered: is_installed(&installed, &plugin_id()),
+                listed: ours && (off || listed(&settings, seat)),
+                registered: ours && (off || is_installed(&installed, &plugin_id())),
                 legacy: legacy(seat),
                 retired: retired(seat, &settings, &installed)
                     .into_iter()
+                    .filter(|_| ours)
                     .map(|(id, _)| id)
                     .collect(),
                 unreadable,
+                off,
+                taken,
             }
         }
     }
@@ -273,13 +297,57 @@ fn installed_file(seat: &Seat) -> PathBuf {
         .join("installed_plugins.json")
 }
 
+/// Where Claude Code records the marketplaces it knows.
+fn markets_file(seat: &Seat) -> PathBuf {
+    seat.config_dir().join("plugins/known_marketplaces.json")
+}
+
+/// Where a marketplace of seatwise's name leads that isn't seatwise's, if the settings or Claude Code's own list have
+/// one. A plugin folder of seatwise's at another place is its own: the seat's folder was moved, or its settings copied.
+fn taken(settings: &Value, markets: &Value) -> Option<String> {
+    [&settings["extraKnownMarketplaces"], markets]
+        .into_iter()
+        .map(|list| &list[MARKETPLACE])
+        .filter(|entry| !entry.is_null())
+        .map(|entry| &entry["source"])
+        .find(|source| {
+            let folder = source["path"].as_str().map(Path::new);
+            !(source["source"] == "directory"
+                && folder
+                    .and_then(Path::file_name)
+                    .is_some_and(|n| n == PLUGINS_DIR))
+        })
+        .map(|source| {
+            // An address can have a login in it.
+            let at = source["path"].as_str().or(source["repo"].as_str());
+            at.unwrap_or("another address").to_string()
+        })
+}
+
+fn taken_by(at: &str) -> String {
+    format!("the seat has a plugin marketplace of its own called '{MARKETPLACE}' ({at})")
+}
+
+/// Whether the person turned seatwise's plugin off.
+fn off(settings: &Value) -> bool {
+    settings["enabledPlugins"][plugin_id()] == json!(false)
+}
+
 /// The plugins Claude Code has on record for the seat, by id. A record in a form seatwise doesn't know is an error: it
 /// doesn't say that nothing is installed.
 fn installed_plugins(seat: &Seat) -> Result<Value> {
     let file = installed_file(seat);
     let mut record = read_json(&file)?;
     match record.get_mut("plugins").map(Value::take) {
-        Some(plugins) if plugins.is_object() => Ok(plugins),
+        Some(plugins)
+            if plugins.as_object().is_some_and(|all| {
+                let ours = |id: &String| id.ends_with(&format!("@{MARKETPLACE}"));
+                let known = |v: &Value| v.is_null() || v.is_array() || v.is_object();
+                all.iter().all(|(id, v)| !ours(id) || known(v))
+            }) =>
+        {
+            Ok(plugins)
+        }
         None if record.is_null() || record.as_object().is_some_and(|o| o.is_empty()) => {
             Ok(Value::Null)
         }
@@ -357,6 +425,8 @@ pub struct Installed {
     pub registered: bool,
     /// Plugins of earlier versions removed (by id).
     pub retired: Vec<String>,
+    /// The plugin is turned off in the settings, and stays so.
+    pub off: bool,
     /// Why registering (or removing an old plugin) failed, if it did.
     pub note: Option<String>,
 }
@@ -375,19 +445,11 @@ fn record() -> PathBuf {
     paths::data_dir().join("skills.json")
 }
 
-fn digest(text: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(text)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// Whether `now`, what lies at `path`, is as seatwise wrote it: by the record, or, for a plugin's manifest without one,
-/// by being what is written today (`text`) with the number of an earlier version. 0.21.1 and before kept no record.
+/// by being what is written today (`text`) with the number of a version that kept none: 0.21.1 and before.
 fn ours(written: &BTreeMap<String, String>, path: &Path, now: &[u8], text: &str) -> bool {
     if let Some(as_written) = written.get(&path.display().to_string()) {
-        return *as_written == digest(now);
+        return *as_written == crate::store::digest(now);
     }
     if !path.ends_with(".claude-plugin/plugin.json") {
         return false;
@@ -400,7 +462,7 @@ fn ours(written: &BTreeMap<String, String>, path: &Path, now: &[u8], text: &str)
     serde_json::from_slice::<Value>(now)
         .ok()
         .and_then(|v| Some(v["version"].as_str()?.to_string()))
-        .filter(|v| released(v).is_some_and(|v| Some(v) < released(env!("CARGO_PKG_VERSION"))))
+        .filter(|v| released(v).is_some_and(|v| v <= [0, 21, 1]))
         .map(|v| version(&v))
         .is_some_and(|then| {
             text.replacen(&version(env!("CARGO_PKG_VERSION")), &then, 1)
@@ -412,6 +474,9 @@ fn ours(written: &BTreeMap<String, String>, path: &Path, now: &[u8], text: &str)
 /// Whether an install with [`Edited::Keep`] would bring a seat in this `state` further. Not when all that is out of
 /// date is what it leaves alone.
 pub fn repairable(seat: &Seat, exe: &Path, state: &State) -> Result<bool> {
+    if state.taken.is_some() {
+        return Ok(false);
+    }
     if state.unreadable.is_some() || !state.listed || !state.registered {
         return Ok(true);
     }
@@ -435,6 +500,9 @@ pub fn repairable(seat: &Seat, exe: &Path, state: &State) -> Result<bool> {
 /// The command that brings a seat in this `state` up to date.
 pub fn remedy(seat: &Seat, exe: &Path, state: &State) -> String {
     let install = format!("seat skills install {}", seat.name);
+    if state.taken.is_some() {
+        return format!("left alone; take that one out or give it another name, then `{install}`");
+    }
     match repairable(seat, exe, state) {
         Ok(false) => format!(
             "left alone, as edited or not known to be seatwise's own; `{install} --replace-edited` replaces or removes it"
@@ -469,13 +537,31 @@ fn write_files(
             }
             crate::store::write(&path, &text)?;
         }
-        written.insert(key, digest(text.as_bytes()));
+        written.insert(key, crate::store::digest(text.as_bytes()));
     }
     // Cut short before this, a file just written counts as edited: it is left alone, not lost.
     if written != was {
         crate::store::write_json(record, &written)?;
     }
     Ok(kept)
+}
+
+/// Turn the plugin on again where the person turned it off: they asked for the skills by name.
+pub fn turn_on(cfg: &Config, seat: &Seat) -> Result<()> {
+    let settings = crate::settings::read(&crate::settings::file(seat))?;
+    if seat.agent != Agent::Claude
+        || !off(&settings)
+        || taken(&settings, &read_json(&markets_file(seat))?).is_some()
+    {
+        return Ok(());
+    }
+    crate::settings::edit(cfg, seat, true, |settings| {
+        if off(settings) {
+            settings["enabledPlugins"][plugin_id()] = json!(true);
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// Write the skills (and, for Claude, the plugin, its marketplace and the settings that enable it), remove old loose
@@ -492,6 +578,18 @@ fn install_with(
     record: &Path,
     claude: impl Fn(&Seat, &[String]) -> Result<()>,
 ) -> Result<Installed> {
+    if seat.agent == Agent::Claude {
+        let settings = crate::settings::read(&crate::settings::file(seat))?;
+        if let Some(at) = taken(&settings, &read_json(&markets_file(seat))?) {
+            anyhow::bail!(
+                crate::error::UserError::new(format!("seat '{}': {}", seat.name, taken_by(&at)))
+                    .resolution(format!(
+                        "Take that one out or give it another name, then: seat skills install {}",
+                        seat.name
+                    ))
+            );
+        }
+    }
     let mut done = Installed {
         dir: target(seat),
         kept: write_files(record, files(seat, exe), edited)?,
@@ -523,7 +621,7 @@ fn install_with(
             continue;
         }
         if is_installed(&installed, &id)
-            && let Err(e) = claude(seat, &["plugin".into(), "uninstall".into(), id.clone()])
+            && let Err(e) = uninstall(seat, &id, &claude)
         {
             notes.push(format!("the old plugin {id} stays: {e:#}"));
             continue;
@@ -542,7 +640,8 @@ fn install_with(
                 enabled.remove(id);
             }
         }
-        if listed(settings, seat) {
+        done.off = off(settings);
+        if done.off || listed(settings, seat) {
             return Ok(());
         }
         let obj = settings
@@ -565,12 +664,11 @@ fn install_with(
         Ok(())
     })?;
     if !state(seat, exe).registered {
-        match register(seat, &claude) {
-            Ok(()) => done.registered = state(seat, exe).registered,
-            Err(e) => {
-                done.registered = false;
-                notes.push(format!("{e:#}"));
-            }
+        let ran = register(seat, &claude);
+        // What Claude Code has on record counts, not how its command ended.
+        done.registered = state(seat, exe).registered;
+        if let (Err(e), false) = (ran, done.registered) {
+            notes.push(format!("{e:#}"));
         }
     }
     if !notes.is_empty() {
@@ -597,6 +695,16 @@ fn claude(seat: &Seat, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Uninstall a plugin, and see that it is gone.
+fn uninstall(seat: &Seat, id: &str, claude: impl Fn(&Seat, &[String]) -> Result<()>) -> Result<()> {
+    let ran = claude(seat, &["plugin".into(), "uninstall".into(), id.into()]);
+    crate::launch::confirm(
+        ran,
+        || Ok(!is_installed(&installed_plugins(seat)?, id)),
+        || format!("`claude plugin uninstall` ended well, and the plugin {id} is still installed"),
+    )
+}
+
 /// Take the skills out of a seat's files again, with the plugin and its marketplace. A skill someone edited stays, and
 /// is named. `cfg` is the config without the seat. Safe to repeat.
 pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
@@ -610,20 +718,47 @@ pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
         let here = Some(root.to_str().context("the seat's folder isn't text")?);
         let of_ours = |v: &Value| v["source"]["path"].as_str() == here;
         let settings = crate::settings::read(&crate::settings::file(seat))?;
-        let known = read_json(&seat.config_dir().join("plugins/known_marketplaces.json"))?;
-        let known = of_ours(&known[MARKETPLACE]);
-        // By its name alone it could be someone else's plugin.
-        if known || of_ours(&settings["extraKnownMarketplaces"][MARKETPLACE]) || root.exists() {
-            let installed = installed_plugins(seat)?;
+        let markets = read_json(&markets_file(seat))?;
+        let known = of_ours(&markets[MARKETPLACE]);
+        let listed = of_ours(&settings["extraKnownMarketplaces"][MARKETPLACE]);
+        let theirs = taken(&settings, &markets);
+        if let Some(at) = &theirs {
+            notes.push(format!("kept: {}, and its plugins", taken_by(at)));
+        } else {
+            let sure = known || listed || root.exists();
+            let installed = match installed_plugins(seat) {
+                Err(e) if !sure => {
+                    notes.push(format!(
+                        "whether an old plugin is installed isn't known: {e:#}"
+                    ));
+                    Value::Null
+                }
+                r => r?,
+            };
             let old = RETIRED.map(|old| format!("{old}@{MARKETPLACE}"));
             for id in std::iter::once(plugin_id()).chain(old) {
-                if is_installed(&installed, &id) {
-                    claude(seat, &["plugin".into(), "uninstall".into(), id])?;
+                if !is_installed(&installed, &id) {
+                    continue;
                 }
+                // By its name alone it could be someone else's. The retired ones had names only seatwise used.
+                if !sure && id == plugin_id() {
+                    notes.push(format!(
+                        "kept: the plugin {id}, which isn't known to be seatwise's"
+                    ));
+                    continue;
+                }
+                uninstall(seat, &id, claude)?;
             }
             if known {
                 let args = ["plugin", "marketplace", "remove", MARKETPLACE];
-                claude(seat, &args.map(String::from))?;
+                crate::launch::confirm(
+                    claude(seat, &args.map(String::from)),
+                    || Ok(!of_ours(&read_json(&markets_file(seat))?[MARKETPLACE])),
+                    || {
+                        "`claude plugin marketplace remove` ended well, and the marketplace is still there"
+                            .into()
+                    },
+                )?;
             }
         }
         // What is left of it when Claude Code never registered the plugin.
@@ -641,8 +776,12 @@ pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
                 }
                 taken
             };
-            if take("extraKnownMarketplaces", MARKETPLACE, &of_ours) || root.exists() {
+            if take("extraKnownMarketplaces", MARKETPLACE, &of_ours)
+                || theirs.is_none() && root.exists()
+            {
                 take("enabledPlugins", &plugin_id(), &|_| true);
+            }
+            if theirs.is_none() {
                 for old in RETIRED {
                     take("enabledPlugins", &format!("{old}@{MARKETPLACE}"), &|_| true);
                 }
@@ -729,10 +868,13 @@ fn register(seat: &Seat, claude: impl Fn(&Seat, &[String]) -> Result<()>) -> Res
             "user".into(),
         ],
     ];
-    for args in steps {
-        claude(seat, &args)?;
+    let [add, install] = steps;
+    let added = claude(seat, &add);
+    let ours = json!(dir.display().to_string());
+    if read_json(&markets_file(seat))?[MARKETPLACE]["source"]["path"] != ours {
+        added?;
     }
-    Ok(())
+    claude(seat, &install)
 }
 
 #[cfg(test)]

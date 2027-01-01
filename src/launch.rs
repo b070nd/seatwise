@@ -34,6 +34,20 @@ struct Chosen<'a> {
     asks_about_itself: bool,
 }
 
+/// Whether a command that changes what the agent keeps did it: what `done` sees counts, not how the command ended. It
+/// can end well without the change, and fail after it.
+pub fn confirm(
+    ran: Result<()>,
+    done: impl FnOnce() -> Result<bool>,
+    not_done: impl FnOnce() -> String,
+) -> Result<()> {
+    match (ran, done()) {
+        (_, Ok(true)) => Ok(()),
+        (Err(e), _) | (Ok(()), Err(e)) => Err(e),
+        (Ok(()), Ok(false)) => bail!(not_done()),
+    }
+}
+
 /// Whether the agent is only asked about itself. `claude --version` and `--help` start no session: tools run them from
 /// their own folders (a model list, an update check).
 fn about_itself(args: &[String]) -> bool {
@@ -60,6 +74,10 @@ fn without_seat(cfg: &Config, seat_arg: &str, args: &[String]) -> Result<Option<
         {
             cmd.env_remove(name);
         }
+    }
+    // Asked from a session, these name that session's seat.
+    for name in ["SEATWISE_SEAT", Agent::Claude.home_var()] {
+        cmd.env_remove(name);
     }
     cmd.args(args);
     Ok(Some(cmd))
@@ -716,6 +734,7 @@ fn prepared(
 }
 
 /// `seat login <seat>`: the agent's own login in the seat's environment (no folder checks: it may be the first run).
+/// Its own exit codes mean other things than seatwise's: one that isn't 0 is 1.
 pub fn login(seat: &Seat) -> Result<i32> {
     std::fs::create_dir_all(seat.config_dir())?;
     let args: &[&str] = match seat.agent {
@@ -726,7 +745,7 @@ pub fn login(seat: &Seat) -> Result<i32> {
         .args(args)
         .status()
         .with_context(|| format!("starting {}", seat.agent.binary()))?;
-    Ok(status.code().unwrap_or(1))
+    Ok(i32::from(!status.success()))
 }
 
 /// Sign a seat out (`claude auth logout` / `codex logout` in the seat's environment), so the agent removes its own
@@ -861,9 +880,17 @@ pub fn agent_binary(agent: Agent) -> Result<PathBuf> {
     if let Some(p) = std::env::var_os(override_var).map(PathBuf::from) {
         // A bare name is looked up in PATH, as the system does.
         let bare = p.components().count() == 1;
-        let there = p.is_file() || bare && p.to_str().is_some_and(|n| on_path(n).next().is_some());
-        if !there {
-            bail!("{override_var} names {}, which isn't there", p.display());
+        let found = match p.to_str() {
+            Some(name) if bare => on_path(name).next().is_some(),
+            _ => runs(&p),
+        };
+        if !found {
+            let why = match (bare, p.is_file()) {
+                (true, _) => "which isn't there: no program in PATH has that name",
+                (_, true) => "which isn't a program that can be run",
+                _ => "which isn't there",
+            };
+            bail!("{override_var} names {}, {why}", p.display());
         }
         return Ok(p);
     }
@@ -881,6 +908,17 @@ pub fn agent_binary(agent: Agent) -> Result<PathBuf> {
         Some(p) => Ok(p),
         None => bail!("{name} was not found in PATH (install it, or set {override_var})"),
     }
+}
+
+/// Whether the system would run the file at `path`.
+fn runs(path: &Path) -> bool {
+    #[cfg(unix)]
+    let may = |m: std::fs::Metadata| {
+        m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let may = |m: std::fs::Metadata| m.is_file();
+    std::fs::metadata(path).is_ok_and(may)
 }
 
 /// The programs called `name` in PATH, first first.
@@ -904,7 +942,7 @@ pub fn on_path(name: &str) -> impl Iterator<Item = PathBuf> {
                 .map(|ext| dir.join(format!("{name}{ext}")))
                 .collect::<Vec<_>>()
         })
-        .filter(|p| p.is_file())
+        .filter(|p| runs(p))
 }
 
 #[cfg(unix)]

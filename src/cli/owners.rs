@@ -135,15 +135,25 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
                 outln!("{}", seatwise::machine::owner(&cfg, &p));
                 return Ok(0);
             }
+            let refuses = |s: &Seat| {
+                cfg.enforcement_of(s) == seatwise::config::Enforcement::Strict
+                    && seatwise::guard::check_start(&cfg, s, &p).is_err()
+            };
             let owner = match folders::owner_of(&cfg, &p) {
                 Some(Owner::Seat(s)) => s.to_string(),
                 Some(Owner::Any) => "any (shared start folder)".into(),
-                Some(Owner::Nobody) => "none (closed to every seat)".into(),
+                Some(Owner::Nobody) => "none (closed: `seat run auto` starts nothing here)".into(),
                 // The only folder `auto` starts a seat in without it being the owner.
                 None => match seatwise::launch::auto_seat(&cfg, &p) {
                     Some(s) => format!(
-                        "unassigned; `seat run auto` starts '{}' (default_seat)",
-                        s.name
+                        "unassigned; `seat run auto` {} '{}' (default_seat){}",
+                        if refuses(s) { "picks" } else { "starts" },
+                        s.name,
+                        if refuses(s) {
+                            ", and its guard refuses the start here"
+                        } else {
+                            ""
+                        }
                     ),
                     None => "unassigned".into(),
                 },

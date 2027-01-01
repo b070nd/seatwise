@@ -119,7 +119,9 @@ pub fn explain(cfg: &Config, seat: &Seat, dir: &Path, with: &[String]) -> anyhow
 }
 
 /// `seat doctor --json`: the findings; `ok` is false when one is an error (the exit code is 1 then, too).
-pub fn doctor(findings: &[doctor::Finding]) -> Value {
+///
+/// `repaired` is whether every repair that was tried helped; `None` when none was asked for.
+pub fn doctor(findings: &[doctor::Finding], repaired: Option<bool>) -> Value {
     let list: Vec<Value> = findings
         .iter()
         .map(|f| {
@@ -137,6 +139,7 @@ pub fn doctor(findings: &[doctor::Finding]) -> Value {
     json!({
         "schema": SCHEMA,
         "ok": !findings.iter().any(|f| f.level == doctor::Level::Error),
+        "repaired": repaired,
         "config": paths::config_file().display().to_string(),
         "config_format": crate::config::CONFIG_VERSION,
         "hook_contract": claude::HOOK_CONTRACT,

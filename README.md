@@ -42,8 +42,8 @@ Or download a prebuilt binary for Linux, macOS or Windows from the
 `checksums.txt` and build provenance (`gh attestation verify <archive> -R b070nd/seatwise`).
 
 To update, do the same again, then run `seat doctor`. To remove it, run `seat uninstall`: it shows what it will do and
-asks. Your logins, chats and projects stay; stored secrets of the vault are deleted for good, and its own records go to
-the trash. Coming from 0.21.1 or before, `seat doctor --upgrade` says what changed for you.
+asks. Your logins, chats and projects stay; stored secrets of the vault are deleted for good, and of its own records it
+shows which go to the trash and which stay. Coming from 0.21.1 or before, `seat doctor --upgrade` says what changed for you.
 
 ## Your first hour
 
@@ -57,13 +57,20 @@ seat list              # the seats and their names
 ```
 
 A seat is named after its folder: `~/.claude-work` becomes `work`, and `~/.claude`, where Claude Code keeps the first
-account, becomes `default`. The examples here use `work` and `personal`, so put your own names in. To add an account, or
-the first one if `seat init` finds none:
+account, becomes `default`. If you have both, look at the proposal: it can leave `default` out as an old one, with a `#`
+in front. The examples here use `work` and `personal`, so put your own names in.
+
+If `seat init` finds nothing, or an account is missing, add it:
 
 ```sh
+seat add work
+seat login work
 seat add personal
 seat login personal
+seat list              # is each seat on the account you meant?
 ```
+
+If a login asks about a usage profile, you can leave that for later.
 
 **2. Get a command for each seat**: `claude-work`, `claude-personal` and so on.
 
@@ -71,7 +78,7 @@ seat login personal
 echo 'eval "$(seat shell-init zsh)"' >> ~/.zshrc
 ```
 
-That is for zsh, the shell of macOS. Then open a new terminal. In other shells, add this line yourself:
+That is for zsh, the shell of macOS; do it once. Then open a new terminal. In other shells, add this line yourself:
 
 | Shell | Line | File |
 |---|---|---|
@@ -88,30 +95,26 @@ seat link work ~/code/acme
 seat link personal ~/code/oss
 ```
 
-**4. Look before you start.** This shows the seat, its guard, its settings and the command, and starts nothing:
-
-```sh
-cd ~/code/acme/billing
-seat run --dry-run auto      # auto: the seat this folder belongs to
-```
-
-Then start it, with any Claude Code option you like:
-
-```sh
-claude-work                  # or: seat run auto
-```
-
-**5. Choose how strict the guard is.** `seat init` sets it to `warn`.
+**4. Choose how strict the guard is.** `seat init` sets it to `warn`; without `seat init` it is off.
 
 ```sh
 seat guard                   # the level of each seat, and whether its hooks are in place
 seat guard strict            # block instead of asking
 ```
 
-See it refuse, still in the work project. Nothing starts here either:
+**5. Look before you start.** This shows the seat, its guard, its settings and the command, and starts nothing:
 
 ```sh
-seat run --dry-run personal
+cd ~/code/acme/billing
+seat owner                        # whose folder this is
+seat run --dry-run auto           # auto: the seat this folder belongs to
+seat run --dry-run personal       # the wrong one: refused
+```
+
+Then start it, with any Claude Code option you like:
+
+```sh
+claude-work                  # or: seat run auto
 ```
 
 One seat can have a level of its own: `seat guard personal warn`, and `seat guard personal default` takes that back.
@@ -150,7 +153,8 @@ Every command is in [Commands](docs/commands.md), and everyday situations are in
 - **[The desktop app](docs/desktop.md)** (macOS): the Claude app on any seat, next to a terminal on the same seat.
 - **[IDEs](docs/commands.md#start-sessions)**: `seat shim install` gives VS Code and JetBrains the right account per
   project.
-- **[Scripts](docs/json.md)**: most read commands take `--json`, and exit code 3 means the guard refused.
+- **[Scripts](docs/json.md)**: most read commands take `--json`. `seat run --dry-run` ends with 3 when the guard would
+  refuse; once an agent runs, the exit code is its own.
 - **[Teams](docs/teams.md)**: seats that work together on tasks. Experimental: it may change in any release, and nothing
   of it runs unless you set it up.
 

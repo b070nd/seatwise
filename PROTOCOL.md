@@ -86,7 +86,11 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
    the check again, on what an earlier version really left.
 19. **What shows that it happened?** `seat link none` said "closed" and had changed the entry that doesn't count; a failed
    sign-out, a trash that took nothing and a repair that did nothing all read as done. Read the result with the code that
-   depends on it, and let a step that failed reach the exit code.
+   depends on it, and let a step that failed reach the exit code. What if the other program says "done" and did nothing,
+   or did it and ended with an error? `launch::confirm` looks; the tests have a stand-in for all four.
+20. **Could we know already that a later step will refuse?** `seat add --leftovers drop` deleted the old secrets, and then
+   the config couldn't be written. Check the whole change before its first part that can't be taken back
+   (`ConfigFile::ready`).
 
 ### How to look when nobody says where
 
@@ -131,7 +135,7 @@ states, who moves it, and how it gets out of each one.
 | Request | pending → approved or denied → settled into config | `team`, `intent` |
 | Handoff | open → working ⇄ idle → done or closed; stopped when the process is gone. Codex: open → done or stopped, recorded by the `seat run` waiting on it | `handoff` |
 | Guard | off, warn or strict, for every seat or one; `seat guard` sets it and then looks whether the hooks are in | `config`, `guard`, `cli::presets` |
-| Hooks | missing, current (each under its event, exactly as seatwise writes it), stale, or unknown while the settings file can't be read. Ours are known by the program's name; one of the same form by another program is left and named | `claude`, `settings` |
+| Hooks | missing, current (each under its event, exactly as seatwise writes it), stale, or unknown while the settings file can't be read. Ours are known by the program's file name; one of the same form by another program is left and named | `claude`, `settings` |
 | Team and connector wiring | current, missing, stale, extra, taken (the seat's own under that name, `seatwise` included) headerless (seatwise can't give Codex the headers), held (out of date, but an update would lose or show what a person added) or yours (a plain address without a grant that a person added to: left, and off the record). Ours is what reads as recorded, or as only seatwise writes it; an update changes only our fields. Compared once more right before each change. A Codex start refuses while tools that work for another seat or setup are on in it, whoever put them there, or when its file can't be read | `wiring` |
 | Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since (Codex too: what was written is on record). A record by a seat's name alone (0.21.1 and before) isn't used: what it wrote stays, and `seat sandbox <seat> off` says so | `sandbox`, `settings::own`, `kept` |
 | Pulled `.env.local` | none → being written (the name of the unfinished file on record) → as seatwise wrote it (digest on record, with or without secrets) → changed or foreign, which only `--force` replaces | `vault::pull` |
@@ -146,9 +150,11 @@ states, who moves it, and how it gets out of each one.
 | Callback comments | edited → asked for → given | `comments` |
 | Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged; its secrets deleted, if this config set them → the other seats settled. Mail and handoffs of its name stay until `seat add` asks about them | `edit`, `remove`, `intent::transact_then` |
 | Update from 0.21.1 or before | nothing left from it, or something to do (named by `seat doctor`) → told once at a start (`upgrade.json`) → done, when what it left is gone. It goes by the records, not by a version on record | `upgrade` |
-| Uninstall | shown → every seat's folder, the project presets and the sentinel's job cleaned (a failure stops here, with the config and the records in place, and running it again goes on) → secrets deleted → data folder to the trash → config to the trash, last; what the trash refuses stops it there. The data folder stays while another config has records in it, or while something lies in it that isn't on the list of what seatwise makes there (`uninstall::RECORDS`) | `uninstall`, `remove::detach` |
+| Uninstall | shown → every seat's folder, the project presets and the sentinel's job cleaned (a failure stops here, with the config and the records in place, and running it again goes on) → secrets deleted → data folder to the trash → config to the trash, last; what the trash refuses stops it there. The data folder stays while another config has records in it, or while something lies in it that isn't on the list of what seatwise makes there, by name and kind (`uninstall::FOLDERS`, `FILES`) | `uninstall`, `remove::detach` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install --replace-edited` writes over the third | `skills` |
+| Skills plugin | not there → files written → listed in the settings → registered with Claude Code → out of both, seen to be gone. Turned off by the person: stays off until `seat skills install`. The marketplace's name taken by another: nothing is written or removed, and it is named | `skills` |
+| Copy of the config | none → on record with its digest (`config-copies.json`) → made by `seat init --force` → to the trash at the uninstall while it is unchanged. Without a record (0.23.1 and before) it stays and is named | `uninstall::note_copy` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
 | Desktop login | no app data → not known → same or different, kept by the prompt hook of the app's sessions and compared with the command line's account of now; not known again once the data folder changes or is made anew, or when two seats have one; the sessions told of a difference are on record; removed with its seat | `desktop::login` |
 | Desktop update | staged → noted → all quit → one runs alone → updated → others restarted, note removed. Killed on the way: the note (app data folder and config) stays until `--update --yes` with that config has started what is closed; another config leaves it, also on the same app data. What nobody can start (its config gone, no such seat, a name from 0.21.1) is named, then dropped. What the updater wrote and can't be read is unknown, and nothing is quit | `desktop::update` |

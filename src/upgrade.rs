@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 pub struct Report {
     /// Whether an earlier seatwise left anything in the data folder.
     pub before: bool,
+    /// Records there can't be read, so whether one of them is from before isn't known.
+    pub unread: bool,
     /// What a person has to do or decide.
     pub todo: Vec<String>,
     /// What works in another way than it did, for this setup.
@@ -49,8 +51,8 @@ pub fn report(cfg: &Config) -> Report {
         && moved.is_empty()
         && secrets.is_empty()
         && sandboxes.is_empty()
-        && others.iter().all(Vec::is_empty)
-        && unread.is_empty());
+        && others.iter().all(Vec::is_empty));
+    r.unread = !unread.is_empty();
     // The config can be from before without any record: in a new data folder, or after a clean-up.
     for e in unread {
         r.todo.push(format!("can't be read: {e}"));
@@ -150,7 +152,7 @@ pub fn report(cfg: &Config) -> Report {
             secrets.join(", ")
         ));
     }
-    if r.before && vault::in_keychain() {
+    if (r.before || r.unread) && vault::in_keychain() {
         r.other.push(
             "a secret set before the update that has a line break, a tab or an accent, or more than about 2000 characters, \
              can come out wrong: set such ones again (`seat vault set <name>`)"
@@ -169,6 +171,8 @@ pub fn report(cfg: &Config) -> Report {
 pub fn text(r: &Report) -> String {
     let before = if r.before {
         ""
+    } else if r.unread {
+        "Whether seatwise 0.21.1 or before left something in this data folder isn't known: part of it can't be read.\n"
     } else {
         "No records of seatwise 0.21.1 or before in this data folder.\n"
     };
@@ -195,9 +199,10 @@ pub fn note(cfg: &Config) -> Option<String> {
     if privacy::agent() || told(&file) {
         return None;
     }
-    let said = pointer(&report(cfg));
-    // Said again at the next start if it can't be recorded.
-    if said.is_some() {
+    let report = report(cfg);
+    let said = pointer(&report);
+    // Said again at the next start if it can't be recorded, or while it isn't all known.
+    if said.is_some() && !report.unread {
         let _ = store::write_json(&file, &true);
     }
     said
@@ -208,6 +213,13 @@ pub fn pointer(r: &Report) -> Option<String> {
     let n = r.todo.len();
     if n == 0 {
         return None;
+    }
+    if !r.before && r.unread {
+        return Some(
+            "part of seatwise's data folder can't be read, so what an update left there isn't known: seat doctor \
+             --upgrade"
+                .into(),
+        );
     }
     if !r.before {
         return Some(format!(

@@ -79,9 +79,9 @@ impl ConfigFile {
         Config::parse(&self.doc.to_string())
     }
 
-    /// Check, then write. Refused when the file is no longer the one that was read: someone else's change would
-    /// be lost.
-    pub fn save(&mut self) -> Result<()> {
+    /// Everything that can refuse the write, without writing: for what must not go before the config is known to take
+    /// the change. The file is locked as long as the answer is held.
+    pub fn ready(&self) -> Result<crate::store::Lock> {
         if let Some(key) = &self.inline {
             bail!(
                 crate::error::UserError::new(format!(
@@ -93,7 +93,7 @@ impl ConfigFile {
         }
         self.config()
             .context("the change would make the config invalid")?;
-        let _held = crate::store::lock(&self.path)?;
+        let held = crate::store::lock(&self.path)?;
         if crate::store::read_text(&self.path)? != self.read {
             return Err(crate::error::UserError::new(format!(
                 "{} changed since it was read, so nothing was written",
@@ -102,6 +102,22 @@ impl ConfigFile {
             .resolution("run it again: it will start from the file as it is now")
             .into());
         }
+        if std::fs::metadata(&self.path).is_ok_and(|m| m.permissions().readonly()) {
+            bail!(
+                crate::error::UserError::new(format!(
+                    "{} is read-only, so nothing was written",
+                    self.path.display()
+                ))
+                .resolution("Make it writable, then run it again")
+            );
+        }
+        Ok(held)
+    }
+
+    /// Check, then write. Refused when the file is no longer the one that was read: someone else's change would
+    /// be lost.
+    pub fn save(&mut self) -> Result<()> {
+        let _held = self.ready()?;
         let text = self.doc.to_string();
         crate::store::write(&self.path, &text)?;
         self.read = Some(text);

@@ -153,14 +153,14 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 );
             }
             let mut findings = doctor::check(&cfg, &exe);
-            let mut all_fixed = true;
+            let mut all_fixed = None;
             if fix {
                 let tried = doctor::fix(&cfg, &exe, &findings);
                 // A fix can change the config.
                 cfg = Config::load()?;
                 findings = doctor::check(&cfg, &exe);
                 let (lines, all) = doctor::outcome(tried, &findings);
-                all_fixed = all;
+                all_fixed = Some(all);
                 for line in lines {
                     // Keep stdout one JSON document.
                     if json {
@@ -176,12 +176,13 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 findings.retain(|f| !f.message.contains("seat doctor --upgrade"));
             }
             if json {
-                outln!("{}", seatwise::machine::doctor(&findings));
+                outln!("{}", seatwise::machine::doctor(&findings, all_fixed));
             } else {
                 out!("{}", doctor::report(&findings));
             }
             Ok(i32::from(
-                !all_fixed || findings.iter().any(|f| f.level == doctor::Level::Error),
+                all_fixed == Some(false)
+                    || findings.iter().any(|f| f.level == doctor::Level::Error),
             ))
         }
         Cmd::Log {

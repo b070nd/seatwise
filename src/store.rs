@@ -70,6 +70,15 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     write(path, text)
 }
 
+/// The SHA-256 of what seatwise wrote, for its records: whether it is still that.
+pub fn digest(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Whether anything is at `path`, a dangling link included. One that can't be looked at is an error, not "nothing".
 pub fn there(path: &Path) -> Result<bool> {
     match std::fs::symlink_metadata(path) {
