@@ -78,6 +78,8 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
    removing, and change only the fields that are ours. That we made a thing doesn't mean all of it is ours to delete.
 16. **What comes after the check?** The account was checked, and then a vault export named `CLAUDE_CONFIG_DIR` sent the
    agent elsewhere. Whatever is added between a check and the start can undo it.
+17. **Does an exemption reach further than its reason?** `seat run` printed account details as they are, since it hands
+   the terminal to the agent. `--dry-run` came under the same exemption and starts no agent.
 
 ### How to look when nobody says where
 

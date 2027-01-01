@@ -119,7 +119,7 @@ fn real_main() -> ExitCode {
     }
     if matches!(
         argv.get(1).map(String::as_str),
-        Some("run" | "login" | "tui" | "shell-init" | "completions" | "url")
+        Some("login" | "tui" | "shell-init" | "completions" | "url")
     ) || (argv.get(1).is_some_and(|a| a == "statusline")
         && !argv.iter().any(|a| a == "install" || a == "uninstall"))
     {

@@ -4,7 +4,8 @@
 //! agent or isn't a terminal (see [`crate::privacy::active`]), each line is redacted before it is written: account
 //! identifiers become placeholders such as `<org:work>`. Commands print with [`outln!`], [`out!`], [`errln!`] and
 //! [`err!`] and never think about it, so a new command cannot forget. A few commands hand the terminal to something
-//! else (an agent session, the TUI, shell code that is evaluated); they call [`passthrough`] first.
+//! else (a login, the TUI, shell code that is evaluated); they call [`passthrough`] first. `seat run` doesn't: the agent
+//! writes to the terminal itself, and what seatwise says before that, or instead of it, can reach an agent.
 //!
 //! Writes never panic: a closed pipe (`seat list | head`) just ends the output quietly.
 
@@ -24,7 +25,7 @@ static ACTIVE: OnceLock<bool> = OnceLock::new();
 /// config (`seat pin`, `seat add`) refreshes them before it prints what it did.
 static KNOWN: Mutex<Option<(Option<SystemTime>, Known)>> = Mutex::new(None);
 
-/// This command prints what it must show as it is (an agent session, the TUI, shell code to evaluate).
+/// This command prints what it must show as it is (a login, the TUI, shell code to evaluate).
 pub fn passthrough() {
     PASSTHROUGH.store(true, Ordering::SeqCst);
 }

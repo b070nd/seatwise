@@ -18842,3 +18842,34 @@ fn hooks_of_any_contract_still_guard() {
         assert_eq!(out.status.code(), Some(2), "{contract:?}: {}", text(&out));
     }
 }
+
+#[test]
+fn a_start_that_isnt_made_hides_account_details_from_an_agent() {
+    let e = setup_with(
+        "enforcement = \"strict\"\n[preset.p.settings]\nenv = { WHO = \"org-b\" }\n\
+         [[group]]\nname = \"g\"\npaths = [\"~/proj-a\", \"~/proj-b\"]\npreset = \"p\"",
+    );
+    let c = read(&e.config).replace("org_uuid = \"org-b\"", "org_uuid = \"org-b\"\n        org_name = \"Secret Org\"\n        email = \"who@example.com\"");
+    fs::write(&e.config, c).unwrap();
+    for (dir, args) in [
+        ("proj-b", &["run", "--dry-run", "b"][..]),
+        ("proj-b", &["run", "b", "--dry-run"]),
+        ("proj-a", &["run", "--dry-run", "a"]),
+        ("proj-b", &["run", "b"]),
+    ] {
+        for agent in [true, false] {
+            let mut cmd = e.seat(dir, args);
+            cmd.env_remove("SEATWISE_REVEAL");
+            if agent {
+                cmd.env("CLAUDECODE", "1");
+            }
+            let t = text(&cmd.output().unwrap());
+            for secret in ["org-b", "org-x", "Secret Org", "who@example.com"] {
+                assert!(
+                    !t.contains(secret),
+                    "{args:?}, agent: {agent}: {secret}: {t}"
+                );
+            }
+        }
+    }
+}

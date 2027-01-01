@@ -25,6 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- What `seat run` itself prints, a dry run included, shows placeholders instead of account details to an agent or a pipe,
+  as the other commands do.
 - `seat enable` and `seat disable` exit with 4 for a name that doesn't exist, as documented. It was 1.
 - `seat remove` also takes the skills, the enforced compaction window and the sandbox level out of the seat's folder,
   and puts back the values they replaced. They stayed there before.
