@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.4] - 2027-01-01
+
 What can't be shown to be seatwise's stays, and a background job counts as stopped once the system says so.
 
 ### After updating
@@ -1244,7 +1246,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.23.3...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.23.4...HEAD
+[0.23.4]: https://github.com/b070nd/seatwise/compare/v0.23.3...v0.23.4
 [0.23.3]: https://github.com/b070nd/seatwise/compare/v0.23.2...v0.23.3
 [0.23.2]: https://github.com/b070nd/seatwise/compare/v0.23.1...v0.23.2
 [0.23.1]: https://github.com/b070nd/seatwise/compare/v0.23.0...v0.23.1
