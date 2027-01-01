@@ -84,6 +84,9 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
 18. **Did the repair repair it?** `seat doctor --fix` said "fixed", left the file alone, and offered itself again for it.
    Every update from 0.21.1 came to this, and the tests only ever updated by hand-written records. Run the repair, then
    the check again, on what an earlier version really left.
+19. **What shows that it happened?** `seat link none` said "closed" and had changed the entry that doesn't count; a failed
+   sign-out, a trash that took nothing and a repair that did nothing all read as done. Read the result with the code that
+   depends on it, and let a step that failed reach the exit code.
 
 ### How to look when nobody says where
 
@@ -128,7 +131,7 @@ states, who moves it, and how it gets out of each one.
 | Request | pending → approved or denied → settled into config | `team`, `intent` |
 | Handoff | open → working ⇄ idle → done or closed; stopped when the process is gone. Codex: open → done or stopped, recorded by the `seat run` waiting on it | `handoff` |
 | Guard | off, warn or strict, for every seat or one; `seat guard` sets it and then looks whether the hooks are in | `config`, `guard`, `cli::presets` |
-| Hooks | missing, current, stale, or unknown while the settings file can't be read | `claude`, `settings` |
+| Hooks | missing, current (each under its event, exactly as seatwise writes it), stale, or unknown while the settings file can't be read. Ours are known by the program's name; one of the same form by another program is left and named | `claude`, `settings` |
 | Team and connector wiring | current, missing, stale, extra, taken (the seat's own under that name, `seatwise` included) headerless (seatwise can't give Codex the headers), held (out of date, but an update would lose or show what a person added) or yours (a plain address without a grant that a person added to: left, and off the record). Ours is what reads as recorded, or as only seatwise writes it; an update changes only our fields. Compared once more right before each change. A Codex start refuses while tools that work for another seat or setup are on in it, whoever put them there, or when its file can't be read | `wiring` |
 | Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since (Codex too: what was written is on record). A record by a seat's name alone (0.21.1 and before) isn't used: what it wrote stays, and `seat sandbox <seat> off` says so | `sandbox`, `settings::own`, `kept` |
 | Pulled `.env.local` | none → being written (the name of the unfinished file on record) → as seatwise wrote it (digest on record, with or without secrets) → changed or foreign, which only `--force` replaces | `vault::pull` |
@@ -143,7 +146,7 @@ states, who moves it, and how it gets out of each one.
 | Callback comments | edited → asked for → given | `comments` |
 | Seat | enabled or disabled; linked or not; planned → checked again as the config is written → out of the config → its hooks out, or purged; its secrets deleted, if this config set them → the other seats settled. Mail and handoffs of its name stay until `seat add` asks about them | `edit`, `remove`, `intent::transact_then` |
 | Update from 0.21.1 or before | nothing left from it, or something to do (named by `seat doctor`) → told once at a start (`upgrade.json`) → done, when what it left is gone. It goes by the records, not by a version on record | `upgrade` |
-| Uninstall | shown → every seat's folder, the project presets and the sentinel's job cleaned (a failure stops here, with the config and the records in place, and running it again goes on) → secrets deleted → data folder to the trash → config to the trash, last. The data folder stays while another config has records in it, or while something of the person's lies in it | `uninstall`, `remove::detach` |
+| Uninstall | shown → every seat's folder, the project presets and the sentinel's job cleaned (a failure stops here, with the config and the records in place, and running it again goes on) → secrets deleted → data folder to the trash → config to the trash, last; what the trash refuses stops it there. The data folder stays while another config has records in it, or while something lies in it that isn't on the list of what seatwise makes there (`uninstall::RECORDS`) | `uninstall`, `remove::detach` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install --replace-edited` writes over the third | `skills` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
@@ -218,6 +221,10 @@ Open as of 2027-01-01. Remove a line only with the fix and its test.
   there, or when it is the usual one. One without either isn't noticed, and its tasks and mail go to the trash too.
 - `seat uninstall` has run against the real Claude Code in a temporary folder (2027-01-01), not on a setup in use, nor
   with a real keychain or a real background job.
+- `seat uninstall` knows a person's file only directly in the data folder. One put into a folder of seatwise's there
+  (`data/logs/mine.txt`) goes to the trash with it.
+- The guard's hooks of a seatwise that runs under another name than `seat`, `seatwise` or the one in use are taken for
+  another program's: `seat doctor` names them, and a person deletes them.
 - On Windows the sentinel's background job doesn't say which config it runs for: `seat uninstall` removes it whoever
   made it.
 - `seat team quickstart` looks for a Codex login in `auth.json` only; Codex can also keep it in the system's credential

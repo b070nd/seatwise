@@ -7,6 +7,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+What seatwise reports is now what happened, and it takes more care with what isn't its own.
+
+### After updating
+
+- `seat remove` and `seat doctor --fix` exit with 1 when part of their work couldn't be done. It was 0 in some cases.
+- If you have a seat or an alias called `all`, `seat guard all`, `seat compact all` and `seat sandbox all` do nothing
+  until it has another name, since they can't tell which you mean.
+
+### Fixed
+
+- `seat uninstall` could move your own files to the trash: what you had put into seatwise's data folder, or a whole
+  project when that folder was set to it. The data folder now stays whenever something in it isn't known to be seatwise's.
+- `seat uninstall` said it was done when the trash had not taken everything. It now stops, keeps the config and can be run
+  again; what there is no trash for is said before it starts. A folder, or a file that is no config, named like a copy of
+  the config stays.
+- `seat link`, `seat add` and other commands that change the config dropped every entry written inline
+  (`folder = [{ ... }]`). They are kept now.
+- A folder that is in the config twice: `seat link` changed the first entry while the last one counts, so a folder you
+  closed could stay open. All of them are changed, and `seat doctor` names such folders.
+- A seat could be called `all`, and `seat guard all off` then turned the guard off for every seat.
+- `seat run auto --version` and `--help` in a closed folder, or one of no seat, set up some seat and gave it its secrets.
+  They now run without a seat.
+- `seat pin` said "pinned" for a login that names no account, and mixed the old organization with a new email.
+- The guard's hooks counted as in place when the two were swapped, or changed so that Claude Code doesn't wait for them.
+- Another program's hook that looks like seatwise's was deleted with them. It stays, and `seat doctor` names it.
+- `seat run --dry-run` said it would start when `SEATWISE_CLAUDE` or `SEATWISE_CODEX` names a program that isn't there.
+- `seat remove` exited with 0 although the guard's hooks were still in the seat's folder, and with `--purge` although
+  signing out had failed.
+- `seat doctor --fix` said "fixed" for what it had left alone or couldn't do, and stopped at the first repair that failed.
+- The plugin of seatwise 0.4.0 is found when Claude Code only still lists it, and goes with the seat.
+- `seat doctor --upgrade` said there was nothing from before without looking at the config. It now reads the config in
+  any case, and names each folder setting that is given as a relative path.
+- A plugin manifest in which you had only changed the version was written over.
+
+### Changed
+
+- `seat owner` says which seat `auto` starts in a folder that is no seat's, as its description promised.
+- The README starts with the names `seat init` really gives, has the line for each shell, and shows the guard refusing.
+- The [stability page](docs/stability.md) says whose an argument of `seat run` is, what exit code 0 means, and what
+  `seat uninstall` leaves.
+
 ## [0.23.0] - 2027-01-01
 
 Easier to start with and to leave: the guard is set with a command, a start can be looked at first, and seatwise can take

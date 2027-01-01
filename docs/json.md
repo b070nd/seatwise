@@ -145,8 +145,9 @@ The hooks Claude Code and Codex run (`seat hook prompt|tool`) exit 2 to block, a
 
 - **Which seat.** Run `seat owner <folder> --json` and start on `run_seat`, or run `seat run auto` in the folder and
   let seatwise choose. If `run_seat` is `null`, ask the user or give the folder a seat (`seat link <seat> <folder>`).
-- **Probes.** `claude --version` and `--help` (through the shim, or `seat run auto --version`) run on a seat even in
-  a folder no seat owns, because they start no session.
+- **Probes.** `claude --version` and `--help` (through the shim, or `seat run auto --version`) are answered in every
+  folder, because they start no session. In one that is no seat's, Claude Code runs without a seat: none is chosen,
+  prepared or given its secrets.
 - **Worktrees.** A git worktree outside the project belongs to the seat that owns its main checkout.
 - **Subagents and background sessions** that the agent starts itself inherit the session's seat. seatwise strips no
   variable from them, and their tool calls go through the same hooks.

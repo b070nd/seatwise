@@ -500,13 +500,30 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                     }
                     if !purge || plan.default_location {
                         let done = seatwise::remove::detach(after, &seat, &exe);
-                        for note in done.notes.iter().chain(&done.failed) {
+                        for note in &done.notes {
                             outln!("{note}");
+                        }
+                        for what in &done.failed {
+                            errln!("seat: {what}");
+                        }
+                        if !done.failed.is_empty() {
+                            let dir = seatwise::quote::typed(&paths::contract(&seat.config_dir()));
+                            errln!(
+                                "seat: the seat is out of the config, but its clean-up isn't finished. Repair what is \
+                                 named above, then: seat add {0} --config-dir {dir}, and seat remove {0} again",
+                                seat.name
+                            );
+                            failed = true;
                         }
                     }
                     if purge {
-                        for note in seatwise::remove::purge(&plan, &seat, after)? {
+                        let done = seatwise::remove::purge(&plan, &seat, after)?;
+                        for note in &done.notes {
                             outln!("{note}");
+                        }
+                        for what in &done.failed {
+                            errln!("seat: {what}");
+                            failed = true;
                         }
                     }
                     Ok(())
@@ -904,6 +921,15 @@ pub(crate) fn pin(seat: &Seat) -> Result<String> {
             seat.name, seat.name
         )
     })?;
+    if account.org_uuid.is_none() && account.email.is_none() {
+        bail!(
+            seatwise::error::UserError::new(format!(
+                "nothing pinned: the login of seat '{}' names no organization and no email to hold it to",
+                seat.name
+            ))
+            .resolution("A login with an API key has none. Otherwise sign in again, then pin it")
+        );
+    }
     let plan = Plan::of(&account);
     write_config(|file| {
         file.pin(

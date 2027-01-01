@@ -31,6 +31,8 @@ enough: `alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'`.
 
 ## Install
 
+You need Claude Code (or Codex) installed already.
+
 ```sh
 cargo install seatwise --locked      # Rust 1.95+
 ```
@@ -40,7 +42,8 @@ Or download a prebuilt binary for Linux, macOS or Windows from the
 `checksums.txt` and build provenance (`gh attestation verify <archive> -R b070nd/seatwise`).
 
 To update, do the same again, then run `seat doctor`. To remove it, run `seat uninstall`: it shows what it will do and
-asks. Your logins, chats and projects stay.
+asks. Your logins, chats and projects stay; stored secrets of the vault are deleted for good, and its own records go to
+the trash. Coming from 0.21.1 or before, `seat doctor --upgrade` says what changed for you.
 
 ## Your first hour
 
@@ -50,9 +53,12 @@ with the projects it has used.
 ```sh
 seat init --print      # look at the proposal
 seat init              # write it
+seat list              # the seats and their names
 ```
 
-Only one account so far? Add the next one, and sign in to it:
+A seat is named after its folder: `~/.claude-work` becomes `work`, and `~/.claude`, where Claude Code keeps the first
+account, becomes `default`. The examples here use `work` and `personal`, so put your own names in. To add an account, or
+the first one if `seat init` finds none:
 
 ```sh
 seat add personal
@@ -62,10 +68,18 @@ seat login personal
 **2. Get a command for each seat**: `claude-work`, `claude-personal` and so on.
 
 ```sh
-echo 'eval "$(seat shell-init zsh)"' >> ~/.zshrc      # or bash, fish
+echo 'eval "$(seat shell-init zsh)"' >> ~/.zshrc
 ```
 
-On PowerShell, add `seat shell-init powershell | Out-String | Invoke-Expression` to `$PROFILE`. Then open a new terminal.
+That is for zsh, the shell of macOS. Then open a new terminal. In other shells, add this line yourself:
+
+| Shell | Line | File |
+|---|---|---|
+| bash | `eval "$(seat shell-init bash)"` | `~/.bashrc` |
+| fish | `seat shell-init fish \| source` | `~/.config/fish/config.fish` |
+| PowerShell | `seat shell-init powershell \| Out-String \| Invoke-Expression` | `$PROFILE` |
+
+You can also leave this for later: `seat run work` does the same as `claude-work`.
 
 **3. Give your projects to seats.** A folder takes its subfolders with it, unless one of them has its own owner.
 
@@ -92,12 +106,19 @@ claude-work                  # or: seat run auto
 ```sh
 seat guard                   # the level of each seat, and whether its hooks are in place
 seat guard strict            # block instead of asking
-seat guard personal warn     # one seat only
 ```
+
+See it refuse, still in the work project. Nothing starts here either:
+
+```sh
+seat run --dry-run personal
+```
+
+One seat can have a level of its own: `seat guard personal warn`, and `seat guard personal default` takes that back.
 
 | Level | Starting a seat in another seat's folder | Its prompts and tool calls |
 |---|---|---|
-| `off` | allowed: folders only pick the seat | not checked |
+| `off` | allowed: folders only pick the seat; a wrong account is warned about | not checked |
 | `warn` | warns | asks you before touching another seat's files |
 | `strict` | refused | blocked |
 
@@ -136,8 +157,10 @@ Every command is in [Commands](docs/commands.md), and everyday situations are in
 ## Questions
 
 **Will it change my Claude Code settings?**
-Only what you ask for: the guard's hooks while the guard is on, and a profile, compaction tier, sandbox or project preset
-when you choose one. Turning those off takes back what seatwise wrote, except a profile, which stays.
+Only for what you ask for: the guard's hooks while the guard is on, and a profile, compaction tier, sandbox or project
+preset when you choose one. `seat add` also puts in a small plugin with seatwise's skills, so that a session can tell you
+its account and usage. Turning those off takes back what seatwise wrote, except a profile, which stays; `seat remove` and
+`seat uninstall` take the plugin out.
 
 **Where do my login and account details go?**
 Nowhere new. Login tokens are never printed or stored by seatwise; `seat usage` sends a seat's token only to Anthropic's

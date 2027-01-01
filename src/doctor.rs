@@ -297,18 +297,19 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
                 fix: (!matches!(st.hooks, HookState::Unknown(_))).then(|| Fix::Hooks(n.clone())),
             });
         }
-        let wiring: Vec<String> = match crate::wiring::state(cfg, seat, exe) {
+        let wires = match crate::wiring::state(cfg, seat, exe) {
             Ok(state) => state,
             Err(e) => {
                 out.push(finding(
                     Level::Error,
                     format!("seat '{n}': team wiring can't be checked: {e:#}"),
                 ));
-                Vec::new()
+                Default::default()
             }
-        }
-        .into_iter()
-        .filter_map(|(name, w)| match w {
+        };
+        let (repairable, left): (Vec<_>, Vec<_>) =
+            wires.into_iter().partition(|(_, w)| w.repairable());
+        let said = |(name, w): (String, crate::wiring::Wire)| match w {
             crate::wiring::Wire::Current => None,
             crate::wiring::Wire::Missing => Some(format!("'{name}' isn't wired")),
             crate::wiring::Wire::Stale => {
@@ -322,14 +323,26 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             crate::wiring::Wire::Held(why) => Some(crate::wiring::held_note(&name, &why)),
             crate::wiring::Wire::Yours(what) => Some(crate::wiring::yours_note(&name, &what)),
             crate::wiring::Wire::Headerless => Some(crate::wiring::headerless_note(&name)),
-        })
-        .collect();
-        if !wiring.is_empty() {
-            out.push(Finding {
-                level: Level::Warn,
-                message: format!("seat '{n}': team wiring: {}", wiring.join("; ")),
-                fix: Some(Fix::Wiring(n.clone())),
-            });
+        };
+        for (wires, fix) in [(repairable, Some(Fix::Wiring(n.clone()))), (left, None)] {
+            let wiring: Vec<String> = wires.into_iter().filter_map(said).collect();
+            if !wiring.is_empty() {
+                out.push(Finding {
+                    level: Level::Warn,
+                    message: format!("seat '{n}': team wiring: {}", wiring.join("; ")),
+                    fix,
+                });
+            }
+        }
+        for program in claude::lookalike_hooks(seat) {
+            out.push(finding(
+                Level::Info,
+                format!(
+                    "seat '{n}': {} has a hook in the form of seatwise's that runs '{program}'. It is left alone: if \
+                     that is a renamed seatwise, delete the hook",
+                    paths::contract(&seat.hooks_file())
+                ),
+            ));
         }
         match crate::sandbox::state(cfg, seat) {
             crate::sandbox::State::Current => {}
@@ -522,6 +535,7 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             ));
         }
     }
+    out.extend(folders_given_twice(cfg));
     for f in &cfg.folders {
         // No fix: a drive that isn't plugged in looks the same, and with the entry go the folder's owner and values.
         match paths::from_home(&f.path).try_exists() {
@@ -678,9 +692,8 @@ pub fn check(cfg: &Config, exe: &Path) -> Vec<Finding> {
             .chain(crate::handoff::damaged(cfg))
             .map(|why| finding(Level::Warn, why)),
     );
-    let old = crate::upgrade::report(cfg).todo.len();
-    if old > 0 {
-        out.push(finding(Level::Info, crate::upgrade::pointer(old)));
+    if let Some(old) = crate::upgrade::pointer(&crate::upgrade::report(cfg)) {
+        out.push(finding(Level::Info, old));
     }
     out.extend(nested_seats(cfg));
     out.extend(unguarded_codex(cfg));
@@ -1070,56 +1083,125 @@ fn instruction_leaks(cfg: &Config) -> Vec<Finding> {
         .collect()
 }
 
-/// Apply the fixes doctor knows. Returns what was done.
-pub fn fix(cfg: &Config, exe: &Path, findings: &[Finding]) -> anyhow::Result<Vec<String>> {
-    let mut done = Vec::new();
-    for f in findings {
-        match &f.fix {
-            Some(Fix::Hooks(name)) => {
-                let seat = cfg.seat(name).expect("validated config");
-                let on = claude::install_hooks(cfg, seat, exe)?;
-                done.push(format!(
-                    "seat '{name}': hooks {}",
-                    if on { "installed" } else { "removed" }
-                ));
-            }
-            Some(Fix::ReinstallShim) => {
-                shim::install(exe)?;
-                done.push("claude shim reinstalled".into());
-            }
-            Some(Fix::DesktopDefaultFolder(name)) => {
-                let mut file = crate::edit::ConfigFile::open()?;
-                file.set_seat_desktop(name, "user_data_dir", "default")?;
-                file.save()?;
-                done.push(format!(
-                    "seat '{name}': desktop uses the app's default data folder (user_data_dir = \"default\")"
-                ));
-            }
-            Some(Fix::Wiring(name)) => {
-                let seat = cfg.seat(name).expect("validated config");
-                for note in crate::wiring::ensure(cfg, seat, exe)? {
-                    done.push(note);
+/// A folder that is in the config more than once, with different owners. It works by the last entry.
+fn folders_given_twice(cfg: &Config) -> Vec<Finding> {
+    let mut by_place: BTreeMap<String, Vec<&crate::config::Folder>> = BTreeMap::new();
+    for f in &cfg.folders {
+        let at = folders::key_string(&paths::expand(&f.path));
+        by_place.entry(at).or_default().push(f);
+    }
+    by_place
+        .into_values()
+        .filter(|all| all.iter().any(|f| f.owner != all[0].owner))
+        .map(|all| {
+            let owners: Vec<&str> = all.iter().map(|f| f.owner.as_str()).collect();
+            let last = all[all.len() - 1];
+            finding(
+                Level::Warn,
+                format!(
+                    "folder {} is in the config {} times, for {}; the last one counts. `seat link <owner> {}` gives all \
+                     of them one owner",
+                    last.path,
+                    all.len(),
+                    owners.join(" and "),
+                    quote::typed(&last.path)
+                ),
+            )
+        })
+        .collect()
+}
+
+/// A repair that was tried: what it did, or why it stopped.
+pub struct Tried {
+    pub fix: Fix,
+    pub did: anyhow::Result<Vec<String>>,
+}
+
+/// Try every repair doctor knows for `findings`; one that fails doesn't stop the others. Whether it helped shows only
+/// when the findings are looked for again: see [`outcome`].
+pub fn fix(cfg: &Config, exe: &Path, findings: &[Finding]) -> Vec<Tried> {
+    findings
+        .iter()
+        .filter_map(|f| f.fix.clone())
+        .map(|fix| Tried {
+            did: repair(cfg, exe, &fix),
+            fix,
+        })
+        .collect()
+}
+
+/// What came of the repairs, by what a new look still finds: a line each, and whether all of it is repaired.
+pub fn outcome(tried: Vec<Tried>, now: &[Finding]) -> (Vec<String>, bool) {
+    let (mut lines, mut all) = (Vec::new(), true);
+    for Tried { fix, did } in tried {
+        let still = now.iter().find(|f| f.fix.as_ref() == Some(&fix));
+        match (did, still) {
+            (Ok(done), None) => lines.extend(done.into_iter().map(|d| format!("fixed: {d}"))),
+            (Ok(done), Some(f)) => {
+                all = false;
+                let mut line = format!("not fixed: {}", f.message);
+                if !done.is_empty() {
+                    line.push_str(&format!(" (tried: {})", done.join("; ")));
                 }
+                lines.push(line);
             }
-            Some(Fix::Sandbox(name)) => {
-                let seat = cfg.seat(name).expect("validated config");
-                if let Some(note) = crate::sandbox::enforce(cfg, seat)? {
-                    done.push(format!("seat '{name}': {note}"));
-                }
+            (Err(e), _) => {
+                all = false;
+                lines.push(format!("not fixed: {}{e:#}", fix.whose()));
             }
-            Some(Fix::Skills(name)) => {
-                let seat = cfg.seat(name).expect("validated config");
-                let installed =
-                    crate::skills::install(cfg, seat, exe, crate::skills::Edited::Keep)?;
-                done.push(format!(
-                    "seat '{name}': skills installed{}",
-                    crate::hybrid::install_note(&installed)
-                ));
-            }
-            None => {}
         }
     }
-    Ok(done)
+    (lines, all)
+}
+
+impl Fix {
+    fn whose(&self) -> String {
+        match self {
+            Fix::ReinstallShim => "the claude shim: ".into(),
+            Fix::Hooks(n)
+            | Fix::DesktopDefaultFolder(n)
+            | Fix::Skills(n)
+            | Fix::Wiring(n)
+            | Fix::Sandbox(n) => format!("seat '{n}': "),
+        }
+    }
+}
+
+fn repair(cfg: &Config, exe: &Path, fix: &Fix) -> anyhow::Result<Vec<String>> {
+    let seat = |name: &str| cfg.seat(name).expect("validated config");
+    Ok(match fix {
+        Fix::Hooks(name) => {
+            let on = claude::install_hooks(cfg, seat(name), exe)?;
+            let what = if on { "installed" } else { "removed" };
+            vec![format!("seat '{name}': hooks {what}")]
+        }
+        Fix::ReinstallShim => {
+            shim::install(exe)?;
+            vec!["claude shim reinstalled".into()]
+        }
+        Fix::DesktopDefaultFolder(name) => {
+            let mut file = crate::edit::ConfigFile::open()?;
+            file.set_seat_desktop(name, "user_data_dir", "default")?;
+            file.save()?;
+            vec![format!(
+                "seat '{name}': desktop uses the app's default data folder (user_data_dir = \"default\")"
+            )]
+        }
+        // What it leaves alone is a finding of its own.
+        Fix::Wiring(name) => crate::wiring::bring_in_line(cfg, seat(name), exe)?.changed,
+        Fix::Sandbox(name) => crate::sandbox::enforce(cfg, seat(name))?
+            .map(|note| format!("seat '{name}': {note}"))
+            .into_iter()
+            .collect(),
+        Fix::Skills(name) => {
+            let keep = crate::skills::Edited::Keep;
+            let installed = crate::skills::install(cfg, seat(name), exe, keep)?;
+            vec![format!(
+                "seat '{name}': skills installed{}",
+                crate::hybrid::install_note(&installed)
+            )]
+        }
+    })
 }
 
 pub fn report(findings: &[Finding]) -> String {

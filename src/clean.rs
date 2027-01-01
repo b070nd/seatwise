@@ -594,15 +594,23 @@ impl Report {
     }
 }
 
+/// Why `path` can't be moved to the trash, as far as that is known before trying.
+pub fn no_trash(path: &Path) -> Option<&'static str> {
+    if in_home(path).is_none() {
+        Some("it is outside your home folder")
+    } else if cfg!(windows) {
+        Some("seatwise can't use the Recycle Bin")
+    } else {
+        None
+    }
+}
+
 /// Moves `path`, which must be inside the home folder, to the trash: `~/.Trash` on macOS, the XDG trash on other
 /// Unixes. A rename only; what can't be renamed there stays where it is.
 pub fn trash(path: &Path) -> Result<PathBuf> {
     let home = paths::home();
-    if in_home(path).is_none() {
-        bail!("it is outside your home folder; move it yourself");
-    }
-    if cfg!(windows) {
-        bail!("seatwise can't use the Recycle Bin; remove it yourself");
+    if let Some(why) = no_trash(path) {
+        bail!("{why}; remove it yourself");
     }
     let mac = cfg!(target_os = "macos");
     let root = if mac {

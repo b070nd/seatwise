@@ -138,7 +138,11 @@ impl Plan {
                 "  kept: {dir}, the agent's default folder, which seatwise never deletes"
             ));
         } else {
-            out.push("  it signs out first, so its login leaves the keychain too".into());
+            out.push(
+                "  it signs out first, so its login leaves the keychain too; if that fails, the folder goes all the same, \
+                 and you are told"
+                    .into(),
+            );
             out.push(format!("  deleted: {dir} (cannot be undone)"));
             if let Some(d) = &self.desktop_dir {
                 out.push(format!(
@@ -332,6 +336,12 @@ pub(crate) fn inside(dir: &Path, outer: &Path) -> bool {
     dir.len() > outer.len() && dir.starts_with(&outer)
 }
 
+/// Whether `path` would go if `dir` were deleted or moved: it is that folder, lies in it, or is reached through a link in
+/// it.
+pub(crate) fn takes_along(path: &Path, dir: &Path) -> bool {
+    reached_through(path, dir) || inside(path, dir) || place(path) == place(dir)
+}
+
 /// Where a path really is, in a form that compares equal for every spelling of it.
 fn place(p: &Path) -> Vec<String> {
     folders::key(&folders::normalize(p, &paths::home()))
@@ -439,7 +449,7 @@ pub fn check_purge(plan: &Plan, cfg: &Config) -> Result<()> {
         for (what, path) in staying(plan, cfg) {
             look(&path)?;
             // A link kept in there would go too, wherever it leads.
-            if reached_through(&path, dir) || inside(&path, dir) || place(&path) == place(dir) {
+            if takes_along(&path, dir) {
                 return Err(refuse(format!(
                     "deleting {name} would also delete {what} ({})",
                     paths::contract(&path)
@@ -450,31 +460,32 @@ pub fn check_purge(plan: &Plan, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Sign out (best effort), then delete the config folder and the desktop data. Run after the config is written
-/// (`after`), with the seat as it was.
-pub fn purge(plan: &Plan, seat: &Seat, after: &Config) -> Result<Vec<String>> {
-    let mut notes = Vec::new();
+/// Sign out, then delete the config folder and the desktop data. Run after the config is written (`after`), with the
+/// seat as it was. A failed sign-out is in the result; the folder goes all the same.
+pub fn purge(plan: &Plan, seat: &Seat, after: &Config) -> Result<crate::intent::Settled> {
+    let mut out = crate::intent::Settled::default();
     if plan.default_location {
-        return Ok(notes);
+        return Ok(out);
     }
     check_purge(plan, after)?;
     if plan.config_dir.is_dir() {
         match crate::launch::logout(seat) {
-            Ok(0) => notes.push("signed out".into()),
-            Ok(_) | Err(_) => notes.push(format!(
-                "signing out didn't work: if `{}` keeps a login in the keychain, remove it there",
+            Ok(0) => out.notes.push("signed out".into()),
+            Ok(_) | Err(_) => out.failed.push(format!(
+                "signing out didn't work: if `{}` keeps a login of it in the keychain, delete it there",
                 seat.agent.binary()
             )),
         }
         delete(&plan.config_dir)?;
         crate::kept::forget(seat)?;
-        notes.push(format!("deleted {}", paths::contract(&plan.config_dir)));
+        out.notes
+            .push(format!("deleted {}", paths::contract(&plan.config_dir)));
     }
     if let Some(d) = &plan.desktop_dir {
         delete(d)?;
-        notes.push(format!("deleted {}", paths::contract(d)));
+        out.notes.push(format!("deleted {}", paths::contract(d)));
     }
-    Ok(notes)
+    Ok(out)
 }
 
 fn delete(dir: &Path) -> Result<()> {

@@ -624,9 +624,6 @@ pub enum Occasion {
     /// Before a session or the desktop app starts on the seat. A guarded seat whose hooks can't be put back (strict)
     /// or a seat without its sandbox doesn't start; settings drift since the last start is reported.
     Start,
-    /// Before `claude --version` or `--help`, which start no session: a start without the guard hooks and tool
-    /// wiring.
-    Probe,
 }
 
 /// [`settle`] for one seat, after a config change.
@@ -706,26 +703,23 @@ fn line_up(
         say,
         &mut failed,
     )?;
-    if occasion != Occasion::Probe {
-        hooks(cfg, seat, exe, starting, say)?;
-        // The team tools and the vault connectors granted to the seat; a failure is said, a start goes on.
-        match crate::wiring::ensure(cfg, seat, exe) {
-            Ok(notes) => notes.into_iter().for_each(&mut *say),
-            Err(e) if starting => say(format!("team wiring not updated: {e:#}")),
-            Err(e) => failed.push(format!("seat '{name}': team wiring not updated: {e:#}")),
-        }
-        // Tools that aren't there or are old are no reason to stop. Ones that work with another seat's or another
-        // setup's mail, tasks and secrets are, whoever put them there.
-        if starting {
-            let file = crate::paths::contract(&seat.config_dir().join("config.toml"));
-            let others = crate::wiring::of_others(seat).with_context(|| {
-                format!(
-                    "seat '{name}': whose tools it would start with can't be told, so not started"
-                )
-            })?;
-            if !others.is_empty() {
-                let names: Vec<String> = others.iter().map(|n| format!("'{n}'")).collect();
-                bail!(
+    hooks(cfg, seat, exe, starting, say)?;
+    // The team tools and the vault connectors granted to the seat; a failure is said, a start goes on.
+    match crate::wiring::ensure(cfg, seat, exe) {
+        Ok(notes) => notes.into_iter().for_each(&mut *say),
+        Err(e) if starting => say(format!("team wiring not updated: {e:#}")),
+        Err(e) => failed.push(format!("seat '{name}': team wiring not updated: {e:#}")),
+    }
+    // Tools that aren't there or are old are no reason to stop. Ones that work with another seat's or another
+    // setup's mail, tasks and secrets are, whoever put them there.
+    if starting {
+        let file = crate::paths::contract(&seat.config_dir().join("config.toml"));
+        let others = crate::wiring::of_others(seat).with_context(|| {
+            format!("seat '{name}': whose tools it would start with can't be told, so not started")
+        })?;
+        if !others.is_empty() {
+            let names: Vec<String> = others.iter().map(|n| format!("'{n}'")).collect();
+            bail!(
                     UserError::new(format!(
                         "seat '{name}': its MCP server(s) {} work for another seat, or with another seatwise config \
                          or data folder, so not started",
@@ -740,7 +734,6 @@ fn line_up(
                         }
                     })
                 );
-            }
         }
     }
     let file = seat.hooks_file().display().to_string();

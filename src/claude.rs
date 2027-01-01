@@ -106,15 +106,46 @@ fn same_binary(a: &Path, b: &Path) -> bool {
 pub fn hook_contract(seat: &Seat) -> Option<u32> {
     our_hooks(&crate::settings::read(&seat.hooks_file()).ok()?)
         .iter()
-        .filter_map(|c| parse_hook(c).and_then(|h| h.3))
+        .filter_map(|h| parse_hook(h.command).and_then(|h| h.3))
         .min()
 }
 
+/// The program of a command in the form of seatwise's hooks, also of one edited by hand, say with something put in front.
+fn hook_program(command: &str) -> Option<&str> {
+    [" hook prompt ", " hook tool "].iter().find_map(|form| {
+        let (before, _) = command.split_once(form)?;
+        let path = before
+            .strip_suffix('"')
+            .or_else(|| before.strip_suffix('\''))?;
+        Some(path.rsplit(['"', '/', '\\', '\'']).next().unwrap_or(path))
+    })
+}
+
+/// Only seatwise's own: another program can have hooks of the same form. It goes by the name of the program, so that one
+/// at an old path is still known.
 fn is_ours(command: &str) -> bool {
-    parse_hook(command).is_some_and(|h| matches!(h.1, "prompt" | "tool"))
-        // Also one edited by hand, say with something put in front.
-        || command.contains("\" hook prompt ")
-        || command.contains("\" hook tool ")
+    hook_program(command).is_some_and(|name| {
+        let name = name.to_ascii_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        let me = std::env::current_exe().ok();
+        let me = me.as_deref().and_then(Path::file_stem);
+        ["seat", "seatwise"].contains(&name)
+            || me.is_some_and(|m| m.to_string_lossy().eq_ignore_ascii_case(name))
+    })
+}
+
+/// The programs of hooks in seatwise's form that aren't known to be seatwise's: left alone, and named by `seat doctor`.
+pub fn lookalike_hooks(seat: &Seat) -> Vec<String> {
+    let Ok(settings) = crate::settings::read(&seat.hooks_file()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = hooks_of(&settings)
+        .filter(|h| !is_ours(h.command))
+        .filter_map(|h| hook_program(h.command).map(String::from))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Whether a seat's settings.json has seatwise's hooks, and whether they point at this binary and seat.
@@ -128,64 +159,78 @@ pub enum HookState {
     Unknown(String),
 }
 
-/// The commands of seatwise's hooks in a seat's settings.
-fn our_hooks(settings: &Value) -> Vec<String> {
-    let mut ours = Vec::new();
-    for event in ["UserPromptSubmit", "PreToolUse"] {
-        for group in settings["hooks"][event].as_array().into_iter().flatten() {
-            for h in group["hooks"].as_array().into_iter().flatten() {
-                if let Some(c) = h["command"].as_str().filter(|c| is_ours(c)) {
-                    ours.push(c.to_string());
-                }
-            }
-        }
-    }
-    ours
+/// A command hook where it stands in a seat's settings.
+struct Hook<'a> {
+    event: &'static str,
+    group: &'a Value,
+    entry: &'a Value,
+    command: &'a str,
 }
 
+const EVENTS: [&str; 2] = ["UserPromptSubmit", "PreToolUse"];
+
+fn items(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array().into_iter().flatten()
+}
+
+/// The hooks for the events seatwise uses, whoever's they are.
+fn hooks_of(settings: &Value) -> impl Iterator<Item = Hook<'_>> {
+    EVENTS.into_iter().flat_map(move |event| {
+        items(&settings["hooks"][event]).flat_map(move |group| {
+            items(&group["hooks"]).filter_map(move |entry| {
+                let command = entry["command"].as_str()?;
+                Some(Hook {
+                    event,
+                    group,
+                    entry,
+                    command,
+                })
+            })
+        })
+    })
+}
+
+fn our_hooks(settings: &Value) -> Vec<Hook<'_>> {
+    hooks_of(settings).filter(|h| is_ours(h.command)).collect()
+}
+
+/// Current only when each hook stands, as a whole, as [`merge_hooks`] writes it: the right check under the right event,
+/// for this seat and binary, with its matcher and what happens when it fails.
 pub fn hook_state(cfg: &Config, seat: &Seat, exe: &Path) -> HookState {
     let settings = match crate::settings::read(&seat.hooks_file()) {
         Ok(s) => s,
         Err(e) => return HookState::Unknown(format!("{e:#}")),
     };
     let ours = our_hooks(&settings);
-    let current = |kind: &str| {
-        ours.iter()
-            .filter_map(|c| parse_hook(c))
-            .any(|(e, k, s, c)| {
+    let off = cfg.enforcement_of(seat) == Enforcement::Off;
+    let (matcher, block) = hook_shape(cfg, seat);
+    let stands = |event: &str, kind: &str, matcher: Option<&str>| {
+        ours.iter().any(|h| {
+            let named = parse_hook(h.command).is_some_and(|(e, k, s, c)| {
                 k == kind && s == seat.name && c == Some(HOOK_CONTRACT) && same_binary(&e, exe)
-            })
+            });
+            h.event == event
+                && named
+                && (off
+                    || h.group["matcher"].as_str() == matcher
+                        && *h.entry == hook_entry(h.command, block))
+        })
     };
     match ours.len() {
         0 => HookState::Missing,
-        2 if current("prompt") && current("tool") && shaped(cfg, seat, &settings) => {
+        2 if stands(EVENTS[0], "prompt", None) && stands(EVENTS[1], "tool", matcher) => {
             HookState::Current
         }
         _ => HookState::Stale,
     }
 }
 
-/// Whether the installed hooks have the matcher and failure handling the config calls for (see [`hook_shape`]).
-fn shaped(cfg: &Config, seat: &Seat, settings: &Value) -> bool {
-    if cfg.enforcement_of(seat) == Enforcement::Off {
-        return true;
+fn hook_entry(command: &str, block_on_failure: bool) -> Value {
+    let mut entry = json!({ "type": "command", "command": command });
+    if block_on_failure {
+        entry["onFailure"] = json!("block");
     }
-    let (matcher, block) = hook_shape(cfg, seat);
-    [("UserPromptSubmit", None), ("PreToolUse", matcher)]
-        .iter()
-        .all(|(event, matcher)| {
-            settings["hooks"][event]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|g| {
-                    g["matcher"].as_str() == *matcher
-                        && g["hooks"].as_array().into_iter().flatten().any(|h| {
-                            h["command"].as_str().is_some_and(is_ours)
-                                && (h["onFailure"] == "block") == block
-                        })
-                })
-        })
+    entry
 }
 
 /// Remove seatwise's hook entries (and groups and event lists left empty by that), keeping everything else.
@@ -193,7 +238,7 @@ pub fn remove_hooks(settings: &mut Value) {
     let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
         return;
     };
-    for event in ["UserPromptSubmit", "PreToolUse"] {
+    for event in EVENTS {
         let Some(groups) = hooks.get_mut(event).and_then(Value::as_array_mut) else {
             continue;
         };
@@ -236,10 +281,7 @@ pub fn merge_hooks(
         .unwrap()
         .entry("hooks")
         .or_insert_with(|| json!({}));
-    for (event, kind, matcher) in [
-        ("UserPromptSubmit", "prompt", None),
-        ("PreToolUse", "tool", matcher),
-    ] {
+    for (event, kind, matcher) in [(EVENTS[0], "prompt", None), (EVENTS[1], "tool", matcher)] {
         let list = hooks
             .as_object_mut()
             .unwrap()
@@ -248,11 +290,8 @@ pub fn merge_hooks(
         if !list.is_array() {
             *list = json!([]);
         }
-        let mut group =
-            json!({ "hooks": [{ "type": "command", "command": hook_command(exe, kind, seat) }] });
-        if block_on_failure {
-            group["hooks"][0]["onFailure"] = json!("block");
-        }
+        let entry = hook_entry(&hook_command(exe, kind, seat), block_on_failure);
+        let mut group = json!({ "hooks": [entry] });
         if let Some(m) = matcher {
             group["matcher"] = json!(m);
         }

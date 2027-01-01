@@ -216,7 +216,7 @@ pub fn seat_name(dir: &Path) -> String {
         })
         .collect();
     match clean.as_str() {
-        "" | "any" | "none" | "auto" => format!("seat-{clean}"),
+        "" | "any" | "none" | "auto" | crate::config::ALL => format!("seat-{clean}"),
         _ => clean,
     }
 }

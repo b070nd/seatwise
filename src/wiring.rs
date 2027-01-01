@@ -370,6 +370,13 @@ pub enum Wire {
     Headerless,
 }
 
+impl Wire {
+    /// Whether [`bring_in_line`] changes it.
+    pub fn repairable(&self) -> bool {
+        matches!(self, Wire::Missing | Wire::Stale | Wire::Extra)
+    }
+}
+
 /// What isn't there when a server of the seat's own has the name.
 pub fn left_out(name: &str) -> &'static str {
     if name == CORE {
@@ -599,9 +606,24 @@ fn remove(seat: &Seat, name: &str, have: &Value) -> Result<()> {
     agent(seat, &args)
 }
 
+/// What [`bring_in_line`] did, one line each.
+#[derive(Debug, Default)]
+pub struct Lined {
+    pub changed: Vec<String>,
+    /// Not as the config asks, and left so.
+    pub left: Vec<String>,
+}
+
+/// [`bring_in_line`], with everything there is to say about it.
+pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
+    let Lined { mut changed, left } = bring_in_line(cfg, seat, exe)?;
+    changed.extend(left);
+    Ok(changed)
+}
+
 /// Bring the seat's wiring in line with the config: add what's missing or outdated, remove what seatwise added and
 /// is no longer wanted. Cheap when nothing changed (it only reads the agent's file).
-pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
+pub fn bring_in_line(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Lined> {
     let want = desired(cfg, seat, exe);
     // A seat with nothing to wire doesn't need its agent's file to be readable.
     if want.is_empty()
@@ -609,12 +631,12 @@ pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
         && headerless(cfg, seat).next().is_none()
         && !present(seat).is_ok_and(|have| have.iter().any(|(n, d)| seatwises(seat, n, d)))
     {
-        return Ok(Vec::new());
+        return Ok(Lined::default());
     }
     let _lock = crate::store::lock(&record_file(seat))?;
     let mut known = recorded(seat)?;
     let have = present(seat)?;
-    let mut notes = Vec::new();
+    let (mut notes, mut left) = (Vec::new(), Vec::new());
     let mut wired = Wired::new();
     for (name, state) in judge(cfg, seat, &want, &have, &known) {
         match state {
@@ -660,7 +682,7 @@ pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
                     }
                 ));
             }
-            Wire::Taken => notes.push(format!(
+            Wire::Taken => left.push(format!(
                 "seat '{}' has its own MCP server '{name}'; {}",
                 seat.name,
                 left_out(&name)
@@ -669,22 +691,25 @@ pub fn ensure(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
                 if let Some(d) = known.get(&name) {
                     wired.insert(name.clone(), d.clone());
                 }
-                notes.push(format!("seat '{}': {}", seat.name, held_note(&name, &why)));
+                left.push(format!("seat '{}': {}", seat.name, held_note(&name, &why)));
             }
             Wire::Yours(what) => {
-                notes.push(format!(
+                left.push(format!(
                     "seat '{}': {}",
                     seat.name,
                     yours_note(&name, &what)
                 ));
             }
             Wire::Headerless => {
-                notes.push(format!("seat '{}': {}", seat.name, headerless_note(&name)));
+                left.push(format!("seat '{}': {}", seat.name, headerless_note(&name)));
             }
         }
     }
     record(seat, &wired)?;
-    Ok(notes)
+    Ok(Lined {
+        changed: notes,
+        left,
+    })
 }
 
 #[cfg(all(test, windows))]

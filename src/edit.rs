@@ -40,6 +40,8 @@ pub struct ConfigFile {
     doc: DocumentMut,
     /// The file's text as last read or written here; `None` when there was no file.
     read: Option<String>,
+    /// A list of entries written inline that can't become tables without losing something: nothing is written then.
+    inline: Option<String>,
 }
 
 impl ConfigFile {
@@ -59,6 +61,7 @@ impl ConfigFile {
             path: path.to_path_buf(),
             doc,
             read,
+            inline: None,
         })
     }
 
@@ -79,6 +82,15 @@ impl ConfigFile {
     /// Check, then write. Refused when the file is no longer the one that was read: someone else's change would
     /// be lost.
     pub fn save(&mut self) -> Result<()> {
+        if let Some(key) = &self.inline {
+            bail!(
+                crate::error::UserError::new(format!(
+                    "`{key} = [...]` in {} has comments in it that would be lost, so nothing was written",
+                    self.path.display()
+                ))
+                .resolution(format!("Write each entry as a [[{key}]] table, then run it again"))
+            );
+        }
         self.config()
             .context("the change would make the config invalid")?;
         let _held = crate::store::lock(&self.path)?;
@@ -96,10 +108,31 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// The `[[key]]` tables. Entries written inline (`key = [{ ... }]`) become such tables.
     fn tables(&mut self, key: &str) -> &mut ArrayOfTables {
         if !self.doc.contains_array_of_tables(key) {
-            self.doc
-                .insert(key, Item::ArrayOfTables(ArrayOfTables::new()));
+            let mut made = ArrayOfTables::new();
+            if let Some((name, item)) = self.doc.as_table_mut().remove_entry(key) {
+                let marks = |text: String| text.matches('#').count();
+                let entries = item.as_array().map_or(0, |a| a.len());
+                let before = marks(item.to_string());
+                made = item.into_array_of_tables().unwrap_or_default();
+                let after: usize = made.iter().map(|t| marks(t.to_string())).sum();
+                if made.len() != entries || before != after {
+                    self.inline.get_or_insert(key.to_string());
+                }
+                // What stands above it, comments included.
+                if let Some(above) = name.leaf_decor().prefix().and_then(|p| p.as_str()) {
+                    if let Some(first) = made.get_mut(0) {
+                        first.decor_mut().set_prefix(above);
+                    } else if above.contains('#') {
+                        let end = self.doc.trailing().as_str().unwrap_or_default();
+                        let end = format!("{end}{above}");
+                        self.doc.set_trailing(end);
+                    }
+                }
+            }
+            self.doc.insert(key, Item::ArrayOfTables(made));
         }
         self.doc[key].as_array_of_tables_mut().expect("just made")
     }
@@ -159,6 +192,15 @@ impl ConfigFile {
         }
         let known = self.seat_labels();
         for n in std::iter::once(name).chain(aliases.iter().map(String::as_str)) {
+            // Configs that have one from before stay usable.
+            if n.eq_ignore_ascii_case(crate::config::ALL) {
+                bail!(
+                    crate::error::UserError::new(format!(
+                        "a seat can't be called '{n}': commands such as `seat guard` take it for every seat"
+                    ))
+                    .resolution("Give it another name")
+                );
+            }
             if let Some(k) = known.iter().find(|k| *k != n && k.eq_ignore_ascii_case(n)) {
                 bail!(crate::error::UserError::new(format!(
                     "'{n}' differs from '{k}' in capitals only: on macOS and Windows the two would share their mail \
@@ -240,7 +282,8 @@ impl ConfigFile {
         Ok(removed)
     }
 
-    /// Record the account (and plan) a seat must be signed into. `None` fields are left as they are.
+    /// Record the account (and plan) a seat must be signed into, in place of the one on record. A plan that isn't known
+    /// stays as it is only while the account does.
     pub fn pin(
         &mut self,
         seat: &str,
@@ -250,14 +293,20 @@ impl ConfigFile {
         plan: Option<&str>,
     ) -> Result<()> {
         let t = self.seat_table_checked(seat)?;
+        let was = |k: &str| t.get(k).and_then(|v| v.as_str());
+        let same = was("org_uuid") == org_uuid && was("email") == email;
         for (k, v) in [
             ("org_uuid", org_uuid),
             ("org_name", org_name),
             ("email", email),
             ("plan", plan),
         ] {
-            if let Some(v) = v {
-                t[k] = value(v);
+            match v {
+                Some(v) => t[k] = value(v),
+                None if k == "plan" && same => {}
+                None => {
+                    t.remove(k);
+                }
             }
         }
         Ok(())
@@ -652,23 +701,33 @@ impl ConfigFile {
         had
     }
 
-    /// Give `path` to `owner` (a seat, "any" or "none"), replacing an entry for the same folder.
+    /// The `[[folder]]` entries for `path`, however each spells it. A folder can be in the config more than once.
+    fn folder_tables(&mut self, path: &Path) -> Vec<&mut Table> {
+        let want = key_string(path);
+        self.tables("folder")
+            .iter_mut()
+            .filter(|t| {
+                t.get("path")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|p| key_string(&paths::expand(p)) == want)
+            })
+            .collect()
+    }
+
+    /// Give `path` to `owner` (a seat, "any" or "none"), in every entry there is for that folder.
     pub fn link(&mut self, path: &Path, owner: &str) {
         let shown = paths::contract(path);
-        let key = key_string(path);
-        let folders = self.tables("folder");
-        if let Some(t) = folders.iter_mut().find(|t| {
-            t.get("path")
-                .and_then(|v| v.as_str())
-                .is_some_and(|p| key_string(&paths::expand(p)) == key)
-        }) {
-            t["owner"] = value(owner);
+        let there = self.folder_tables(path);
+        if !there.is_empty() {
+            for t in there {
+                t["owner"] = value(owner);
+            }
             return;
         }
         let mut t = Table::new();
         t["path"] = value(shown);
         t["owner"] = value(owner);
-        folders.push(t);
+        self.tables("folder").push(t);
     }
 
     /// Set (or with None remove) a value of the `[[folder]]` for `path`.
@@ -678,20 +737,16 @@ impl ConfigFile {
         key: &str,
         v: Option<toml_edit::Value>,
     ) -> Result<()> {
-        let want = key_string(path);
-        let t = self
-            .tables("folder")
-            .iter_mut()
-            .find(|t| {
-                t.get("path")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|p| key_string(&paths::expand(p)) == want)
-            })
-            .with_context(|| format!("{} isn't a configured folder", paths::contract(path)))?;
-        match v {
-            Some(v) => t[key] = Item::Value(v),
-            None => {
-                t.remove(key);
+        let there = self.folder_tables(path);
+        if there.is_empty() {
+            bail!("{} isn't a configured folder", paths::contract(path));
+        }
+        for t in there {
+            match &v {
+                Some(v) => t[key] = Item::Value(v.clone()),
+                None => {
+                    t.remove(key);
+                }
             }
         }
         Ok(())

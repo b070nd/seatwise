@@ -17,7 +17,8 @@ struct Env {
 // starting a program at that moment would keep it open a little longer, and on Linux running it then fails with
 // "Text file busy".
 
-/// A copy of the `seat` binary at `to`.
+/// A copy of the `seat` binary at `to`. Not a hard link, which would be faster: on macOS a program with many of them was
+/// killed now and then as it started.
 fn copy_seat(to: &Path) {
     let from = env!("CARGO_BIN_EXE_seat");
     // Windows has no such failure, and no `cp`.
@@ -17713,7 +17714,7 @@ fn skills_from_0_21_1(e: &Env) -> PathBuf {
     // As after `claude plugin install`, which the stand-in doesn't do.
     let installed = e.home.join(".seat-a/plugins/installed_plugins.json");
     fs::create_dir_all(installed.parent().unwrap()).unwrap();
-    fs::write(installed, r#"{"plugins":{"seatwise@seatwise":[]}}"#).unwrap();
+    fs::write(installed, r#"{"plugins":{"seatwise@seatwise":[{}]}}"#).unwrap();
     plugin
 }
 
@@ -17730,6 +17731,8 @@ fn doctor_fix_updates_the_plugin_manifest_of_an_earlier_version() {
         "{t}"
     );
     assert!(read(&plugin).contains(env!("CARGO_PKG_VERSION")));
+    let t = doctor(&["--fix"]);
+    assert!(!t.contains("skills"), "once is enough: {t}");
 
     // Edited in more than the version: it stays, and no repair is promised or reported.
     fs::remove_file(e.home.join("data/skills.json")).unwrap();
@@ -17938,7 +17941,7 @@ fn a_new_setup_has_nothing_from_an_earlier_seatwise() {
     ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
     let t = text(&e.seat("", &["doctor", "--upgrade"]).output().unwrap());
     assert!(
-        t.contains("Nothing here is from seatwise 0.21.1 or before"),
+        t.contains("No records of seatwise 0.21.1 or before") && t.contains("Nothing to do"),
         "{t}"
     );
     let t = text(&e.seat("proj-a", &["run", "a"]).output().unwrap());
@@ -18776,6 +18779,21 @@ owner = "none"
     assert_eq!(line("| top of the file (`config.toml`)"), keys("version"));
     assert_eq!(line("| `[[seat]]`"), keys("[[seat]]"));
     assert_eq!(line("| `[[folder]]`"), keys("[[folder]]"));
+    // What the page's commands write besides is read as well.
+    let more = own.replacen(
+        "link = \"copy\"",
+        "link = \"copy\"\nplan = \"max-20x\"\nprofile = \"standard\"\ndesktop = { user_data_dir = \"default\" }",
+        1,
+    );
+    fs::write(&e.config, more).unwrap();
+    ok(&e.seat("", &["list"]).output().unwrap());
+    let also = page
+        .lines()
+        .find(|l| l.contains("`user_data_dir`"))
+        .unwrap();
+    for key in ["plan", "profile", "desktop"] {
+        assert!(quoted(also).contains(&key), "{key}: {also}");
+    }
     // A key it doesn't know is named, never passed over.
     fs::write(&e.config, format!("no_such_key = 1\n{own}")).unwrap();
     let out = e.seat("", &["list"]).output().unwrap();
@@ -18937,5 +18955,524 @@ fn a_start_that_isnt_made_hides_account_details_from_an_agent() {
                 );
             }
         }
+    }
+}
+
+fn run_text(e: &Env, dir: &str, args: &[&str]) -> (Option<i32>, String) {
+    let o = e.seat(dir, args).output().unwrap();
+    (o.status.code(), text(&o))
+}
+
+fn owner_json(e: &Env, dir: &str) -> serde_json::Value {
+    let o = e.seat(dir, &["owner", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    // `any`, `none` or `unassigned` where it is no seat's.
+    let which = if v["owner"].is_null() {
+        "kind"
+    } else {
+        "owner"
+    };
+    v[which].clone()
+}
+
+#[test]
+fn uninstall_never_takes_a_persons_files_with_the_data_folder() {
+    // Something of theirs in seatwise's folder.
+    let e = setup_with("");
+    ok(&e.seat("", &["shim", "install"]).output().unwrap());
+    let notes = e.home.join("data/notes.md");
+    fs::write(&notes, "mine").unwrap();
+    for args in [&["uninstall", "--dry-run"][..], &["uninstall", "--yes"]] {
+        let (code, t) = run_text(&e, "", args);
+        assert_eq!(code, Some(0), "{t}");
+        assert!(t.contains("kept: ~/data") && t.contains("notes.md"), "{t}");
+    }
+    assert_eq!(read(&notes), "mine");
+
+    // Their project named as the data folder, which has a folder of a name seatwise uses too.
+    let e = setup_with("");
+    fs::create_dir_all(e.home.join("proj-b/logs")).unwrap();
+    fs::write(e.home.join("proj-b/logs/work.txt"), "mine").unwrap();
+    let o = e
+        .seat("", &["uninstall", "--yes"])
+        .env("SEATWISE_DATA", e.home.join("proj-b"))
+        .output()
+        .unwrap();
+    let t = ok(&o);
+    assert!(t.contains("the folder ~/proj-b is in it"), "{t}");
+    assert_eq!(read(&e.home.join("proj-b/logs/work.txt")), "mine");
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_isnt_done_when_the_trash_takes_nothing() {
+    let e = setup_with("");
+    ok(&e.seat("", &["shim", "install"]).output().unwrap());
+    // No folder can be made where a file is.
+    fs::create_dir_all(e.home.join(".local/share")).unwrap();
+    let trash = [".Trash", ".local/share/Trash"].map(|t| e.home.join(t));
+    for t in &trash {
+        fs::write(t, "").unwrap();
+    }
+    let (code, t) = run_text(&e, "", &["uninstall", "--yes"]);
+    assert_eq!(code, Some(1), "{t}");
+    assert!(t.contains("not finished") && t.contains("~/data"), "{t}");
+    assert!(e.config.exists() && e.home.join("data").exists(), "{t}");
+    for t in &trash {
+        fs::remove_file(t).unwrap();
+    }
+    let (code, t) = run_text(&e, "", &["uninstall", "--yes"]);
+    assert_eq!(code, Some(0), "{t}");
+    assert!(!e.config.exists() && !e.home.join("data").exists(), "{t}");
+}
+
+#[test]
+fn uninstall_says_before_it_starts_what_the_trash_wont_take() {
+    let e = setup_with("");
+    let away = tempfile::tempdir().unwrap();
+    fs::create_dir_all(away.path().join("logs")).unwrap();
+    for how in ["--dry-run", "--yes"] {
+        let o = e
+            .seat("", &["uninstall", how])
+            .env("SEATWISE_DATA", away.path())
+            .output()
+            .unwrap();
+        let t = ok(&o);
+        assert!(
+            t.contains("left for you to delete (it is outside your home folder)"),
+            "{t}"
+        );
+    }
+    assert!(away.path().join("logs").exists());
+}
+
+#[test]
+fn uninstall_leaves_what_only_has_the_name_of_a_config_copy() {
+    let e = setup_with("");
+    let folder = e.home.join("config.toml.bak.3");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("notes.md"), "mine").unwrap();
+    let list = e.home.join("config.toml.bak.4");
+    fs::write(&list, "my shopping list").unwrap();
+    let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
+    assert!(folder.join("notes.md").exists() && list.exists(), "{t}");
+    assert!(
+        t.contains("config.toml.bak.3, ~/config.toml.bak.4, not known"),
+        "{t}"
+    );
+}
+
+#[test]
+fn a_config_with_inline_entries_keeps_all_of_them() {
+    let inline = |e: &Env, folders: &str| {
+        let c = read(&e.config);
+        let seats = &c[..c.find("[[folder]]").unwrap()];
+        fs::write(&e.config, format!("{folders}\n{seats}")).unwrap();
+    };
+    let e = setup_with("");
+    inline(
+        &e,
+        "# whose is what\nfolder = [{ path = \"~/proj-a\", owner = \"a\" }, { path = \"~/closed\", owner = \"none\" }, \
+         { path = \"~/c#\", owner = \"any\" }]",
+    );
+    let there = p(&e.home.join("elsewhere"));
+    ok(&e.seat("", &["link", "b", &there]).output().unwrap());
+    assert_eq!(owner_json(&e, "proj-a"), "a");
+    assert_eq!(owner_json(&e, "closed"), "none");
+    assert_eq!(owner_json(&e, "elsewhere"), "b");
+    let c = read(&e.config);
+    assert!(c.contains("# whose is what") && c.contains("c#"), "{c}");
+
+    // An empty list, as some write it to say that there is none.
+    let e = setup_with("");
+    inline(&e, "# none yet\nfolder = []");
+    let (code, t) = run_text(&e, "", &["link", "b", &p(&e.home.join("elsewhere"))]);
+    assert_eq!(code, Some(0), "{t}");
+    assert_eq!(owner_json(&e, "elsewhere"), "b");
+    assert!(read(&e.config).contains("# none yet"));
+
+    // What can't be kept is refused, and the file stays as it was.
+    let e = setup_with("");
+    inline(
+        &e,
+        "folder = [\n  # the client\n  { path = \"~/proj-a\", owner = \"a\" },\n]",
+    );
+    let before = read(&e.config);
+    let (code, t) = run_text(&e, "", &["link", "b", &p(&e.home.join("elsewhere"))]);
+    assert_eq!(code, Some(1), "{t}");
+    assert!(t.contains("[[folder]]"), "{t}");
+    assert_eq!(read(&e.config), before);
+}
+
+#[test]
+fn a_folder_that_is_in_the_config_twice_gets_one_owner() {
+    let e = setup_with("");
+    let c = read(&e.config) + "\n[[folder]]\npath = \"~/start/../proj-b\"\nowner = \"a\"\n";
+    fs::write(&e.config, c).unwrap();
+    let (_, t) = run_text(&e, "", &["doctor"]);
+    assert!(t.contains("is in the config 2 times, for b and a"), "{t}");
+    let there = p(&e.home.join("proj-b"));
+    ok(&e.seat("", &["link", "none", &there]).output().unwrap());
+    assert_eq!(owner_json(&e, "proj-b"), "none");
+    let (_, t) = run_text(&e, "", &["doctor"]);
+    assert!(!t.contains("2 times"), "{t}");
+}
+
+#[test]
+fn all_is_every_seat_and_no_seats_name() {
+    let e = setup();
+    for args in [&["add", "all"][..], &["add", "c", "--alias", "All"]] {
+        let (code, t) = run_text(&e, "", args);
+        assert_eq!(code, Some(1), "{t}");
+        assert!(t.contains("every seat"), "{t}");
+    }
+    // A config from before that has one works, and a command that can't tell which is meant does nothing.
+    let c = read(&e.config).replace("aliases = [\"alpha\"]", "aliases = [\"all\"]");
+    fs::write(&e.config, &c).unwrap();
+    for args in [
+        &["guard", "all", "off"][..],
+        &["compact", "all", "sharp"],
+        &["sandbox", "all", "read"],
+        &["guard", "all"],
+    ] {
+        let (code, t) = run_text(&e, "", args);
+        assert_eq!(code, Some(1), "{args:?}: {t}");
+        assert!(t.contains("one of your seats is called that"), "{t}");
+    }
+    assert_eq!(read(&e.config), c);
+    ok(&e.seat("", &["list"]).output().unwrap());
+    ok(&e.seat("", &["guard", "a", "warn"]).output().unwrap());
+}
+
+#[test]
+fn a_probe_in_a_folder_of_no_seat_uses_none() {
+    let e = setup();
+    let before = tree_of(&e.home, &[]);
+    for dir in ["closed", "elsewhere", "start"] {
+        for args in [
+            &["run", "auto", "--version"][..],
+            &["run", "--dry-run", "auto", "-h"],
+        ] {
+            let o = e
+                .seat(dir, args)
+                .env("ANTHROPIC_API_KEY", "k")
+                .output()
+                .unwrap();
+            let t = ok(&o);
+            assert!(!t.contains("seat-a") && !t.contains("seat-b"), "{dir}: {t}");
+            assert!(
+                !t.contains("KEY=set") && !t.contains("SEAT=a"),
+                "{dir}: {t}"
+            );
+        }
+    }
+    let mut after = tree_of(&e.home, &[]);
+    after.retain(|name, _| !name.starts_with("data/logs/"));
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
+    );
+    assert!(after == before);
+    // A session there is still refused.
+    ok_not(&e.seat("closed", &["run", "auto"]).output().unwrap());
+}
+
+#[test]
+fn a_pin_is_one_whole_account_or_none() {
+    let e = setup_with("");
+    let state = |seat: &str, account: &str| {
+        let file = e.home.join(format!(".seat-{seat}/.claude.json"));
+        fs::write(file, format!("{{\"oauthAccount\":{account}}}")).unwrap();
+    };
+    let before = read(&e.config);
+    state("a", "{}");
+    let (code, t) = run_text(&e, "", &["pin", "a"]);
+    assert_eq!(code, Some(1), "{t}");
+    assert!(
+        t.contains("nothing pinned") && !t.contains("pinned to"),
+        "{t}"
+    );
+    assert_eq!(read(&e.config), before);
+
+    state("b", "{\"emailAddress\":\"new@example.com\"}");
+    let (code, t) = run_text(&e, "", &["pin", "b"]);
+    assert_eq!(code, Some(0), "{t}");
+    let c = read(&e.config);
+    assert!(c.contains("new@example.com") && !c.contains("org-b"), "{c}");
+}
+
+#[test]
+fn hooks_count_only_where_they_guard() {
+    let e = setup();
+    ok(&e.seat("", &["install-hooks"]).output().unwrap());
+    let f = e.home.join(".seat-a/settings.json");
+    let good = read(&f);
+    let guard = || run_text(&e, "", &["guard", "a"]).1;
+    assert!(guard().contains("hooks in place"));
+    let swapped = good
+        .replace("hook prompt a", "hook TMP a")
+        .replace("hook tool a", "hook prompt a")
+        .replace("hook TMP a", "hook tool a");
+    let waits_for_nothing = good.replacen(
+        "\"type\": \"command\"",
+        "\"async\": true, \"type\": \"command\"",
+        1,
+    );
+    for broken in [swapped, waits_for_nothing] {
+        assert_ne!(broken, good);
+        fs::write(&f, &broken).unwrap();
+        let t = guard();
+        assert!(t.contains("out of date"), "{t}");
+        ok(&e.seat("proj-a", &["run", "a"]).output().unwrap());
+        assert!(guard().contains("hooks in place"));
+        assert_eq!(read(&f), good);
+    }
+}
+
+#[test]
+fn another_programs_hook_of_the_same_form_stays() {
+    let e = setup();
+    let f = e.home.join(".seat-a/settings.json");
+    let theirs = "\"/opt/example-helper\" hook tool project";
+    let put = serde_json::json!({"hooks": {"PreToolUse": [{"hooks": [
+        {"type": "command", "command": theirs},
+        {"type": "command", "command": "X=1 \"/old/place/seat\" hook tool a"},
+    ]}]}});
+    fs::write(&f, put.to_string()).unwrap();
+    ok(&e.seat("", &["install-hooks"]).output().unwrap());
+    let s = read(&f);
+    assert!(s.contains("/opt/example-helper"), "{s}");
+    assert!(!s.contains("/old/place"), "{s}");
+    let (_, t) = run_text(&e, "", &["doctor"]);
+    assert!(t.contains("runs 'example-helper'"), "{t}");
+    ok(&e.seat("", &["remove", "a", "--yes"]).output().unwrap());
+    let s = read(&f);
+    assert!(
+        s.contains("/opt/example-helper") && !s.contains("--contract"),
+        "{s}"
+    );
+}
+
+#[test]
+fn a_start_without_the_agents_program_is_foreseen() {
+    let e = setup();
+    for args in [&["run", "--dry-run", "a"][..], &["run", "a"]] {
+        let o = e
+            .seat("proj-a", args)
+            .env("SEATWISE_CLAUDE", "/no/such/claude")
+            .output()
+            .unwrap();
+        let t = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{t}");
+        assert!(t.contains("SEATWISE_CLAUDE names /no/such/claude"), "{t}");
+    }
+}
+
+#[test]
+fn a_removal_that_leaves_hooks_behind_isnt_a_success() {
+    let e = setup();
+    ok(&e.seat("", &["install-hooks"]).output().unwrap());
+    let f = e.home.join(".seat-a/settings.json");
+    let good = read(&f);
+    fs::write(&f, good.replacen('{', "{ oops", 1)).unwrap();
+    let (code, t) = run_text(&e, "", &["remove", "a", "--yes"]);
+    assert_eq!(code, Some(1), "{t}");
+    assert!(t.contains("clean-up isn't finished"), "{t}");
+    // The way it names works.
+    fs::write(&f, good).unwrap();
+    assert!(t.contains("seat add a --config-dir ~/.seat-a"), "{t}");
+    let dir = p(&e.home.join(".seat-a"));
+    ok(&e
+        .seat("", &["add", "a", "--config-dir", &dir])
+        .output()
+        .unwrap());
+    ok(&e.seat("", &["remove", "a", "--yes"]).output().unwrap());
+    assert!(!read(&f).contains("hook tool"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_purge_whose_sign_out_failed_says_so_and_fails() {
+    let e = setup_with("");
+    let claude = e.home.join("claude.sh");
+    executable(&claude, "#!/bin/sh\nexit 1\n");
+    let o = e
+        .seat("", &["remove", "b", "--purge", "--yes"])
+        .env("SEATWISE_CLAUDE", &claude)
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{t}");
+    assert!(
+        t.contains("if that fails, the folder goes all the same")
+            && t.contains("signing out didn't work"),
+        "{t}"
+    );
+    assert!(!e.home.join(".seat-b").exists(), "{t}");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_says_fixed_only_of_what_is() {
+    let e = setup();
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    fs::remove_file(e.home.join(".seat-a/plugins/installed_plugins.json")).unwrap();
+    let claude = e.home.join("claude.sh");
+    executable(&claude, "#!/bin/sh\necho no network >&2\nexit 1\n");
+    let fix = || {
+        let o = e
+            .seat("", &["doctor", "--fix"])
+            .env("SEATWISE_CLAUDE", &claude)
+            .output()
+            .unwrap();
+        (o.status.code(), text(&o))
+    };
+    let (code, t) = fix();
+    assert_eq!(code, Some(1), "{t}");
+    assert!(
+        t.contains("not fixed: seat 'a': seatwise skills") && t.contains("no network"),
+        "{t}"
+    );
+    assert!(!t.contains("\nfixed: seat 'a': skills"), "{t}");
+    executable(&claude, "#!/bin/sh\nexit 0\n");
+}
+
+#[test]
+fn one_repair_that_fails_doesnt_stop_the_others() {
+    let e = setup();
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    fs::write(e.home.join(".seat-a/settings.json"), "{ oops").unwrap();
+    let (code, t) = run_text(&e, "", &["doctor", "--fix"]);
+    assert_eq!(code, Some(1), "{t}");
+    assert!(t.contains("not fixed: seat 'a'"), "{t}");
+    assert!(t.contains("fixed: seat 'b': hooks installed"), "{t}");
+    assert!(read(&e.home.join(".seat-b/settings.json")).contains("hook tool b"));
+}
+
+#[test]
+fn doctor_promises_no_repair_for_a_server_it_leaves_alone() {
+    let e = setup_with("[role.dev]\nseats = [\"a\"]\n");
+    let f = e.home.join(".seat-a/.claude.json");
+    let mut state: serde_json::Value = serde_json::from_str(&read(&f)).unwrap();
+    state["mcpServers"] = serde_json::json!({"seatwise": {"command": "mine"}});
+    fs::write(&f, state.to_string()).unwrap();
+    for args in [&["doctor"][..], &["doctor", "--fix"]] {
+        let (_, t) = run_text(&e, "", args);
+        let own = t.lines().find(|l| l.contains("own MCP server")).expect(&t);
+        assert!(!own.contains("[--fix]") && !own.contains("fixed:"), "{t}");
+    }
+}
+
+#[test]
+fn a_retired_plugin_that_is_only_registered_is_found_and_removed() {
+    let e = setup();
+    let record = e.home.join(".seat-a/plugins/installed_plugins.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let old = r#"{"plugins":{"b070nd@seatwise":[{"scope":"user"}]}}"#;
+    fs::write(&record, old).unwrap();
+    let (_, t) = run_text(&e, "", &["doctor"]);
+    assert!(t.contains("old plugin to remove: b070nd@seatwise"), "{t}");
+    let (_, t) = run_text(&e, "", &["doctor", "--fix"]);
+    assert!(t.contains("removed the old plugin b070nd"), "{t}");
+    let (_, t) = run_text(&e, "", &["doctor"]);
+    assert!(!t.contains("b070nd"), "{t}");
+
+    // With the seat, too.
+    fs::write(&record, old).unwrap();
+    ok(&e.seat("", &["remove", "a", "--yes"]).output().unwrap());
+    assert!(!read(&record).contains("b070nd"));
+}
+
+#[test]
+fn a_plugin_record_of_an_unknown_form_says_nothing_about_plugins() {
+    let e = setup();
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    let record = e.home.join(".seat-a/plugins/installed_plugins.json");
+    // The id is in there, but not where it says that the plugin is installed.
+    fs::write(&record, r#"{"removed":["seatwise@seatwise"]}"#).unwrap();
+    let (_, t) = run_text(&e, "", &["doctor"]);
+    assert!(
+        t.contains("unknown:") && t.contains("installed_plugins.json"),
+        "{t}"
+    );
+    fs::write(&record, r#"{"plugins":{},"removed":["seatwise@seatwise"]}"#).unwrap();
+    let (_, t) = run_text(&e, "", &["doctor"]);
+    assert!(t.contains("plugin not registered"), "{t}");
+}
+
+#[test]
+fn the_upgrade_report_reads_the_config_without_any_old_record() {
+    let e = setup_with("track = [\".credentials.json\"]\n");
+    let c = read(&e.config).replacen(
+        "link = \"copy\"",
+        "link = \"copy\"\n        desktop = { user_data_dir = \"apps/b\" }",
+        1,
+    );
+    fs::write(&e.config, c).unwrap();
+    let (_, t) = run_text(&e, "", &["doctor", "--upgrade"]);
+    assert!(t.contains("No records of seatwise 0.21.1 or before"), "{t}");
+    assert!(t.contains("out of `track`"), "{t}");
+    assert!(
+        t.contains("its desktop.user_data_dir is given as a relative path")
+            && t.contains("~/apps/b"),
+        "{t}"
+    );
+    assert!(
+        !t.contains("its config_dir") && t.contains("closed folder"),
+        "{t}"
+    );
+    // Nor is it said that there was an earlier version.
+    let (_, t) = run_text(&e, "", &["doctor"]);
+    assert!(
+        t.contains("the config has 2 settings that work differently"),
+        "{t}"
+    );
+    assert!(!t.contains("was updated"), "{t}");
+}
+
+#[test]
+fn a_manifest_someone_edited_stays_even_if_only_its_version_changed() {
+    let e = setup();
+    let install = || ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    install();
+    let file = e
+        .home
+        .join(".seat-a/seatwise-plugins/plugins/seatwise/.claude-plugin/plugin.json");
+    let shipped = read(&file);
+    // On record as written, so the difference is someone's.
+    let mine = shipped.replace(env!("CARGO_PKG_VERSION"), "0.21.1");
+    fs::write(&file, &mine).unwrap();
+    install();
+    assert_eq!(read(&file), mine);
+    // Without a record, only the number of an earlier release is seatwise's.
+    for version in ["0.23.0-local", "99.0.0"] {
+        fs::remove_file(e.home.join("data/skills.json")).unwrap();
+        let mine = shipped.replace(env!("CARGO_PKG_VERSION"), version);
+        fs::write(&file, &mine).unwrap();
+        install();
+        assert_eq!(read(&file), mine);
+    }
+}
+
+#[test]
+fn owner_says_which_seat_auto_starts_where_no_seat_owns_the_folder() {
+    let e = setup_with("default_seat = \"b\"\n");
+    let t = ok(&e.seat("elsewhere", &["owner"]).output().unwrap());
+    assert!(t.contains("unassigned; `seat run auto` starts 'b'"), "{t}");
+    let t = ok(&e.seat("closed", &["owner"]).output().unwrap());
+    assert!(!t.contains("auto"), "{t}");
+}
+
+#[test]
+fn a_dry_run_of_a_handoff_is_refused_wherever_the_flag_stands() {
+    let e = setup();
+    for args in [
+        &["run", "--dry-run", "--handoff", "x", "a"][..],
+        &["run", "--handoff", "x", "a", "--dry-run"],
+    ] {
+        let o = e.seat("proj-a", args).output().unwrap();
+        ok_not(&o);
+        let t = text(&o);
+        assert!(t.contains("--dry-run") && t.contains("--handoff"), "{t}");
     }
 }

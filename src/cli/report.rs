@@ -153,18 +153,22 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 );
             }
             let mut findings = doctor::check(&cfg, &exe);
+            let mut all_fixed = true;
             if fix {
-                for done in doctor::fix(&cfg, &exe, &findings)? {
-                    // Keep stdout one JSON document.
-                    if json {
-                        errln!("fixed: {done}");
-                    } else {
-                        outln!("fixed: {done}");
-                    }
-                }
+                let tried = doctor::fix(&cfg, &exe, &findings);
                 // A fix can change the config.
                 cfg = Config::load()?;
                 findings = doctor::check(&cfg, &exe);
+                let (lines, all) = doctor::outcome(tried, &findings);
+                all_fixed = all;
+                for line in lines {
+                    // Keep stdout one JSON document.
+                    if json {
+                        errln!("{line}");
+                    } else {
+                        outln!("{line}");
+                    }
+                }
             }
             doctor::remember(&cfg, &findings);
             if upgrade {
@@ -177,7 +181,7 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
                 out!("{}", doctor::report(&findings));
             }
             Ok(i32::from(
-                findings.iter().any(|f| f.level == doctor::Level::Error),
+                !all_fixed || findings.iter().any(|f| f.level == doctor::Level::Error),
             ))
         }
         Cmd::Log {

@@ -19,7 +19,7 @@ What isn't on this page can change in any minor release. The [changelog](../CHAN
 | `seat pin <seat>` | | records the account a seat belongs to |
 | `seat link <seat\|any\|none> [path]` | | says whose a folder is |
 | `seat unlink [path]` | | forgets a folder |
-| `seat owner [path]` | `--json` | says whose a folder is, and which seat starts there |
+| `seat owner [path]` | `--json` | says whose a folder is, and which seat `auto` starts there |
 | `seat list` | `--json` | every seat and its state |
 | `seat ps` | `--json` | the Claude Code sessions running now |
 | `seat guard [seat] [off\|warn\|strict\|default]` | | shows or sets the guard |
@@ -33,6 +33,15 @@ What isn't on this page can change in any minor release. The [changelog](../CHAN
 
 The text they print is for people and can change. Scripts should read `--json` and the exit code.
 
+**Whose an argument is.** What stands before the seat in `seat run` is seatwise's, and so is `--dry-run` right after the
+seat. Everything else after the seat goes to the agent as it is, also in a later 1.x.
+
+**What success means.** A command that changes something exits with 0 only when all of it is done. What is left is named,
+and running the command again goes on, or the message says how.
+
+**What `seat uninstall` and `seat remove` leave.** Your logins (without `--purge`), chats, projects, and every file in
+seatwise's folders that isn't known to be its own.
+
 ## Config
 
 A config that works with 1.0 works with every 1.x, if it uses these keys only. A key seatwise doesn't know is an error that
@@ -43,6 +52,9 @@ names it, never passed over.
 | top of the file (`config.toml`) | `version`, `enforcement`, `default_seat` |
 | `[[seat]]` | `name`, `aliases`, `agent`, `enabled`, `config_dir`, `org_uuid`, `org_name`, `email`, `enforcement`, `link` |
 | `[[folder]]` | `path`, `owner` |
+
+In a `[[seat]]`, `plan`, `profile` and `desktop` (with `user_data_dir`) are read in every 1.x too: `seat pin`,
+`seat login` and `seat doctor --fix` can write them. What `profile` and `desktop` do can change with Claude Code.
 
 An older 1.x may refuse a config that uses something newer.
 
@@ -65,7 +77,8 @@ agent's own. To ask whether a start would be refused, use `seat run --dry-run`.
 ## Updates within 1.x
 
 - Your seats, their logins and your folders stay as they are.
-- The guard's hooks from an earlier 1.x keep guarding after an update. The next start renews them.
+- The guard's hooks from an earlier 1.x keep guarding after an update, as long as `seat` is where it was. The next start
+  renews them. If you moved the program, run `seat doctor --fix`: until then the hooks can't run.
 
 ## What is not promised
 

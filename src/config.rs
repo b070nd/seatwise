@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub const ANY: &str = "any";
 /// Folder owner meaning "no seat may start in or touch this" (unless a longer entry assigns a subfolder).
 pub const NONE: &str = "none";
+/// Every seat, where a command takes a seat. No new seat gets the name.
+pub const ALL: &str = "all";
 const RESERVED: [&str; 3] = [ANY, NONE, "auto"];
 
 /// How hard seatwise holds a seat to its folders and org.
@@ -911,11 +913,21 @@ impl Seat {
     /// Whether the config gives one of its folders as a relative path. It is taken from the home folder; seatwise up to
     /// 0.21.1 took it from wherever `seat` ran, so older data can be elsewhere.
     pub fn has_relative_folder(&self) -> bool {
+        !self.relative_folders().is_empty()
+    }
+
+    /// The settings that give a folder as a relative path, and where that is.
+    pub fn relative_folders(&self) -> Vec<(&'static str, PathBuf)> {
         let desktop = self.desktop.as_ref().and_then(|d| d.user_data_dir.as_ref());
-        [Some(&self.config_dir), desktop.filter(|d| *d != "default")]
-            .into_iter()
-            .flatten()
-            .any(|d| paths::expand(d).is_relative())
+        [
+            ("config_dir", Some(&self.config_dir)),
+            ("desktop.user_data_dir", desktop.filter(|d| *d != "default")),
+        ]
+        .into_iter()
+        .filter_map(|(key, d)| Some((key, d?)))
+        .filter(|(_, d)| paths::expand(d).is_relative())
+        .map(|(key, d)| (key, paths::from_home(d)))
+        .collect()
     }
 
     /// Claude's default location: started without `CLAUDE_CONFIG_DIR`, state file in the home folder.

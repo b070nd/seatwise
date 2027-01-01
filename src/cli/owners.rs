@@ -139,7 +139,14 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
                 Some(Owner::Seat(s)) => s.to_string(),
                 Some(Owner::Any) => "any (shared start folder)".into(),
                 Some(Owner::Nobody) => "none (closed to every seat)".into(),
-                None => "unassigned".into(),
+                // The only folder `auto` starts a seat in without it being the owner.
+                None => match seatwise::launch::auto_seat(&cfg, &p) {
+                    Some(s) => format!(
+                        "unassigned; `seat run auto` starts '{}' (default_seat)",
+                        s.name
+                    ),
+                    None => "unassigned".into(),
+                },
             };
             outln!("{}: {owner}", p.display());
             Ok(0)

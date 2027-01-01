@@ -4,7 +4,7 @@
 
 use crate::config::{Agent, Config};
 use crate::{kept, paths, preset, quote, remove, sentinel, shell, shim, vault};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub struct Plan {
     data_stays: Vec<String>,
     data: Option<PathBuf>,
     config: Vec<PathBuf>,
+    /// What lies beside the config under a copy's name and isn't known to be one.
+    unsure: Vec<PathBuf>,
     /// The person's own, which stays.
     shared: Option<PathBuf>,
     pulled: Vec<PathBuf>,
@@ -90,14 +92,22 @@ pub fn plan(cfg: &Config) -> Result<Plan> {
         .collect();
     data_stays.extend(
         own.iter()
-            .filter(|(_, at)| at.exists() && remove::inside(at, &data))
+            .filter(|(_, at)| at.exists() && remove::takes_along(at, &data))
             .map(|(what, _)| format!("{what} is in it")),
     );
+    let strange = strangers(&data)?;
+    if !strange.is_empty() {
+        data_stays.push(format!(
+            "{} in it isn't known to be seatwise's. Take out what is yours, then delete the folder yourself",
+            strange.join(", ")
+        ));
+    }
 
     if paths::is_link(&data) {
         data_stays.push("it is a link, so delete it and what it leads to yourself".into());
     }
 
+    let (config, unsure) = config_files()?;
     let every = vault::secrets_here(true)?;
     let secrets = vault::secrets_here(others.is_empty())?;
     Ok(Plan {
@@ -114,16 +124,71 @@ pub fn plan(cfg: &Config) -> Result<Plan> {
         shim: others.is_empty() && shim::installed(),
         data: data.try_exists()?.then_some(data),
         data_stays,
-        config: config_files()?,
+        config,
+        unsure,
         shared: Some(cfg.shared_dir()).filter(|d| d.exists()),
         pulled: vault::pulled_files()?,
     })
 }
 
-/// The config, the copies `seat init --force` left beside it, and its lock file. The config itself comes last.
-fn config_files() -> Result<Vec<PathBuf>> {
-    let config = paths::config_file();
+/// What seatwise has made directly in the data folder, in this version and every one before.
+const RECORDS: [&str; 24] = [
+    "bin",
+    "check",
+    "comments",
+    "compact",
+    "desktop",
+    "desktop-login",
+    "doctor.json",
+    "handoff",
+    "history",
+    "locks",
+    "logs",
+    "preset",
+    "prompts",
+    "sandbox",
+    "sentinel",
+    "sessions",
+    "skills.json",
+    "snapshots",
+    "team",
+    "term",
+    "upgrade.json",
+    "usage",
+    "vault",
+    // Finder's.
+    ".DS_Store",
+];
+
+/// What lies directly in the data folder and isn't seatwise's. Anyone can put a file there, and a folder that was there
+/// before can be named as the data folder.
+fn strangers(data: &Path) -> Result<Vec<String>> {
+    let entries = match std::fs::read_dir(data) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r?,
+    };
     let mut out = Vec::new();
+    for e in entries {
+        let name = e?.file_name().to_string_lossy().into_owned();
+        let of = |r: &str| name == r || name == format!("{r}.lock");
+        // Left by a run that was killed: a file half written, the scratch folder of a commit.
+        let unfinished = name.starts_with('.') && name.ends_with(".tmp")
+            || name.strip_prefix("commit-").is_some_and(|n| {
+                n.contains('-') && n.chars().all(|c| c.is_ascii_digit() || c == '-')
+            });
+        if !RECORDS.iter().any(|r| of(r)) && !unfinished {
+            out.push(name);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The config, the copies `seat init --force` left beside it, and its lock file; the config itself comes last. Then what
+/// has a copy's name and isn't one.
+fn config_files() -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let config = paths::config_file();
+    let (mut ours, mut unsure) = (Vec::new(), Vec::new());
     if let (Some(dir), Some(name)) = (config.parent(), config.file_name()) {
         let name = name.to_string_lossy();
         for f in std::fs::read_dir(dir)? {
@@ -136,14 +201,23 @@ fn config_files() -> Result<Vec<PathBuf>> {
                     || r.strip_prefix('.')
                         .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
             };
-            if rest == Some(".lock") || copy.is_some_and(numbered) {
-                out.push(f.path());
+            let file = f.file_type()?.is_file();
+            if rest == Some(".lock") {
+                // Nothing is ever written into a lock file.
+                let ours_it_is = file && f.metadata()?.len() == 0;
+                if ours_it_is { &mut ours } else { &mut unsure }.push(f.path());
+            } else if copy.is_some_and(numbered) {
+                let is_copy = file
+                    && std::fs::read_to_string(f.path())
+                        .is_ok_and(|t| Config::parse(&t).is_ok_and(|c| !c.seats.is_empty()));
+                if is_copy { &mut ours } else { &mut unsure }.push(f.path());
             }
         }
     }
-    out.sort();
-    out.push(config);
-    Ok(out)
+    ours.sort();
+    unsure.sort();
+    ours.push(config);
+    Ok((ours, unsure))
 }
 
 impl Plan {
@@ -196,23 +270,31 @@ impl Plan {
                 vault::names(&self.others_secrets)
             ));
         }
-        let to = if cfg!(windows) {
-            "left for you to delete"
-        } else {
-            "to the trash"
+        let to = |p: &PathBuf| match crate::clean::no_trash(p) {
+            None => "to the trash".to_string(),
+            Some(why) => format!("left for you to delete ({why})"),
         };
         if let Some(data) = &self.data {
             out.push(if self.data_goes() {
                 format!(
-                    "  {to}: {} (tasks, mail, handoffs, snapshots, logs)",
+                    "  {}: {} (tasks, mail, handoffs, snapshots, logs)",
+                    to(data),
                     short(data)
                 )
             } else {
                 format!("  kept: {}: {}", short(data), self.data_stays.join("; "))
             });
         }
+        let config = self.config.last().expect("the config itself");
         let files: Vec<String> = self.config.iter().map(short).collect();
-        out.push(format!("  {to}: {}", files.join(", ")));
+        out.push(format!("  {}: {}", to(config), files.join(", ")));
+        if !self.unsure.is_empty() {
+            let files: Vec<String> = self.unsure.iter().map(short).collect();
+            out.push(format!(
+                "  kept: {}, not known to be seatwise's",
+                files.join(", ")
+            ));
+        }
         out.push(
             "  kept: every seat's folder with its logins, chats and settings, the desktop app's data, your projects"
                 .into(),
@@ -287,11 +369,24 @@ impl Plan {
             return out;
         }
         if let Some(data) = self.data.as_ref().filter(|_| self.data_goes()) {
-            out.notes.push(to_trash(data));
+            match to_trash(data) {
+                Ok(note) => out.notes.push(note),
+                Err(e) => {
+                    out.failed.push(format!("{e:#}"));
+                    return out;
+                }
+            }
         }
         for f in &self.config {
-            if f.symlink_metadata().is_ok() {
-                out.notes.push(to_trash(f));
+            if f.symlink_metadata().is_err() {
+                continue;
+            }
+            match to_trash(f) {
+                Ok(note) => out.notes.push(note),
+                Err(e) => {
+                    out.failed.push(format!("{e:#}"));
+                    return out;
+                }
             }
         }
         // Only when it is empty by now: what else is in it is the person's. The folder of a config kept somewhere else
@@ -305,8 +400,8 @@ impl Plan {
     }
 }
 
-/// Move it to the trash, or say that it is left.
-fn to_trash(path: &Path) -> String {
+/// Move it to the trash, or say that it is left where there is no trash for it, as the plan said before.
+fn to_trash(path: &Path) -> Result<String> {
     let mut at = paths::contract(path);
     if let Ok(to) = std::fs::read_link(path) {
         at.push_str(&format!(
@@ -314,10 +409,11 @@ fn to_trash(path: &Path) -> String {
             paths::contract(&to)
         ));
     }
-    match crate::clean::trash(path) {
-        Ok(_) => format!("moved to the trash: {at}"),
-        Err(e) => format!("left for you to delete: {at} ({e:#})"),
+    if let Some(why) = crate::clean::no_trash(path) {
+        return Ok(format!("left for you to delete: {at} ({why})"));
     }
+    crate::clean::trash(path).with_context(|| format!("{at} is still there"))?;
+    Ok(format!("moved to the trash: {at}"))
 }
 
 /// What a person does next: start the agent without seatwise, and take out what only they should.
@@ -356,4 +452,34 @@ pub fn afterwards(cfg: &Config, exe: &Path) -> Vec<String> {
         format!("  delete the program: {}", paths::contract(exe))
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new record that isn't on the list would be taken for a person's file, and the data folder would stay.
+    #[test]
+    fn every_record_in_the_data_folder_is_known_as_seatwises() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut dirs, mut seen) = (vec![src], 0);
+        while let Some(dir) = dirs.pop() {
+            for f in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+                if f.is_dir() {
+                    dirs.push(f);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&f).unwrap();
+                for after in text.split("data_dir()").skip(1) {
+                    let Some(name) = after.trim_start().strip_prefix(".join(\"") else {
+                        continue;
+                    };
+                    let name = name.split(['"', '/']).next().unwrap();
+                    assert!(RECORDS.contains(&name), "{name}, in {}", f.display());
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 20, "{seen}");
+    }
 }

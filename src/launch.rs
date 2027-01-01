@@ -32,8 +32,43 @@ struct Chosen<'a> {
     owner: Option<Owner<'a>>,
     /// `claude --version` or `--help`: no session.
     asks_about_itself: bool,
-    /// Such a question in a folder no seat owns.
-    probe_only: bool,
+}
+
+/// Whether the agent is only asked about itself. `claude --version` and `--help` start no session: tools run them from
+/// their own folders (a model list, an update check).
+fn about_itself(args: &[String]) -> bool {
+    matches!(
+        args.first().map(String::as_str),
+        Some("--version" | "-v" | "--help" | "-h")
+    )
+}
+
+/// Claude Code without a seat, for such a question in a folder that belongs to none: answering it takes no seat's
+/// folder, login or secrets.
+fn without_seat(cfg: &Config, seat_arg: &str, args: &[String]) -> Result<Option<Command>> {
+    if seat_arg != "auto" || !about_itself(args) {
+        return Ok(None);
+    }
+    let cwd = normalize(&std::env::current_dir()?, &paths::home());
+    if matches!(owner_of(cfg, &cwd), Some(Owner::Seat(_))) {
+        return Ok(None);
+    }
+    let mut cmd = Command::new(agent_binary(Agent::Claude)?);
+    for (name, _) in std::env::vars_os() {
+        if let Some(name) = name.to_str()
+            && !env_passes(name, Agent::Claude, inside_session())
+        {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.args(args);
+    Ok(Some(cmd))
+}
+
+fn inside_session() -> bool {
+    ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some())
 }
 
 fn choose<'a>(
@@ -56,17 +91,8 @@ fn choose<'a>(
     }
     let cwd = normalize(&std::env::current_dir()?, &paths::home());
     let owner = owner_of(cfg, &cwd);
-    // `claude --version` and `--help` start no session: tools run them from their own folders (a model list, an
-    // update check). In a folder no seat owns they get a seat's setup without the folder check.
-    let asks_about_itself = matches!(
-        args.first().map(String::as_str),
-        Some("--version" | "-v" | "--help" | "-h")
-    );
-    let probe_only =
-        seat_arg == "auto" && asks_about_itself && !matches!(owner, Some(Owner::Seat(_)));
-    let seat = if probe_only {
-        probe_seat(cfg).context("no enabled Claude Code seat to run it on")?
-    } else if seat_arg == "auto" {
+    let asks_about_itself = about_itself(args);
+    let seat = if seat_arg == "auto" {
         resolve_auto(cfg, owner, &cwd)?
     } else {
         cfg.seat_named(seat_arg)?
@@ -88,7 +114,6 @@ fn choose<'a>(
         cwd,
         owner,
         asks_about_itself,
-        probe_only,
     })
 }
 
@@ -103,27 +128,29 @@ fn account_level(level: Enforcement) -> Enforcement {
 }
 
 pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> Result<i32> {
+    if let Some(cmd) = without_seat(cfg, seat_arg, args)? {
+        crate::runlog::line("claude asked about itself, without a seat");
+        return wait(cmd);
+    }
     let Chosen {
         seat,
         cwd,
         owner,
         asks_about_itself,
-        probe_only,
     } = choose(cfg, seat_arg, opts, args)?;
     let args = &[crate::start::args(seat.agent, &opts.mode), args.to_vec()].concat();
 
     crate::runlog::line(&format!(
-        "run seat={} dir={} enforcement={:?} forced={} probe={}",
+        "run seat={} dir={} enforcement={:?} forced={}",
         seat.name,
         cwd.display(),
         cfg.enforcement_of(seat),
         guard::forced(),
-        probe_only
     ));
     if guard::force_ignored() {
         note_line(FORCE_IGNORED);
     }
-    if !guard::forced() && !probe_only {
+    if !guard::forced() {
         let level = cfg.enforcement_of(seat);
         if level != Enforcement::Off {
             apply(level, guard::check_start(cfg, seat, &cwd))?;
@@ -133,26 +160,19 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
     }
     // After the drift report, so a settings.json changed from outside is still reported. The same steps as a config
     // change and the desktop app; here a guarded seat without its hooks or a seat without its sandbox stops.
-    let occasion = if probe_only {
-        crate::intent::Occasion::Probe
-    } else {
-        crate::intent::Occasion::Start
-    };
-    crate::intent::prepare_start(cfg, seat, &std::env::current_exe()?, occasion, &mut |n| {
+    let start = crate::intent::Occasion::Start;
+    crate::intent::prepare_start(cfg, seat, &std::env::current_exe()?, start, &mut |n| {
         note_line(&n)
     })?;
 
     crate::sentinel::on_start(cfg, seat, &cwd);
-    let mut checked = Vec::new();
-    if !probe_only {
-        checked = crate::check::on_start(cfg, seat, &cwd, &opts.with);
-        if cfg.headroom.hint
-            && let Some(hint) = crate::headroom::for_folder(cfg, seat, &cwd, &mut |s| {
-                crate::headroom::reading(s, crate::headroom::Source::Ask)
-            })
-        {
-            note_line(&hint);
-        }
+    let checked = crate::check::on_start(cfg, seat, &cwd, &opts.with);
+    if cfg.headroom.hint
+        && let Some(hint) = crate::headroom::for_folder(cfg, seat, &cwd, &mut |s| {
+            crate::headroom::reading(s, crate::headroom::Source::Ask)
+        })
+    {
+        note_line(&hint);
     }
 
     // Checked before anything starts: a handoff is one seat's.
@@ -255,7 +275,7 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         crate::handoff::started(h, std::process::id())?;
     }
     // The count only: a session's arguments can be a prompt.
-    if !probe_only && cfg.keeps_awake() {
+    if cfg.keeps_awake() {
         keep_awake();
     }
     crate::runlog::line(&format!(
@@ -339,6 +359,20 @@ pub struct StartPlan {
 
 /// Look at everything a start looks at, and write nothing. A step that fails only while it writes isn't foreseen.
 pub fn plan(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> Result<StartPlan> {
+    if let Some(cmd) = without_seat(cfg, seat_arg, args)? {
+        let line: Vec<String> = std::iter::once(cmd.get_program())
+            .chain(cmd.get_args())
+            .map(|a| crate::quote::typed(&a.to_string_lossy()))
+            .collect();
+        return Ok(StartPlan {
+            lines: vec![
+                format!("{:<9} none: the program is only asked about itself", "seat"),
+                format!("{:<9} {}", "runs", line.join(" ")),
+                format!("{:<9} nothing was started or changed", ""),
+            ],
+            refused: None,
+        });
+    }
     let c = choose(cfg, seat_arg, opts, args)?;
     let mut out = StartPlan {
         lines: Vec::new(),
@@ -400,7 +434,7 @@ fn look(
             "",
             "SEATWISE_FORCE: the folder and the account aren't checked".into(),
         );
-    } else if !c.probe_only {
+    } else {
         let start = if level == Enforcement::Off {
             Ok(())
         } else {
@@ -420,47 +454,45 @@ fn look(
             }
         }
     }
-    if !c.probe_only {
-        let state = crate::claude::hook_state(cfg, seat, &std::env::current_exe()?);
-        let file = paths::contract(&seat.hooks_file());
-        match (state, level) {
-            (HookState::Current, Enforcement::Warn | Enforcement::Strict) => {
-                say("hooks", "in place".into());
-            }
-            (HookState::Missing, Enforcement::Off) => say("hooks", "none".into()),
-            (HookState::Missing, _) => {
-                say("hooks", format!("missing: the start puts them into {file}"));
-            }
-            (HookState::Stale, Enforcement::Warn | Enforcement::Strict) => {
-                say(
-                    "hooks",
-                    format!("out of date: the start renews them in {file}"),
-                );
-            }
-            (HookState::Unknown(e), level) => {
-                say("hooks", format!("can't be read: {e}"));
-                if level == Enforcement::Strict {
-                    refuse(anyhow::anyhow!(
-                        "seat '{}' is guarded, but its hooks can't be read or put back ({e})",
-                        seat.name
-                    ));
-                }
-            }
-            (_, Enforcement::Off) => {
-                say(
-                    "hooks",
-                    format!("left over: the start takes them out of {file}"),
-                );
+    let state = crate::claude::hook_state(cfg, seat, &std::env::current_exe()?);
+    let file = paths::contract(&seat.hooks_file());
+    match (state, level) {
+        (HookState::Current, Enforcement::Warn | Enforcement::Strict) => {
+            say("hooks", "in place".into());
+        }
+        (HookState::Missing, Enforcement::Off) => say("hooks", "none".into()),
+        (HookState::Missing, _) => {
+            say("hooks", format!("missing: the start puts them into {file}"));
+        }
+        (HookState::Stale, Enforcement::Warn | Enforcement::Strict) => {
+            say(
+                "hooks",
+                format!("out of date: the start renews them in {file}"),
+            );
+        }
+        (HookState::Unknown(e), level) => {
+            say("hooks", format!("can't be read: {e}"));
+            if level == Enforcement::Strict {
+                refuse(anyhow::anyhow!(
+                    "seat '{}' is guarded, but its hooks can't be read or put back ({e})",
+                    seat.name
+                ));
             }
         }
-        let others = crate::wiring::of_others(seat)?;
-        if !others.is_empty() {
-            refuse(anyhow::anyhow!(
-                "seat '{}': its MCP server(s) {} work for another seat, or with another seatwise config or data folder",
-                seat.name,
-                others.join(", ")
-            ));
+        (_, Enforcement::Off) => {
+            say(
+                "hooks",
+                format!("left over: the start takes them out of {file}"),
+            );
         }
+    }
+    let others = crate::wiring::of_others(seat)?;
+    if !others.is_empty() {
+        refuse(anyhow::anyhow!(
+            "seat '{}': its MCP server(s) {} work for another seat, or with another seatwise config or data folder",
+            seat.name,
+            others.join(", ")
+        ));
     }
     if crate::compact::of(cfg, seat).is_some()
         && let Err(e) = crate::settings::read(&crate::settings::file(seat))
@@ -512,7 +544,7 @@ fn look(
         say(
             "vault",
             format!(
-                "{} in its environment, where a value is set",
+                "{} in its environment, where a value is set (not looked up here)",
                 names.join(", ")
             ),
         );
@@ -650,15 +682,12 @@ pub fn program_command(program: &Path, seat: &Seat, mode: &crate::start::Mode) -
         // Codex wants the folder to exist.
         std::fs::create_dir_all(seat.config_dir())?;
     }
-    let inside_session = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some());
     Ok(prepared(
         Command::new(program),
         seat,
         mode,
         &std::env::current_exe()?,
-        inside_session,
+        inside_session(),
     ))
 }
 
@@ -727,19 +756,6 @@ fn apply(level: Enforcement, check: Result<(), guard::Refusal>) -> Result<()> {
         }
         (Err(m), Enforcement::Strict) => Err(crate::error::UserError::from(m).into()),
     }
-}
-
-/// The seat a probe (`claude --version`) runs on: `default_seat`, else the first enabled Claude Code seat.
-fn probe_seat(cfg: &Config) -> Option<&Seat> {
-    cfg.default_seat
-        .as_deref()
-        .and_then(|d| cfg.seat(d))
-        .filter(|s| cfg.is_enabled(s) && s.agent == Agent::Claude)
-        .or_else(|| {
-            cfg.seats
-                .iter()
-                .find(|s| cfg.is_enabled(s) && s.agent == Agent::Claude)
-        })
 }
 
 /// The seat `seat run auto` starts in `dir` without asking: the folder's owner if it is enabled, else (in a folder no
@@ -842,8 +858,14 @@ pub fn agent_binary(agent: Agent) -> Result<PathBuf> {
         Agent::Claude => "SEATWISE_CLAUDE",
         Agent::Codex => "SEATWISE_CODEX",
     };
-    if let Some(p) = std::env::var_os(override_var) {
-        return Ok(p.into());
+    if let Some(p) = std::env::var_os(override_var).map(PathBuf::from) {
+        // A bare name is looked up in PATH, as the system does.
+        let bare = p.components().count() == 1;
+        let there = p.is_file() || bare && p.to_str().is_some_and(|n| on_path(n).next().is_some());
+        if !there {
+            bail!("{override_var} names {}, which isn't there", p.display());
+        }
+        return Ok(p);
     }
     let name = agent.binary();
     let me = std::env::current_exe()

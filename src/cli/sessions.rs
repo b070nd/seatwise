@@ -17,6 +17,9 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
             let first = args.first().is_some_and(|a| a == "--dry-run");
             if first {
                 args.remove(0);
+                if handoff.is_some() {
+                    bail!("--dry-run doesn't go with --handoff");
+                }
             }
             let opts = launch::RunOptions {
                 with,

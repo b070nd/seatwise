@@ -619,6 +619,25 @@ pub(crate) fn preset_session(
     Ok(0)
 }
 
+/// The seat a command is for, by its name; `None` is every seat (`all`, or none named). Refused where a seat is called
+/// `all` itself, which configs from 0.23.0 and before can have.
+fn one_or_all(cfg: &Config, seat: Option<&str>) -> Result<Option<String>> {
+    use seatwise::config::ALL;
+    match seat {
+        Some(ALL) if cfg.seat(ALL).is_some() => bail!(
+            seatwise::error::UserError::new(
+                "'all' means every seat here, and one of your seats is called that: nothing was done"
+            )
+            .resolution(format!(
+                "Give that seat another name or alias in {}, and use that",
+                seatwise::paths::contract(&seatwise::paths::config_file())
+            ))
+        ),
+        None | Some(ALL) => Ok(None),
+        Some(s) => Ok(Some(cfg.seat_named(s)?.name.clone())),
+    }
+}
+
 /// `seat compact [seat|all] [value]`.
 pub(crate) fn compact_cmd(seat: Option<String>, value: Option<String>) -> Result<i32> {
     use seatwise::compact;
@@ -637,10 +656,10 @@ pub(crate) fn compact_cmd(seat: Option<String>, value: Option<String>) -> Result
             None => "not enforced".into(),
         }
     };
-    match (seat, value) {
+    match (one_or_all(&cfg, seat.as_deref())?, value) {
         (seat, None) => {
             let seats: Vec<&Seat> = match seat.as_deref() {
-                None | Some("all") => cfg.seats.iter().collect(),
+                None => cfg.seats.iter().collect(),
                 Some(s) => vec![cfg.seat_named(s)?],
             };
             if let Some(g) = &cfg.compact {
@@ -664,18 +683,15 @@ pub(crate) fn compact_cmd(seat: Option<String>, value: Option<String>) -> Result
             let cfg = write_config(|file| {
                 let off = value.eq_ignore_ascii_case("off");
                 match seat.as_deref() {
-                    None | Some("all") => {
+                    None => {
                         file.set(&[], "compact", (!off).then(|| value.as_str().into()))?;
                     }
-                    Some(s) => {
-                        let name = cfg.seat_named(s)?.name.clone();
-                        file.set_seat(&name, "compact", &value)?;
-                    }
+                    Some(name) => file.set_seat(name, "compact", &value)?,
                 }
                 file.config()
             })?;
             let seats: Vec<&Seat> = match seat.as_deref() {
-                None | Some("all") => cfg.seats.iter().collect(),
+                None => cfg.seats.iter().collect(),
                 Some(s) => vec![cfg.seat(s).expect("checked")],
             };
             for s in seats {
@@ -722,11 +738,9 @@ fn guard_cmd(target: Option<String>, level: Option<String>) -> Result<i32> {
             (None, Some(t))
         }
         (Some(t), None) if t == "default" && cfg.seat(&t).is_none() => bail!(name_it()),
-        (seat, level) => (seat.filter(|s| s != "all"), level),
+        (seat, level) => (seat, level),
     };
-    let seat = seat
-        .map(|s| cfg.seat_named(&s).map(|s| s.name.clone()))
-        .transpose()?;
+    let seat = one_or_all(&cfg, seat.as_deref())?;
     let Some(level) = level else {
         for s in &cfg.seats {
             if seat.as_ref().is_none_or(|name| *name == s.name) {
@@ -734,7 +748,7 @@ fn guard_cmd(target: Option<String>, level: Option<String>) -> Result<i32> {
             }
         }
         outln!();
-        outln!("off      folders only pick the seat; nothing is checked");
+        outln!("off      folders only pick the seat; a start on the wrong account is warned about");
         outln!(
             "warn     asks you before a session touches another seat's files (Codex can't ask: it blocks)"
         );
@@ -814,9 +828,10 @@ fn guard_line(cfg: &Config, s: &Seat, exe: &std::path::Path) -> String {
 pub(crate) fn sandbox_cmd(seat: Option<String>, level: Option<String>) -> Result<i32> {
     use seatwise::sandbox;
     let cfg = Config::load()?;
+    let seat = one_or_all(&cfg, seat.as_deref())?;
     let Some(level) = level else {
         let seats: Vec<&Seat> = match seat.as_deref() {
-            None | Some("all") => cfg.seats.iter().collect(),
+            None => cfg.seats.iter().collect(),
             Some(s) => vec![cfg.seat_named(s)?],
         };
         for s in seats {
@@ -845,7 +860,7 @@ pub(crate) fn sandbox_cmd(seat: Option<String>, level: Option<String>) -> Result
             .code(seatwise::error::Code::Refused)
         );
     }
-    let Some(name) = seat.filter(|s| s != "all") else {
+    let Some(name) = seat else {
         bail!(seatwise::error::UserError::new(
             "name the seat: `seat sandbox <seat> <level>`"
         ));
@@ -856,7 +871,6 @@ pub(crate) fn sandbox_cmd(seat: Option<String>, level: Option<String>) -> Result
     } else {
         Some(sandbox::parse(&level)?)
     };
-    let name = cfg.seat_named(&name)?.name.clone();
     let exe = std::env::current_exe()?;
     let done = seatwise::intent::commit(
         &seatwise::intent::Intent::Sandbox {

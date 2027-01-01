@@ -196,7 +196,13 @@ impl State {
 /// folder with other tools, so only a file of ours counts for them.
 pub fn installed(seat: &Seat, exe: &Path, state: &State) -> bool {
     match seat.agent {
-        Agent::Claude => !state.legacy.is_empty() || state.listed || target(seat).exists(),
+        Agent::Claude => {
+            !state.legacy.is_empty()
+                || !state.retired.is_empty()
+                || state.listed
+                || state.registered
+                || target(seat).exists()
+        }
         Agent::Codex => files(seat, exe).iter().any(|(path, _)| path.exists()),
     }
 }
@@ -239,11 +245,11 @@ pub fn state(seat: &Seat, exe: &Path) -> State {
                 })
             };
             let settings = known(read_json(&seat.hooks_file()));
-            let installed = known(read_json(&installed_file(seat))).to_string();
+            let installed = known(installed_plugins(seat));
             State {
                 outdated,
                 listed: listed(&settings, seat),
-                registered: installed.contains(&format!("\"{}\"", plugin_id())),
+                registered: is_installed(&installed, &plugin_id()),
                 legacy: legacy(seat),
                 retired: retired(seat, &settings, &installed)
                     .into_iter()
@@ -267,15 +273,40 @@ fn installed_file(seat: &Seat) -> PathBuf {
         .join("installed_plugins.json")
 }
 
-/// Retired plugins this seat still has: enabled in settings.json, installed (`installed`: the plugin record's text),
-/// or on disk.
-fn retired(seat: &Seat, settings: &Value, installed: &str) -> Vec<(String, &'static str)> {
+/// The plugins Claude Code has on record for the seat, by id. A record in a form seatwise doesn't know is an error: it
+/// doesn't say that nothing is installed.
+fn installed_plugins(seat: &Seat) -> Result<Value> {
+    let file = installed_file(seat);
+    let mut record = read_json(&file)?;
+    match record.get_mut("plugins").map(Value::take) {
+        Some(plugins) if plugins.is_object() => Ok(plugins),
+        None if record.is_null() || record.as_object().is_some_and(|o| o.is_empty()) => {
+            Ok(Value::Null)
+        }
+        _ => anyhow::bail!(
+            "{} doesn't list plugins in a form seatwise knows",
+            file.display()
+        ),
+    }
+}
+
+/// Whether `id` is in what [`installed_plugins`] gave. One listed without any install isn't installed.
+fn is_installed(plugins: &Value, id: &str) -> bool {
+    match &plugins[id] {
+        Value::Null => false,
+        Value::Array(installs) => !installs.is_empty(),
+        _ => true,
+    }
+}
+
+/// Retired plugins this seat still has: enabled in settings.json, installed (by [`installed_plugins`]), or on disk.
+fn retired(seat: &Seat, settings: &Value, installed: &Value) -> Vec<(String, &'static str)> {
     RETIRED
         .into_iter()
         .map(|old| (format!("{old}@{MARKETPLACE}"), old))
         .filter(|(id, old)| {
             !settings["enabledPlugins"][id.as_str()].is_null()
-                || installed.contains(&format!("\"{id}\""))
+                || is_installed(installed, id)
                 || marketplace_dir(seat).join("plugins").join(old).exists()
         })
         .collect()
@@ -352,19 +383,25 @@ fn digest(text: &[u8]) -> String {
         .collect()
 }
 
-/// Whether `now`, what lies at `path`, is as seatwise wrote it: by the record, or, for the plugin's manifest, by being
-/// what is written today (`text`) with another version number. 0.21.1 and before kept no record.
+/// Whether `now`, what lies at `path`, is as seatwise wrote it: by the record, or, for a plugin's manifest without one,
+/// by being what is written today (`text`) with the number of an earlier version. 0.21.1 and before kept no record.
 fn ours(written: &BTreeMap<String, String>, path: &Path, now: &[u8], text: &str) -> bool {
-    if written.get(&path.display().to_string()) == Some(&digest(now)) {
-        return true;
+    if let Some(as_written) = written.get(&path.display().to_string()) {
+        return *as_written == digest(now);
     }
     if !path.ends_with(".claude-plugin/plugin.json") {
         return false;
     }
     let version = |v: &str| format!("\"version\": {}", json!(v));
+    let released = |v: &str| -> Option<[u32; 3]> {
+        let parts: Option<Vec<u32>> = v.split('.').map(|n| n.parse().ok()).collect();
+        parts?.try_into().ok()
+    };
     serde_json::from_slice::<Value>(now)
         .ok()
-        .and_then(|v| Some(version(v["version"].as_str()?)))
+        .and_then(|v| Some(v["version"].as_str()?.to_string()))
+        .filter(|v| released(v).is_some_and(|v| Some(v) < released(env!("CARGO_PKG_VERSION"))))
+        .map(|v| version(&v))
         .is_some_and(|then| {
             text.replacen(&version(env!("CARGO_PKG_VERSION")), &then, 1)
                 .as_bytes()
@@ -477,7 +514,7 @@ fn install_with(
     let settings = crate::settings::read(&crate::settings::file(seat))?;
     let mut notes: Vec<String> = Vec::new();
     // Plugins of earlier versions: uninstall, disable, delete.
-    let installed = read_json(&installed_file(seat))?.to_string();
+    let installed = installed_plugins(seat)?;
     for (id, old) in retired(seat, &settings, &installed) {
         let dir = marketplace_dir(seat).join("plugins").join(old);
         // What is in there now isn't known to be seatwise's alone. Kept whole, installed and enabled as it was.
@@ -485,10 +522,11 @@ fn install_with(
             done.kept.push(dir);
             continue;
         }
-        if installed.contains(&format!("\"{id}\""))
+        if is_installed(&installed, &id)
             && let Err(e) = claude(seat, &["plugin".into(), "uninstall".into(), id.clone()])
         {
-            notes.push(format!("{e:#}"));
+            notes.push(format!("the old plugin {id} stays: {e:#}"));
+            continue;
         }
         if dir.exists() {
             std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
@@ -576,9 +614,12 @@ pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
         let known = of_ours(&known[MARKETPLACE]);
         // By its name alone it could be someone else's plugin.
         if known || of_ours(&settings["extraKnownMarketplaces"][MARKETPLACE]) || root.exists() {
-            let installed = read_json(&installed_file(seat))?;
-            if !installed["plugins"][plugin_id()].is_null() {
-                claude(seat, &["plugin".into(), "uninstall".into(), plugin_id()])?;
+            let installed = installed_plugins(seat)?;
+            let old = RETIRED.map(|old| format!("{old}@{MARKETPLACE}"));
+            for id in std::iter::once(plugin_id()).chain(old) {
+                if is_installed(&installed, &id) {
+                    claude(seat, &["plugin".into(), "uninstall".into(), id])?;
+                }
             }
             if known {
                 let args = ["plugin", "marketplace", "remove", MARKETPLACE];
@@ -602,6 +643,9 @@ pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
             };
             if take("extraKnownMarketplaces", MARKETPLACE, &of_ours) || root.exists() {
                 take("enabledPlugins", &plugin_id(), &|_| true);
+                for old in RETIRED {
+                    take("enabledPlugins", &format!("{old}@{MARKETPLACE}"), &|_| true);
+                }
             }
             Ok(())
         })?;
@@ -625,7 +669,15 @@ pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
             paths::contract(&target(seat))
         ));
     }
-    notes.extend(kept.iter().chain(&legacy(seat)).map(|f| {
+    let old: Vec<PathBuf> = match seat.agent {
+        Agent::Claude => RETIRED
+            .iter()
+            .map(|old| root.join("plugins").join(old))
+            .filter(|d| d.exists())
+            .collect(),
+        Agent::Codex => Vec::new(),
+    };
+    notes.extend(kept.iter().chain(&legacy(seat)).chain(&old).map(|f| {
         format!(
             "kept: {}, which was edited or isn't known to be seatwise's; delete it if you don't need it",
             paths::contract(f)
@@ -799,7 +851,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(t.path().join("plugins")).unwrap();
         let installed = t.path().join("plugins/installed_plugins.json");
-        std::fs::write(&installed, "{\"plugins\": {\"b070nd@seatwise\": []}}").unwrap();
+        std::fs::write(&installed, "{\"plugins\": {\"b070nd@seatwise\": [{}]}}").unwrap();
         assert_eq!(state(&s, exe).retired, ["b070nd@seatwise"]);
 
         // A stand-in for `claude plugin ...` that records what it is asked, the way Claude Code does.
@@ -816,7 +868,7 @@ mod tests {
                 match args[1].as_str() {
                     "uninstall" => std::fs::write(&installed, "{\"plugins\": {}}")?,
                     "install" => {
-                        std::fs::write(&installed, "{\"plugins\": {\"seatwise@seatwise\": []}}")?
+                        std::fs::write(&installed, "{\"plugins\": {\"seatwise@seatwise\": [{}]}}")?
                     }
                     _ => {}
                 }
