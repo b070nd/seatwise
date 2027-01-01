@@ -23,6 +23,9 @@ pub(crate) enum Cmd {
         /// Start in the seat's home repo
         #[arg(long)]
         home: bool,
+        /// Only show what it would start, and whether it would: no session, and nothing is written
+        #[arg(long, conflicts_with = "handoff")]
+        dry_run: bool,
         /// The terminal side of a handoff (`seat handoff start` writes this)
         #[arg(long, hide = true)]
         handoff: Option<String>,
@@ -224,6 +227,16 @@ pub(crate) enum Cmd {
         /// A seat, or `all` for the global default (without it: every seat)
         seat: Option<String>,
         value: Option<String>,
+    },
+    /// How hard each seat is kept to its own folders and account: off (not checked), warn (asks first) or strict
+    /// (blocks). Sets the level and puts the guard hooks in, or takes them out. Without a level, show it
+    Guard {
+        /// A seat; without it, every seat that has no level of its own
+        #[arg(value_name = "SEAT|LEVEL")]
+        target: Option<String>,
+        /// The seat's level; `default` gives it the level for every seat again
+        #[arg(value_parser = ["off", "warn", "strict", "default"])]
+        level: Option<String>,
     },
     /// How far each seat's sessions may reach, kept in the agent's own sandbox: read (no writing outside temporary
     /// files), write (its folder and the temp folder only) or full (no sandbox); off leaves the agent's setting

@@ -23,7 +23,25 @@ pub struct RunOptions {
     pub mode: crate::start::Mode,
 }
 
-pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> Result<i32> {
+const FORCE_IGNORED: &str = "SEATWISE_FORCE is ignored here: it counts only when you type it in a terminal, not inside a session";
+
+/// Who starts where: the same for a start and for `--dry-run`.
+struct Chosen<'a> {
+    seat: &'a Seat,
+    cwd: PathBuf,
+    owner: Option<Owner<'a>>,
+    /// `claude --version` or `--help`: no session.
+    asks_about_itself: bool,
+    /// Such a question in a folder no seat owns.
+    probe_only: bool,
+}
+
+fn choose<'a>(
+    cfg: &'a Config,
+    seat_arg: &str,
+    opts: &RunOptions,
+    args: &[String],
+) -> Result<Chosen<'a>> {
     if opts.home {
         let seat = cfg
             .seat(seat_arg)
@@ -65,6 +83,33 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         };
         bail!("seat '{}' can't start: {why}", seat.name);
     }
+    Ok(Chosen {
+        seat,
+        cwd,
+        owner,
+        asks_about_itself,
+        probe_only,
+    })
+}
+
+/// The level a wrong account is held against: always worth a warning (the same email in two orgs makes /login land on the
+/// wrong one easily).
+fn account_level(level: Enforcement) -> Enforcement {
+    if level == Enforcement::Strict {
+        level
+    } else {
+        Enforcement::Warn
+    }
+}
+
+pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> Result<i32> {
+    let Chosen {
+        seat,
+        cwd,
+        owner,
+        asks_about_itself,
+        probe_only,
+    } = choose(cfg, seat_arg, opts, args)?;
     let args = &[crate::start::args(seat.agent, &opts.mode), args.to_vec()].concat();
 
     crate::runlog::line(&format!(
@@ -76,9 +121,7 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         probe_only
     ));
     if guard::force_ignored() {
-        note_line(
-            "SEATWISE_FORCE is ignored here: it counts only when you type it in a terminal, not inside a session",
-        );
+        note_line(FORCE_IGNORED);
     }
     if !guard::forced() && !probe_only {
         let level = cfg.enforcement_of(seat);
@@ -86,13 +129,7 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
             apply(level, guard::check_start(cfg, seat, &cwd))?;
         }
         // Only the state file counts here: an exported CLAUDE_CODE_ORGANIZATION_UUID belongs to whatever started us.
-        // A wrong org is always worth a warning (same email in two orgs makes /login land on the wrong one easily).
-        let org_level = if level == Enforcement::Strict {
-            level
-        } else {
-            Enforcement::Warn
-        };
-        apply(org_level, guard::check_account(seat, None))?;
+        apply(account_level(level), guard::check_account(seat, None))?;
     }
     // After the drift report, so a settings.json changed from outside is still reported. The same steps as a config
     // change and the desktop app; here a guarded seat without its hooks or a seat without its sandbox stops.
@@ -134,55 +171,15 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         cmd.env(k, v);
     }
     let resolved = crate::preset::resolve(cfg, seat, &cwd);
-    let mut session = json!({});
-    if resolved.preset.is_some() && resolved.apply == crate::config::Apply::Session {
-        session = resolved.settings.clone();
-    }
+    let mut in_session = resolved.apply == crate::config::Apply::Session;
     if let Some(change) = crate::preset::settle_project(cfg, seat, &cwd, &resolved)? {
         errln!("seat: {}", change.note(resolved.preset.as_deref()));
-        if matches!(change, crate::preset::Change::Taken { .. }) {
-            session = resolved.settings.clone();
-        }
+        in_session |= matches!(change, crate::preset::Change::Taken { .. });
     }
     if let Some(sources) = &resolved.sources {
         cmd.arg("--setting-sources").arg(sources.join(","));
     }
-    if owner == Some(Owner::Any) && seat.agent == Agent::Claude {
-        // From the shared start folder, the seat can work in its own folders without being asked.
-        let dirs: Vec<String> = cfg
-            .folders_of(&seat.name)
-            .into_iter()
-            .filter(|p| p.is_dir())
-            .map(|p| p.display().to_string())
-            .collect();
-        if !dirs.is_empty() {
-            crate::settings::merge(
-                &mut session,
-                &json!({ "permissions": { "additionalDirectories": dirs } }),
-            );
-        }
-    }
-    // The enforced compaction window beats project and local settings; a `--with` tier below wins for this session.
-    if let Some(t) = crate::compact::of(cfg, seat) {
-        crate::settings::merge(&mut session, &json!({ crate::compact::SETTING: t }));
-    }
-    for name in &opts.with {
-        if seat.agent != Agent::Claude {
-            bail!("session profiles are for Claude Code seats; Codex has its own `--profile`");
-        }
-        let profile = crate::plan::settings_of(cfg, name)
-            .with_context(|| format!("unknown profile '{name}'"))?;
-        crate::settings::merge(&mut session, &profile);
-    }
-    // The sandbox comes last, so neither a preset nor a profile loosens it, and beats project and local settings.
-    if seat.agent == Agent::Claude
-        && let Some(e) = crate::sandbox::of(cfg, seat)
-    {
-        crate::settings::add(
-            &mut session,
-            &crate::sandbox::claude_settings(cfg, seat, e.level),
-        );
-    }
+    let mut session = session_settings(cfg, seat, owner, &resolved, in_session, &opts.with)?;
     // Opt-in: every tool call of this session is written to the operation log. Presets never carry hooks, so it's
     // added here, to this session only.
     let logged = cfg.logs_operations(resolved.preset.as_deref())
@@ -278,6 +275,265 @@ pub fn run(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> 
         return Ok(code);
     }
     exec(cmd)
+}
+
+/// The settings of this session alone (`--settings`), before what seatwise's own hooks add. `in_session`: the folder's
+/// preset goes with it, not into the project.
+fn session_settings(
+    cfg: &Config,
+    seat: &Seat,
+    owner: Option<Owner<'_>>,
+    resolved: &crate::preset::Resolved,
+    in_session: bool,
+    with: &[String],
+) -> Result<serde_json::Value> {
+    let mut session = json!({});
+    if resolved.preset.is_some() && in_session {
+        session = resolved.settings.clone();
+    }
+    if owner == Some(Owner::Any) && seat.agent == Agent::Claude {
+        // From the shared start folder, the seat can work in its own folders without being asked.
+        let dirs: Vec<String> = cfg
+            .folders_of(&seat.name)
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .map(|p| p.display().to_string())
+            .collect();
+        if !dirs.is_empty() {
+            crate::settings::merge(
+                &mut session,
+                &json!({ "permissions": { "additionalDirectories": dirs } }),
+            );
+        }
+    }
+    // The enforced compaction window beats project and local settings; a `--with` tier below wins for this session.
+    if let Some(t) = crate::compact::of(cfg, seat) {
+        crate::settings::merge(&mut session, &json!({ crate::compact::SETTING: t }));
+    }
+    for name in with {
+        if seat.agent != Agent::Claude {
+            bail!("session profiles are for Claude Code seats; Codex has its own `--profile`");
+        }
+        let profile = crate::plan::settings_of(cfg, name)
+            .with_context(|| format!("unknown profile '{name}'"))?;
+        crate::settings::merge(&mut session, &profile);
+    }
+    // The sandbox comes last, so neither a preset nor a profile loosens it, and beats project and local settings.
+    if seat.agent == Agent::Claude
+        && let Some(e) = crate::sandbox::of(cfg, seat)
+    {
+        crate::settings::add(
+            &mut session,
+            &crate::sandbox::claude_settings(cfg, seat, e.level),
+        );
+    }
+    Ok(session)
+}
+
+/// What a start would do, for `seat run --dry-run`.
+pub struct StartPlan {
+    pub lines: Vec<String>,
+    /// Why it would not start.
+    pub refused: Option<anyhow::Error>,
+}
+
+/// Look at everything a start looks at, and write nothing. A step that fails only while it writes isn't foreseen.
+pub fn plan(cfg: &Config, seat_arg: &str, opts: &RunOptions, args: &[String]) -> Result<StartPlan> {
+    let c = choose(cfg, seat_arg, opts, args)?;
+    let mut out = StartPlan {
+        lines: Vec::new(),
+        refused: None,
+    };
+    // The first thing in the way is what a start would stop at.
+    if let Err(e) = look(cfg, &c, opts, args, &mut out) {
+        out.refused.get_or_insert(e);
+    }
+    out.lines
+        .push(format!("{:<9} nothing was started or changed", ""));
+    Ok(out)
+}
+
+fn look(
+    cfg: &Config,
+    c: &Chosen<'_>,
+    opts: &RunOptions,
+    args: &[String],
+    out: &mut StartPlan,
+) -> Result<()> {
+    use crate::claude::HookState;
+    let (seat, cwd) = (c.seat, &c.cwd);
+    let level = cfg.enforcement_of(seat);
+    let StartPlan { lines, refused } = out;
+    let mut say = |what: &str, text: String| lines.push(format!("{what:<9} {text}"));
+    let mut refuse = |e: anyhow::Error| {
+        refused.get_or_insert(e);
+    };
+
+    let why = match c.owner {
+        Some(Owner::Seat(s)) => format!("the folder belongs to seat '{s}'"),
+        Some(Owner::Any) => "a shared start folder".into(),
+        Some(Owner::Nobody) => "the folder is closed to every seat".into(),
+        None => "the folder belongs to no seat".into(),
+    };
+    say(
+        "seat",
+        format!("seat '{}' ({})", seat.name, seat.agent.as_str()),
+    );
+    say("folder", format!("{} ({why})", paths::contract(cwd)));
+    say(
+        "config",
+        match crate::start::home(seat) {
+            (var, Some(dir)) if seat.config_dir().is_dir() => format!("{var}={dir}"),
+            (var, Some(dir)) => format!("{var}={dir} (not there: the start makes it)"),
+            (_, None) => format!(
+                "{} (the agent's default)",
+                paths::contract(&seat.config_dir())
+            ),
+        },
+    );
+    say("guard", level.as_str().into());
+    if guard::force_ignored() {
+        say("", FORCE_IGNORED.into());
+    }
+    if guard::forced() {
+        say(
+            "",
+            "SEATWISE_FORCE: the folder and the account aren't checked".into(),
+        );
+    } else if !c.probe_only {
+        let start = if level == Enforcement::Off {
+            Ok(())
+        } else {
+            guard::check_start(cfg, seat, cwd)
+        };
+        for (level, check) in [
+            (level, start),
+            (account_level(level), guard::check_account(seat, None)),
+        ] {
+            match check {
+                Ok(()) => {}
+                Err(m) if level == Enforcement::Strict => {
+                    say("", format!("refused: {m}"));
+                    refuse(crate::error::UserError::from(m).into());
+                }
+                Err(m) => say("", format!("warning: {m}")),
+            }
+        }
+    }
+    if !c.probe_only {
+        let state = crate::claude::hook_state(cfg, seat, &std::env::current_exe()?);
+        let file = paths::contract(&seat.hooks_file());
+        match (state, level) {
+            (HookState::Current, Enforcement::Warn | Enforcement::Strict) => {
+                say("hooks", "in place".into());
+            }
+            (HookState::Missing, Enforcement::Off) => say("hooks", "none".into()),
+            (HookState::Missing, _) => {
+                say("hooks", format!("missing: the start puts them into {file}"));
+            }
+            (HookState::Stale, Enforcement::Warn | Enforcement::Strict) => {
+                say(
+                    "hooks",
+                    format!("out of date: the start renews them in {file}"),
+                );
+            }
+            (HookState::Unknown(e), level) => {
+                say("hooks", format!("can't be read: {e}"));
+                if level == Enforcement::Strict {
+                    refuse(anyhow::anyhow!(
+                        "seat '{}' is guarded, but its hooks can't be read or put back ({e})",
+                        seat.name
+                    ));
+                }
+            }
+            (_, Enforcement::Off) => {
+                say(
+                    "hooks",
+                    format!("left over: the start takes them out of {file}"),
+                );
+            }
+        }
+        let others = crate::wiring::of_others(seat)?;
+        if !others.is_empty() {
+            refuse(anyhow::anyhow!(
+                "seat '{}': its MCP server(s) {} work for another seat, or with another seatwise config or data folder",
+                seat.name,
+                others.join(", ")
+            ));
+        }
+    }
+    if crate::compact::of(cfg, seat).is_some()
+        && let Err(e) = crate::settings::read(&crate::settings::file(seat))
+    {
+        refuse(e.context(format!("seat '{}': compaction window not set", seat.name)));
+    }
+    {
+        use crate::sandbox::State;
+        let label = crate::sandbox::label(cfg, seat);
+        match crate::sandbox::state(cfg, seat) {
+            State::Current if crate::sandbox::of(cfg, seat).is_none() => {}
+            State::Current => say("sandbox", label),
+            State::Differs(_) => say(
+                "sandbox",
+                format!("{label} (the start writes it to the seat's settings)"),
+            ),
+            State::Leftover => say(
+                "sandbox",
+                "none any more: the start takes it back out of the seat's settings".into(),
+            ),
+            State::Unknown(why) => {
+                say("sandbox", format!("can't be told: {why}"));
+                refuse(anyhow::anyhow!(
+                    "seat '{}': sandbox not set, so not started: {why}",
+                    seat.name
+                ));
+            }
+        }
+    }
+    let resolved = crate::preset::resolve(cfg, seat, cwd);
+    let mut in_session = resolved.apply == crate::config::Apply::Session;
+    if seat.agent == Agent::Claude {
+        say(
+            "preset",
+            match (&resolved.preset, &resolved.note) {
+                (Some(p), _) => format!("{p} (apply: {})", resolved.apply.as_str()),
+                (None, Some(n)) => format!("none ({n})"),
+                (None, None) => "none".into(),
+            },
+        );
+        let (note, taken) = crate::preset::would_settle(seat, cwd, &resolved)?;
+        in_session |= taken;
+        if let Some(note) = note {
+            say("", note);
+        }
+    }
+    let names = crate::vault::session_names(cfg, &seat.name)?;
+    if !names.is_empty() {
+        say(
+            "vault",
+            format!(
+                "{} in its environment, where a value is set",
+                names.join(", ")
+            ),
+        );
+    }
+    let session = session_settings(cfg, seat, c.owner, &resolved, in_session, &opts.with)?;
+    let mut line = vec![agent_binary(seat.agent)?.display().to_string()];
+    if let Some(sources) = &resolved.sources {
+        line.extend(["--setting-sources".into(), sources.join(",")]);
+    }
+    if session.as_object().is_some_and(|o| !o.is_empty()) {
+        line.extend(["--settings".into(), session.to_string()]);
+    }
+    line.extend(crate::start::args(seat.agent, &opts.mode));
+    line.extend(args.iter().cloned());
+    let line: Vec<String> = line.iter().map(|a| crate::quote::typed(a)).collect();
+    say("runs", line.join(" "));
+    say(
+        "",
+        "seatwise can add hooks and advice of its own to that (operation log, comments, start check)".into(),
+    );
+    Ok(())
 }
 
 /// Run the agent as a child, and give back its exit code (128 + the signal for one that was killed).

@@ -7,7 +7,7 @@ body:
       value: |
         Describe the problem you want to solve before the solution. Do not paste org UUIDs, emails, tokens or private folder names.
 
-        seatwise stays generic: a feature should work for any set of seats, not one particular setup. Some things are left out on purpose (see "What seatwise leaves out, on purpose" in the README).
+        seatwise stays generic: a feature should work for any set of seats, not one particular setup. Some things are left out on purpose (see "What seatwise leaves out, on purpose" in docs/limits.md).
 
   - type: textarea
     id: problem

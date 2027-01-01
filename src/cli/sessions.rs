@@ -7,20 +7,36 @@ pub(super) fn run(cmd: Cmd, exe: PathBuf) -> Result<i32> {
         Cmd::Run {
             with,
             home,
+            dry_run,
             handoff,
             seat,
-            args,
-        } => launch::run(
-            &Config::load()?,
-            &seat,
-            &launch::RunOptions {
+            mut args,
+        } => {
+            // Right after the seat too, as with `claude-<seat> --dry-run`: passed on, it would reach the agent. Later it
+            // may be a subcommand's own.
+            let first = args.first().is_some_and(|a| a == "--dry-run");
+            if first {
+                args.remove(0);
+            }
+            let opts = launch::RunOptions {
                 with,
                 home,
                 handoff,
                 ..Default::default()
-            },
-            &args,
-        ),
+            };
+            let cfg = Config::load()?;
+            if dry_run || first {
+                let plan = launch::plan(&cfg, &seat, &opts, &args)?;
+                for line in &plan.lines {
+                    outln!("{line}");
+                }
+                return match plan.refused {
+                    Some(e) => Err(e),
+                    None => Ok(0),
+                };
+            }
+            launch::run(&cfg, &seat, &opts, &args)
+        }
         Cmd::Handoff(cmd) => {
             run_handoff(cmd, &exe)?;
             Ok(0)

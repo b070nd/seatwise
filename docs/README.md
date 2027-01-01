@@ -2,7 +2,7 @@
 
 [← back to the README](../README.md)
 
-Start with the [README](../README.md) for what seatwise is and a two-minute setup. These pages go deeper.
+Start with the [README](../README.md) for what seatwise is and a first setup. These pages go deeper.
 
 | Page | Read it when you want to... |
 |---|---|

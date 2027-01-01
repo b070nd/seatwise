@@ -312,7 +312,7 @@ pub fn propose(found: &[Found]) -> String {
          version = 1\n\n\
          # Isolation between seats: \"warn\" (recommended) tells you and asks before a session touches another\n\
          # seat's folders; \"strict\" blocks it; \"off\" only picks the seat by folder. Hooks are installed on the\n\
-         # next start (or `seat install-hooks`).\n\
+         # next start. Change it with `seat guard <level>`.\n\
          enforcement = \"warn\"\n",
     );
     // An agent's default folder next to named ones is usually left over from before seats: proposed commented out.

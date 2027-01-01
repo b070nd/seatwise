@@ -367,6 +367,34 @@ pub fn settle_project(
     undo(&root, &record, &w)
 }
 
+/// What a start in `cwd` would do with the project's settings, without doing it: one line, and whether another config's
+/// preset there keeps this one out.
+pub fn would_settle(
+    seat: &Seat,
+    cwd: &Path,
+    resolved: &Resolved,
+) -> Result<(Option<String>, bool)> {
+    if seat.agent != Agent::Claude {
+        return Ok((None, false));
+    }
+    let root = project_root(cwd);
+    let file = crate::settings::local_file(&root);
+    let old: Option<Written> = crate::store::read_json(&record_file(&root))?;
+    let wanted = resolved.preset.is_some() && resolved.apply == Apply::Project;
+    let others = old.as_ref().is_some_and(Written::of_another);
+    let at = paths::contract(&file);
+    if wanted && !others && !contained(&crate::settings::read(&file)?, &resolved.settings) {
+        return Ok((Some(format!("the start writes the preset to {at}")), false));
+    }
+    if !wanted && !others && old.is_some() {
+        return Ok((
+            Some(format!("a preset written to {at} before may be taken back")),
+            false,
+        ));
+    }
+    Ok((None, wanted && others))
+}
+
 /// Take a preset out of a project's settings, then off the record. The caller holds the record's lock.
 fn undo(root: &Path, record: &Path, w: &Written) -> Result<Option<Change>> {
     let path = crate::settings::local_file(root);

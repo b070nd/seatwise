@@ -1473,6 +1473,33 @@ pub fn session_env(
     seat: &str,
     cwd: &std::path::Path,
 ) -> Result<Vec<(String, String)>> {
+    check_steering(cfg, seat)?;
+    let mut env = Vec::new();
+    for (n, e) in of_seat(cfg, seat) {
+        if exported(e)
+            && let Some(v) = value_for(cfg, n, seat, Some(cwd))?
+        {
+            env.push((n.to_string(), v));
+        }
+    }
+    Ok(env)
+}
+
+/// The names of what [`session_env`] may add: no value is looked up, so some may have none.
+pub fn session_names<'a>(cfg: &'a Config, seat: &str) -> Result<Vec<&'a str>> {
+    check_steering(cfg, seat)?;
+    Ok(of_seat(cfg, seat)
+        .into_iter()
+        .filter(|(_, e)| exported(e))
+        .map(|(n, _)| n)
+        .collect())
+}
+
+fn exported(e: &Entry) -> bool {
+    e.export && e.kind != Kind::Connector
+}
+
+fn check_steering(cfg: &Config, seat: &str) -> Result<()> {
     if let Some(n) = steering(cfg, seat).first() {
         bail!(
             UserError::new(format!(
@@ -1484,16 +1511,7 @@ pub fn session_env(
             ))
         );
     }
-    let mut env = Vec::new();
-    for (n, e) in of_seat(cfg, seat) {
-        if e.export
-            && e.kind != Kind::Connector
-            && let Some(v) = value_for(cfg, n, seat, Some(cwd))?
-        {
-            env.push((n.to_string(), v));
-        }
-    }
-    Ok(env)
+    Ok(())
 }
 
 /// The seat a connector or header helper is started for: the one named, and the environment must not say otherwise

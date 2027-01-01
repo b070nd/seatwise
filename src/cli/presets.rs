@@ -1,6 +1,8 @@
 //! What a session runs with: profiles, presets, folder groups and settings.
 
 use super::*;
+use seatwise::claude::HookState;
+use seatwise::config::Enforcement;
 
 pub(super) fn run(cmd: Cmd) -> Result<i32> {
     match cmd {
@@ -16,6 +18,7 @@ pub(super) fn run(cmd: Cmd) -> Result<i32> {
         }
         Cmd::Compact { seat, value } => compact_cmd(seat, value),
         Cmd::Sandbox { seat, level } => sandbox_cmd(seat, level),
+        Cmd::Guard { target, level } => guard_cmd(target, level),
         Cmd::Profile { seat, name, usage } => {
             let cfg = Config::load()?;
             let seat = cfg.seat_named(&seat)?;
@@ -686,6 +689,125 @@ pub(crate) fn compact_cmd(seat: Option<String>, value: Option<String>) -> Result
             Ok(0)
         }
     }
+}
+
+/// A guard level by its name.
+pub(crate) fn guard_level(name: &str) -> Option<Enforcement> {
+    [Enforcement::Off, Enforcement::Warn, Enforcement::Strict]
+        .into_iter()
+        .find(|l| l.as_str() == name)
+}
+
+/// `seat guard [seat] [level]`.
+fn guard_cmd(target: Option<String>, level: Option<String>) -> Result<i32> {
+    use seatwise::error::UserError;
+    let cfg = Config::load()?;
+    let exe = std::env::current_exe()?;
+    let name_it = || {
+        UserError::new("name the seat that gets the level for every seat again")
+            .resolution("seat guard <seat> default")
+    };
+    // One argument is a level or a seat.
+    let (seat, level) = match (target, level) {
+        (Some(t), None) if guard_level(&t).is_some() => {
+            if cfg.seat(&t).is_some() {
+                bail!(
+                    UserError::new(format!("'{t}' is a level and one of your seats")).resolution(
+                        format!(
+                            "For every seat: seat guard all {t}. For that one: seat guard {t} <level>"
+                        )
+                    )
+                );
+            }
+            (None, Some(t))
+        }
+        (Some(t), None) if t == "default" && cfg.seat(&t).is_none() => bail!(name_it()),
+        (seat, level) => (seat.filter(|s| s != "all"), level),
+    };
+    let seat = seat
+        .map(|s| cfg.seat_named(&s).map(|s| s.name.clone()))
+        .transpose()?;
+    let Some(level) = level else {
+        for s in &cfg.seats {
+            if seat.as_ref().is_none_or(|name| *name == s.name) {
+                outln!("{}", guard_line(&cfg, s, &exe));
+            }
+        }
+        outln!();
+        outln!("off      folders only pick the seat; nothing is checked");
+        outln!(
+            "warn     asks you before a session touches another seat's files (Codex can't ask: it blocks)"
+        );
+        outln!(
+            "strict   blocks that, and a start in another seat's folder or on the wrong account"
+        );
+        outln!("set it with `seat guard <level>` or `seat guard <seat> <level>`");
+        return Ok(0);
+    };
+    let wanted = guard_level(&level);
+    let cfg = write_config(|file| {
+        let value = wanted.map(|l| l.as_str().into());
+        match &seat {
+            Some(name) => file.set_seat_value(name, "enforcement", value)?,
+            None if wanted.is_none() => bail!(name_it()),
+            None => file.set(&[], "enforcement", value)?,
+        }
+        file.config()
+    })?;
+    let mut open = Vec::new();
+    for s in &cfg.seats {
+        if seat.as_ref().is_some_and(|name| *name != s.name) {
+            continue;
+        }
+        let now = cfg.enforcement_of(s);
+        let own = if seat.is_none() && s.enforcement.is_some() {
+            format!(
+                " (its own level; `seat guard {} default` gives it the one for every seat)",
+                s.name
+            )
+        } else {
+            String::new()
+        };
+        outln!("seat '{}': {}{own}", s.name, now.as_str());
+        // Looked at again: a level in the config guards nothing by itself.
+        if now != Enforcement::Off && claude::hook_state(&cfg, s, &exe) != HookState::Current {
+            open.push(format!(
+                "seat '{}' ({})",
+                s.name,
+                seatwise::paths::contract(&s.hooks_file())
+            ));
+        }
+    }
+    if !open.is_empty() {
+        bail!(
+            UserError::new(format!(
+                "the level is set, but not guarded yet, since the hooks couldn't be put in: {}",
+                open.join(", ")
+            ))
+            .resolution("Repair the file, then: seat install-hooks")
+        );
+    }
+    outln!("restart the sessions that are running, so that they have it too");
+    Ok(0)
+}
+
+/// A seat's guard level, and whether its hooks fit it.
+fn guard_line(cfg: &Config, s: &Seat, exe: &std::path::Path) -> String {
+    let level = cfg.enforcement_of(s);
+    let hooks = match (claude::hook_state(cfg, s, exe), level) {
+        (HookState::Unknown(why), _) => format!("whether its hooks are in can't be read: {why}"),
+        (HookState::Missing, Enforcement::Off) => "no hooks".into(),
+        (_, Enforcement::Off) => "hooks still there; `seat install-hooks` takes them out".into(),
+        (HookState::Current, _) => "hooks in place".into(),
+        (HookState::Missing, _) => "hooks missing; the next start puts them in".into(),
+        (HookState::Stale, _) => "hooks out of date; the next start renews them".into(),
+    };
+    let own = if s.enforcement.is_some() {
+        ", its own level"
+    } else {
+        ""
+    };
+    format!("{:<8} {:<8} {hooks}{own}", s.name, level.as_str())
 }
 
 /// `seat sandbox [seat] [level]`.

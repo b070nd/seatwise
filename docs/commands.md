@@ -23,7 +23,7 @@ How every command reads its arguments:
 | [Set up seats](#set-up-seats) | `init`, `add`, `login`, `pin`, `config-path`, `enable`, `disable`, `remove`, `clean` |
 | [Give folders to seats](#give-folders-to-seats) | `link`, `unlink`, `owner`, `import projects` |
 | [Start sessions](#start-sessions) | `run`, `session`, `sessions`, `shell-init`, `command`, `shim`, `completions` |
-| [Turn on isolation](#turn-on-isolation) | `install-hooks`, `sandbox`, `log`, `doctor` |
+| [Turn on isolation](#turn-on-isolation) | `guard`, `install-hooks`, `sandbox`, `log`, `doctor` |
 | [See what's going on](#see-whats-going-on) | `sumup`, `list`, `show`, `projects`, `ps`, `explain`, `check`, `usage`, `statusline` |
 | [Plans, usage and compaction](#plans-usage-and-compaction) | `profile`, `compact`, `run --with` |
 | [Share skills and agents](#share-skills-and-agents) | `share`, `skills`, `home` |
@@ -182,6 +182,7 @@ seat unlink --missing
 |---|---|
 | `seat run <seat\|auto> [args]...` | Starts Claude Code (or Codex) on a seat, in the current folder. Everything after the seat goes to the agent unchanged. `auto` picks the seat that owns the folder |
 | `seat run --with <profile> <seat>` | Adds a usage profile for this one session (repeatable), passed as `--settings` |
+| `seat run --dry-run <seat\|auto> [args]...` | Shows what would start, and starts nothing: the seat and why, what the guard says, whether the hooks, sandbox and preset are in place, and the command line. Nothing is written, except seatwise's own run log when it ends with an error. It ends with the exit code the start would (3 when refused), as far as that can be told without writing. `auto` asks you for the seat where a start would. Also right after the seat: `claude-acme --dry-run` |
 | `seat run --home <seat>` | Starts in the seat's home repo |
 | `keep_awake = false` (config) | Every session seatwise starts keeps the Mac from idle sleep while it runs (`caffeinate -i`), as the desktop app does for its own sessions, so a long turn in a terminal isn't cut off. On by default; this turns it off |
 | `claude-<seat>` / `claude-<alias>` | The same as `seat run <seat>`, defined by `seat shell-init`. Codex seats get `codex-<seat>`, and on macOS the desktop app gets `claude-desktop-<seat>` |
@@ -310,7 +311,16 @@ then copies nothing until it is fixed or removed. Run it in your own terminal: f
 
 ## Turn on isolation
 
-Isolation is off until you choose a level, globally or per seat:
+Isolation is off until you choose a level, for every seat or for one (`seat init` proposes `warn`):
+
+```sh
+seat guard                  # each seat's level, and whether its hooks are in place
+seat guard warn             # every seat that has no level of its own
+seat guard acme strict      # this seat
+seat guard acme default     # the level for every seat again
+```
+
+In the config that is:
 
 ```toml
 enforcement = "warn"        # every seat
@@ -330,6 +340,7 @@ A seat signed into the wrong org always gets a warning, and under `strict` it is
 
 | Command | What it does |
 |---|---|
+| `seat guard [seat] [off\|warn\|strict\|default]` | Shows or sets the level, and puts the hooks in or takes them out. It looks at the hooks again afterwards: if a seat's couldn't be put in, it names the file and exits with 1. Setting it is for a person, not a session; showing it is for anyone |
 | `seat install-hooks [seats]...` | Installs or refreshes the guard hooks in each seat's `settings.json`, or removes them where enforcement is off. Every config change made through seatwise (the TUI, `seat team sync`, any command that writes the config) does the same for each seat; a seat whose settings file can't be read is said and left alone. `seat run` also puts missing hooks back on a guarded seat, and a `strict` seat that can't get them doesn't start |
 | `seat log [-n N] [--operations]` | What the hooks blocked or warned about lately (20 events by default), and where the run logs are. `--operations` shows the end of the operation log instead (see `log_operations`) |
 | `seat doctor [--fix]` | Everything that weakens isolation or stops a seat from working; `--fix` installs or removes hooks and the shim |

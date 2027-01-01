@@ -43,6 +43,10 @@ fn change(cmd: &Cmd) -> Option<&'static str> {
             "changing which seat owns a folder"
         }
         Cmd::Enable { .. } | Cmd::Disable { .. } => "turning something on or off",
+        Cmd::Guard { level: Some(_), .. } => "setting the guard",
+        Cmd::Guard {
+            target: Some(t), ..
+        } if guard_level(t).is_some() => "setting the guard",
         Cmd::InstallHooks { .. } | Cmd::Doctor { fix: true, .. } => "changing the guard hooks",
         Cmd::Init { print: false, .. }
         | Cmd::Add { .. }
@@ -169,6 +173,7 @@ pub(crate) fn run(cmd: Cmd) -> Result<i32> {
         c @ (Cmd::Profile { .. }
         | Cmd::Compact { .. }
         | Cmd::Sandbox { .. }
+        | Cmd::Guard { .. }
         | Cmd::Explain { .. }
         | Cmd::Preset(_)
         | Cmd::Settings(_)

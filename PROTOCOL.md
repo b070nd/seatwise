@@ -121,7 +121,7 @@ states, who moves it, and how it gets out of each one.
 | Pause | file present or absent; damaged counts as paused | `board` |
 | Request | pending → approved or denied → settled into config | `team`, `intent` |
 | Handoff | open → working ⇄ idle → done or closed; stopped when the process is gone. Codex: open → done or stopped, recorded by the `seat run` waiting on it | `handoff` |
-| Guard | off, warn or strict | `config`, `guard` |
+| Guard | off, warn or strict, for every seat or one; `seat guard` sets it and then looks whether the hooks are in | `config`, `guard`, `cli::presets` |
 | Hooks | missing, current, stale, or unknown while the settings file can't be read | `claude`, `settings` |
 | Team and connector wiring | current, missing, stale, extra, taken (the seat's own under that name, `seatwise` included) headerless (seatwise can't give Codex the headers), held (out of date, but an update would lose or show what a person added) or yours (a plain address without a grant that a person added to: left, and off the record). Ours is what reads as recorded, or as only seatwise writes it; an update changes only our fields. Compared once more right before each change. A Codex start refuses while tools that work for another seat or setup are on in it, whoever put them there, or when its file can't be read | `wiring` |
 | Sandbox level | current, differs, leftover or unknown; taken back, the values it replaced return unless changed since (Codex too: what was written is on record). A record by a seat's name alone (0.21.1 and before) isn't used: what it wrote stays, and `seat sandbox <seat> off` says so | `sandbox`, `settings::own`, `kept` |
@@ -186,6 +186,10 @@ Open as of 2027-01-01. Remove a line only with the fix and its test.
 - Kuayle as the task store is tested against a fake server built from its OpenAPI document (v0.2.40), not a live
   instance; two seats claiming one issue at the same moment are kept apart by the local lock only, so seats on two
   computers can both claim it.
+- `seat run --dry-run` shares the choice of the seat and the session's settings with the start, and looks at the rest. A
+  step that fails only while it writes (shared files, the settings snapshot, wiring) isn't foreseen.
+- A command an agent writes as one long text (a here-document with apostrophes and slashes in it) can be refused by the
+  guard for a path that isn't one. Seen on 2027-01-01.
 - A session's claim takes the parent of its team tool server for the agent. Not yet seen in a live Claude Code or
   Codex session, the desktop app included.
 - `folders::git_link` checks that a `.git` is a plain file before reading it, but a `.git` swapped for a named pipe

@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `seat uninstall` takes seatwise off a computer, after showing what that is and asking. What it put into your seats'
   folders, your projects and the system comes out, its stored secrets are deleted, and its records and config go to the
   trash. Your logins, chats and projects stay. `--dry-run` only shows it.
+- `seat guard [seat] [off|warn|strict|default]` shows or sets how strict the guard is, without editing the config, and
+  says when a seat's hooks couldn't be put in.
+- `seat run --dry-run <seat|auto>` shows what would start and whether it would, and starts and changes nothing.
+  `claude-<seat> --dry-run` does the same.
+
+### Changed
+
+- The README is shorter and leads through a first hour. What it no longer says is in `docs/`.
 
 ### Fixed
 

@@ -13,10 +13,10 @@ seat link globex ~/code/globex
 git clone https://git.example.com/globex/api.git ~/code/globex/api
 ```
 
-Then add `enforcement = "strict"` to the globex seat in the config:
+Then make that seat strict, and start:
 
 ```sh
-seat install-hooks globex
+seat guard globex strict
 cd ~/code/globex/api && claude-globex
 ```
 

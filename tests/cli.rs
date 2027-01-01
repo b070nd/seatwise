@@ -18363,3 +18363,248 @@ fn uninstall_says_that_linked_files_stay() {
     assert!(real.exists() && dotfile.exists());
     assert!(e.config.symlink_metadata().is_err(), "{t}");
 }
+
+#[test]
+fn guard_shows_and_sets_the_level_and_puts_the_hooks_in() {
+    let e = setup_with("# mine\nenforcement = \"off\"");
+    let run = |args: &[&str]| ok(&e.seat("", args).output().unwrap());
+    let hooked = |seat: &str| {
+        let file = e.home.join(format!(".seat-{seat}/settings.json"));
+        file.exists() && read(&file).contains(&format!("hook tool {seat}"))
+    };
+    let t = run(&["guard"]);
+    assert!(
+        t.contains("off") && t.contains("strict") && t.contains("seat guard"),
+        "{t}"
+    );
+
+    // One seat.
+    let t = run(&["guard", "alpha", "strict"]);
+    assert!(t.contains("seat 'a': strict"), "{t}");
+    assert!(hooked("a") && !hooked("b"));
+    // Every seat: one with a level of its own keeps it, and that is said.
+    let t = run(&["guard", "warn"]);
+    assert!(
+        t.contains("seat 'b': warn") && t.contains("seat 'a': strict"),
+        "{t}"
+    );
+    assert!(
+        t.contains("its own") && t.contains("seat guard a default"),
+        "{t}"
+    );
+    assert!(hooked("a") && hooked("b"));
+    let c = read(&e.config);
+    assert!(
+        c.contains("# mine") && c.contains("enforcement = \"warn\""),
+        "{c}"
+    );
+    // Back to everybody's.
+    let t = run(&["guard", "a", "default"]);
+    assert!(t.contains("seat 'a': warn"), "{t}");
+    assert!(!read(&e.config).contains("strict"));
+    let t = run(&["guard", "off"]);
+    assert!(
+        t.contains("seat 'a': off") && !hooked("a") && !hooked("b"),
+        "{t}"
+    );
+
+    for (args, code) in [
+        (&["guard", "loud"][..], 4),
+        (&["guard", "a", "loud"], 2),
+        (&["guard", "default"], 1),
+    ] {
+        let out = e.seat("", args).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {}", text(&out));
+    }
+}
+
+#[test]
+fn guard_is_set_by_a_person_and_shown_to_anyone() {
+    let e = setup_with("enforcement = \"strict\"");
+    let was = read(&e.config);
+    let inside = |args: &[&str]| e.seat("", args).env("CLAUDECODE", "1").output().unwrap();
+    for args in [
+        &["guard", "off"][..],
+        &["guard", "a", "off"],
+        &["guard", "a", "default"],
+    ] {
+        let out = inside(args);
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {}", text(&out));
+    }
+    assert_eq!(read(&e.config), was);
+    ok(&inside(&["guard"]));
+    ok(&inside(&["guard", "a"]));
+}
+
+#[test]
+fn guard_fails_where_the_hooks_cant_be_put_in() {
+    let e = setup_with("enforcement = \"off\"");
+    fs::write(e.home.join(".seat-b/settings.json"), "{ damaged").unwrap();
+    let out = e.seat("", &["guard", "strict"]).output().unwrap();
+    let t = text(&out);
+    assert!(
+        !out.status.success() && t.contains("seat 'b'") && t.contains("not guarded"),
+        "{t}"
+    );
+    assert!(
+        read(&e.home.join(".seat-a/settings.json")).contains("hook tool a"),
+        "{t}"
+    );
+    let t = text(&e.seat("", &["guard"]).output().unwrap());
+    assert!(
+        t.lines()
+            .any(|l| l.starts_with("b ") && l.contains("can't be read")),
+        "{t}"
+    );
+}
+
+#[test]
+fn run_dry_run_shows_the_start_and_changes_nothing() {
+    let e = setup_with(
+        "enforcement = \"strict\"\ntrack = [\"settings.json\"]\n\
+         [preset.fast.settings]\neffortLevel = \"low\"\n\
+         [[group]]\nname = \"g\"\npaths = [\"~/proj-a\"]\npreset = \"fast\"",
+    );
+    sign_in(&e.home.join(".seat-a"));
+    let all = || tree_of(&e.home, &["data/logs"]);
+    let was = all();
+    let started = |t: &str| t.contains("SEAT=");
+    for args in [
+        &["run", "--dry-run", "a", "--model", "opus"][..],
+        &["run", "a", "--dry-run", "--model", "opus"],
+        &["run", "--dry-run", "auto", "--model", "opus"],
+    ] {
+        let t = ok(&e.seat("proj-a", args).output().unwrap());
+        for said in [
+            "seat 'a'",
+            ".seat-a",
+            "strict",
+            "fast",
+            "effortLevel",
+            "--model opus",
+        ] {
+            assert!(t.contains(said), "{args:?}: {said}: {t}");
+        }
+        // Not in yet: the start puts them in.
+        assert!(t.contains("hooks") && t.contains("missing"), "{t}");
+        assert!(!started(&t) && !t.contains("--dry-run"), "{t}");
+        assert!(all() == was, "{args:?}: {t}");
+    }
+    // What it shows is what the start gets.
+    let real = ok(&e
+        .seat("proj-a", &["run", "a", "--model", "opus"])
+        .output()
+        .unwrap());
+    assert!(
+        started(&real) && real.contains("effortLevel") && real.contains("opus"),
+        "{real}"
+    );
+    let t = ok(&e
+        .seat("proj-a", &["run", "--dry-run", "a"])
+        .output()
+        .unwrap());
+    assert!(!t.contains("missing"), "{t}");
+    // A subcommand's own --dry-run stays the agent's.
+    let t = text(
+        &e.seat("proj-a", &["run", "a", "project", "--dry-run"])
+            .output()
+            .unwrap(),
+    );
+    assert!(started(&t), "{t}");
+}
+
+#[test]
+fn run_dry_run_answers_as_the_start_would() {
+    let e = setup_with("enforcement = \"strict\"");
+    for (dir, args) in [
+        ("proj-b", &["a"][..]),
+        ("proj-b", &["--with", "nothing-like-it", "b"]),
+        ("closed", &["auto"]),
+        ("", &["nobody"]),
+    ] {
+        let real = e.seat(dir, &[&["run"], args].concat()).output().unwrap();
+        let dry = e
+            .seat(dir, &[&["run", "--dry-run"], args].concat())
+            .output()
+            .unwrap();
+        assert!(!real.status.success(), "{dir} {args:?}: {}", text(&real));
+        assert_eq!(
+            dry.status.code(),
+            real.status.code(),
+            "{dir} {args:?}: {}",
+            text(&dry)
+        );
+    }
+    // A file that can't be read: a strict start would stop there too.
+    let file = e.home.join(".seat-a/settings.json");
+    fs::write(&file, "{ damaged").unwrap();
+    for dry in [&["run", "a"][..], &["run", "--dry-run", "a"]] {
+        let out = e.seat("proj-a", dry).output().unwrap();
+        assert!(
+            !out.status.success() && !text(&out).contains("SEAT="),
+            "{}",
+            text(&out)
+        );
+    }
+    assert_eq!(read(&file), "{ damaged");
+}
+
+#[test]
+fn run_dry_run_names_exported_secrets_and_never_shows_them() {
+    let e = secret_env();
+    let c = read(&e.config).replace("[vault.TOKEN]", "[vault.TOKEN]\nexport = true");
+    fs::write(&e.config, c).unwrap();
+    set_secret(&e, &["TOKEN"], "hush-hush");
+    let t = ok(&e
+        .seat("proj-a", &["run", "--dry-run", "a"])
+        .output()
+        .unwrap());
+    assert!(t.contains("TOKEN") && !t.contains("hush-hush"), "{t}");
+}
+
+#[test]
+fn run_dry_run_foresees_what_the_start_sets_up_and_where_it_stops() {
+    // A compaction window that can't be written stops a start, also where the guard only warns.
+    let e = setup_with("enforcement = \"warn\"\ncompact = \"300000\"");
+    fs::write(e.home.join(".seat-a/settings.json"), "{ damaged").unwrap();
+    for args in [&["run", "a"][..], &["run", "--dry-run", "a"]] {
+        let out = e.seat("proj-a", args).output().unwrap();
+        let t = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {t}");
+        assert!(!t.contains("SEAT="), "{t}");
+    }
+
+    // A config folder that isn't there, and a variable that doesn't count here.
+    let e = setup_with("enforcement = \"off\"");
+    fs::remove_dir_all(e.home.join(".seat-a")).unwrap();
+    let out = e
+        .seat("proj-a", &["run", "--dry-run", "a"])
+        .env("SEATWISE_FORCE", "1")
+        .output()
+        .unwrap();
+    let t = ok(&out);
+    assert!(t.contains("the start makes it"), "{t}");
+    assert!(text(&out).contains("SEATWISE_FORCE is ignored"), "{t}");
+    assert!(!e.home.join(".seat-a").exists());
+
+    // A sandbox that was set and is out of the config again.
+    let e = setup_with("enforcement = \"off\"");
+    ok(&e.seat("", &["sandbox", "a", "write"]).output().unwrap());
+    let c = read(&e.config);
+    let without: Vec<&str> = c.lines().filter(|l| !l.contains("sandbox =")).collect();
+    assert_ne!(without.len(), c.lines().count(), "{c}");
+    fs::write(&e.config, without.join("\n")).unwrap();
+    let was = read(&e.home.join(".seat-a/settings.json"));
+    let t = ok(&e
+        .seat("proj-a", &["run", "--dry-run", "a"])
+        .output()
+        .unwrap());
+    assert!(t.contains("sandbox") && t.contains("takes it back"), "{t}");
+    assert_eq!(read(&e.home.join(".seat-a/settings.json")), was);
+
+    let out = e
+        .seat("proj-a", &["run", "--dry-run", "--handoff", "x", "a"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+}
