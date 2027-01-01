@@ -921,11 +921,11 @@ fn may_run(path: &Path, file: &std::fs::Metadata) -> bool {
         0 => false,
         0o111 => true,
         // Some may and some may not. Whether we do depends on user, group and access lists: the system knows.
-        _ => Command::new("test")
-            .arg("-x")
+        _ => Command::new("/bin/sh")
+            .args(["-c", "test -x \"$1\"", "sh"])
             .arg(path)
             .status()
-            .map_or(true, |s| s.success()),
+            .is_ok_and(|s| s.success()),
     }
 }
 

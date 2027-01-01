@@ -268,7 +268,10 @@ pub fn state(seat: &Seat, exe: &Path) -> State {
             let settings = known(read_json(&seat.hooks_file()));
             let installed = known(installed_plugins(seat));
             let markets = known(read_json(&markets_file(seat)));
-            let taken = taken(seat, &settings, &markets);
+            let taken = taken(seat, &settings, &markets).unwrap_or_else(|e| {
+                unreadable.get_or_insert(format!("{e:#}"));
+                None
+            });
             let off = taken.is_none() && off(&settings);
             // By their names alone these could be the other marketplace's.
             let ours = taken.is_none();
@@ -308,40 +311,60 @@ fn markets_file(seat: &Seat) -> PathBuf {
 }
 
 /// Where a marketplace of seatwise's name leads that isn't seatwise's, if the settings or Claude Code's own list have
-/// one.
-fn taken(seat: &Seat, settings: &Value, markets: &Value) -> Option<String> {
-    [&settings["extraKnownMarketplaces"], markets]
-        .into_iter()
-        .map(|list| &list[MARKETPLACE])
-        .filter(|entry| !entry.is_null())
-        .map(|entry| &entry["source"])
-        .find(|source| {
-            let folder = source["path"].as_str().map(Path::new);
-            !(source["source"] == "directory" && folder.is_some_and(|f| written_by_us(seat, f)))
-        })
-        .map(|source| {
-            // An address can have a login in it.
-            let at = source["path"].as_str().or(source["repo"].as_str());
-            at.unwrap_or("another address").to_string()
-        })
+/// one, or one lies where seatwise's would.
+fn taken(seat: &Seat, settings: &Value, markets: &Value) -> Result<Option<String>> {
+    for list in [&settings["extraKnownMarketplaces"], markets] {
+        let entry = &list[MARKETPLACE];
+        if entry.is_null() {
+            continue;
+        }
+        let source = &entry["source"];
+        if source["source"] == "directory"
+            && let Some(folder) = source["path"].as_str()
+            && written_by_us(seat, Path::new(folder))?
+        {
+            continue;
+        }
+        // An address can have a login in it.
+        let at = source["path"].as_str().or(source["repo"].as_str());
+        return Ok(Some(at.unwrap_or("another address").to_string()));
+    }
+    let own = marketplace_dir(seat);
+    Ok((!written_by_us(seat, &own)?).then(|| own.display().to_string()))
 }
 
 /// Whether a marketplace's folder is this seat's, or known to be one seatwise wrote: the seat's folder was moved, or its
-/// settings copied from another seat. That it is called like one says nothing.
-fn written_by_us(seat: &Seat, folder: &Path) -> bool {
-    if crate::folders::key_string(folder) == crate::folders::key_string(&marketplace_dir(seat)) {
-        return true;
+/// settings copied from another seat. What lies there now comes first; the place and the record only count where nothing
+/// does. That it is called like one says nothing.
+fn written_by_us(seat: &Seat, folder: &Path) -> Result<bool> {
+    let own =
+        crate::folders::key_string(folder) == crate::folders::key_string(&marketplace_dir(seat));
+    let now = read_json(&marketplace_file(folder))?;
+    if own {
+        return Ok(now.is_null() || is_marketplace(&now));
     }
     if folder.file_name().is_none_or(|n| n != PLUGINS_DIR) {
-        return false;
+        return Ok(false);
     }
-    let on_record = || {
-        crate::store::read_json::<BTreeMap<String, String>>(&record())
-            .ok()
-            .flatten()
-            .is_some_and(|files| files.keys().any(|f| Path::new(f).starts_with(folder)))
-    };
-    read_json(&marketplace_file(folder)).is_ok_and(|m| m == marketplace()) || on_record()
+    if !now.is_null() {
+        return Ok(now == marketplace());
+    }
+    let written: BTreeMap<String, String> = crate::store::read_json(&record())?.unwrap_or_default();
+    Ok(written.keys().any(|f| Path::new(f).starts_with(folder)))
+}
+
+/// Whether a manifest in the seat's own folder is still seatwise's, also when someone edited it: its name, its owner and
+/// its plugin.
+fn is_marketplace(manifest: &Value) -> bool {
+    manifest["name"] == MARKETPLACE
+        && manifest["owner"]["name"] == "seatwise"
+        && manifest["plugins"].as_array().is_some_and(|all| {
+            [PLUGIN, RETIRED[0]].iter().any(|name| {
+                let source = format!("./plugins/{name}");
+                all.iter()
+                    .any(|p| p["name"] == *name && p["source"] == source)
+            })
+        })
 }
 
 fn taken_by(at: &str) -> String {
@@ -362,7 +385,7 @@ fn installed_plugins(seat: &Seat) -> Result<Value> {
         Some(plugins)
             if plugins.as_object().is_some_and(|all| {
                 let ours = |id: &String| id.ends_with(&format!("@{MARKETPLACE}"));
-                let install = |v: &Value| v.as_object().is_some_and(|o| !o.is_empty());
+                let install = |v: &Value| v["scope"].is_string() || v["installPath"].is_string();
                 let known = |v: &Value| {
                     v.is_null()
                         || install(v)
@@ -383,12 +406,14 @@ fn installed_plugins(seat: &Seat) -> Result<Value> {
     }
 }
 
-/// Whether `id` is in what [`installed_plugins`] gave. One listed without any install isn't installed.
+/// Whether `id` is in what [`installed_plugins`] gave, for the seat wherever it works. One that is there for a project
+/// only isn't. Older records name no scope.
 fn is_installed(plugins: &Value, id: &str) -> bool {
+    let everywhere = |v: &Value| v["scope"].is_null() || v["scope"] == "user";
     match &plugins[id] {
         Value::Null => false,
-        Value::Array(installs) => !installs.is_empty(),
-        _ => true,
+        Value::Array(installs) => installs.iter().any(everywhere),
+        install => everywhere(install),
     }
 }
 
@@ -580,7 +605,7 @@ pub fn turn_on(cfg: &Config, seat: &Seat) -> Result<()> {
     let settings = crate::settings::read(&crate::settings::file(seat))?;
     if seat.agent != Agent::Claude
         || !off(&settings)
-        || taken(seat, &settings, &read_json(&markets_file(seat))?).is_some()
+        || taken(seat, &settings, &read_json(&markets_file(seat))?)?.is_some()
     {
         return Ok(());
     }
@@ -609,7 +634,7 @@ fn install_with(
 ) -> Result<Installed> {
     if seat.agent == Agent::Claude {
         let settings = crate::settings::read(&crate::settings::file(seat))?;
-        if let Some(at) = taken(seat, &settings, &read_json(&markets_file(seat))?) {
+        if let Some(at) = taken(seat, &settings, &read_json(&markets_file(seat))?)? {
             anyhow::bail!(
                 crate::error::UserError::new(format!("seat '{}': {}", seat.name, taken_by(&at)))
                     .resolution(format!(
@@ -753,9 +778,22 @@ pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
         let markets = read_json(&markets_file(seat))?;
         let known = of_ours(&markets[MARKETPLACE]);
         let listed = of_ours(&settings["extraKnownMarketplaces"][MARKETPLACE]);
-        let theirs = taken(seat, &settings, &markets);
+        let theirs = match taken(seat, &settings, &markets) {
+            Ok(at) => at,
+            Err(e) => {
+                notes.push(format!(
+                    "kept: the seat's plugin marketplace '{MARKETPLACE}' and its plugins, since whose it is isn't \
+                     known: {e:#}"
+                ));
+                return Ok(notes);
+            }
+        };
         if let Some(at) = &theirs {
             notes.push(format!("kept: {}, and its plugins", taken_by(at)));
+            // Where seatwise's would be: everything in there is part of it.
+            if !written_by_us(seat, &root)? {
+                return Ok(notes);
+            }
         } else {
             let sure = known || listed || root.exists();
             let installed = match installed_plugins(seat) {
@@ -791,6 +829,18 @@ pub fn remove(cfg: &Config, seat: &Seat, exe: &Path) -> Result<Vec<String>> {
                             .into()
                     },
                 )?;
+            }
+            // For a project: with the marketplace Claude Code takes these out too.
+            let left = installed_plugins(seat).unwrap_or_default();
+            if sure
+                && left[plugin_id()]
+                    .as_array()
+                    .is_some_and(|all| !all.is_empty())
+            {
+                notes.push(format!(
+                    "kept: the plugin {}, where it was installed for a project",
+                    plugin_id()
+                ));
             }
         }
         // What is left of it when Claude Code never registered the plugin.

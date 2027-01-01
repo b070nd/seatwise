@@ -109,12 +109,31 @@ fn real_main() -> ExitCode {
                 }
                 (true, _) => {
                     all.as_object_mut().map(|o| o.remove(what));
+                    // Its plugins go along, whatever they were installed for.
+                    let file = dir.join("installed_plugins.json");
+                    let list = std::fs::read(&file)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+                    if let Some(mut list) = list {
+                        if let Some(o) = list["plugins"].as_object_mut() {
+                            o.retain(|id, _| !id.ends_with(&format!("@{what}")));
+                        }
+                        #[allow(clippy::disallowed_methods)] // the fake agent's own files
+                        let _ = std::fs::write(&file, list.to_string());
+                    }
                 }
-                (false, "install") => {
-                    all["plugins"][&argv[3]] = serde_json::json!([{"scope": "user"}]);
-                }
-                (false, _) => {
-                    all["plugins"].as_object_mut().map(|o| o.remove(&argv[3]));
+                (false, verb) => {
+                    let mut installs = all["plugins"][&argv[3]].as_array().cloned();
+                    let installs = installs.get_or_insert_default();
+                    installs.retain(|i| i["scope"] != "user");
+                    if verb == "install" {
+                        installs.push(serde_json::json!({"scope": "user"}));
+                    }
+                    if !installs.is_empty() {
+                        all["plugins"][&argv[3]] = installs.clone().into();
+                    } else if let Some(o) = all["plugins"].as_object_mut() {
+                        o.remove(&argv[3]);
+                    }
                 }
             }
             let _ = std::fs::create_dir_all(&dir);

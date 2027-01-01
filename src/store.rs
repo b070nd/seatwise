@@ -152,16 +152,8 @@ fn new_file(path: &Path, data: &[u8], private: bool) -> Result<bool> {
 /// Give the file `from` the name `to` as well, unless that is taken (false).
 pub fn put_new(from: &Path, to: &Path) -> std::io::Result<bool> {
     // A link, unlike a rename, refuses an existing file. Where there are no hard links, a new file does too.
-    let copied = || -> std::io::Result<()> {
-        let mut new = fs::File::create_new(to)?;
-        let copy = fs::File::open(from).and_then(|mut f| std::io::copy(&mut f, &mut new));
-        if copy.is_err() {
-            let _ = fs::remove_file(to);
-        }
-        copy.map(|_| ())
-    };
     let done = match fs::hard_link(from, to) {
-        Err(e) if e.kind() != ErrorKind::AlreadyExists => copied(),
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => copy_new(from, to),
         r => r,
     };
     match done {
@@ -169,6 +161,24 @@ pub fn put_new(from: &Path, to: &Path) -> std::io::Result<bool> {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+/// Copy `from` to a file that isn't there yet, for no one else to read than `from` is.
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut old = fs::File::open(from)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(old.metadata()?.permissions().mode() & 0o777);
+    }
+    let mut new = options.open(to)?;
+    let copy = std::io::copy(&mut old, &mut new);
+    if copy.is_err() {
+        let _ = fs::remove_file(to);
+    }
+    copy.map(|_| ())
 }
 
 /// A name of its own next to `path` for the file while it is written.
@@ -316,6 +326,24 @@ mod tests {
         assert!(!write_new(&file, "again").unwrap());
         assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
         assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1);
+    }
+
+    /// What [`put_new`] does on a drive without hard links.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_stays_private_when_it_is_copied() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let (from, to) = (t.path().join("from"), t.path().join("to"));
+        write_private(&from, "secret").unwrap();
+        copy_new(&from, &to).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "secret");
+        assert_eq!(
+            fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let taken = copy_new(&from, &to).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
     }
 
     #[test]

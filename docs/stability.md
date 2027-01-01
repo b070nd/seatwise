@@ -42,7 +42,8 @@ where there is a config already, changes nothing and is a 0. Two things are extr
 said and the exit code stays 0. They are the skills `seat add` puts in, and the pin after `seat login`.
 
 **What `seat uninstall` and `seat remove` leave.** Your account folders with their logins, chats and settings, your
-projects, and what lies in seatwise's data folder and isn't known to be its own. `seat remove --purge` is the exception:
+projects, and what lies in seatwise's data folder, or directly in one of its folders there, and isn't known to be its own.
+It doesn't look deeper than that. `seat remove --purge` is the exception:
 it deletes the seat's account folder and desktop app data, as its preview shows them, with everything in them, the
 desktop app's scratch workspaces included. It never deletes an agent's default folder, and it refuses when something that
 stays is inside: another seat's folder, a project in the config, seatwise's own files.
@@ -94,11 +95,11 @@ What a person, or the real program, has shown beyond that:
 
 | Part | Seen | If it changes in Claude Code |
 |---|---|---|
-| A session runs in its seat's folder, signed in | before each release, on macOS (0.23.2: 2027-01-01) | a session can be on the wrong account |
+| A session runs in its seat's folder, signed in | before each release, on macOS (0.23.3: 2027-01-01) | a session can be on the wrong account |
 | The guard refuses a file of another seat's folder, and an agent started past it | in the same sessions | mistakes aren't caught |
 | Its other checks | partly; each that hasn't been says so in [Good to know](limits.md) | some mistakes aren't caught |
 | A login that has ended, or is for another organization | in tests only | `seat list` can call it fine; `seat check --login` asks Claude Code |
-| The plugin with the skills, and `seat uninstall` | the real Claude Code in a temporary folder, 2027-01-01; not on a setup in use | the skills are missing, or an entry stays |
+| The plugin with the skills, and `seat uninstall` | the real Claude Code in a temporary folder, 2027-01-01; not on a setup in use, nor with a real background job | the skills are missing, or an entry stays |
 | The vault in the macOS keychain | by hand, 2026-12-31; not with a locked keychain | not affected |
 | The desktop app on a seat | it opened with the hooks in place, 2026-12-31; not the hooks at work | the app may open on another account |
 | Updating Claude Code with `seat update` | with stand-ins for the installers only | an update isn't made, or isn't noticed |

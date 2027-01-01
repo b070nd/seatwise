@@ -219,7 +219,9 @@ impl Plan {
             sentinel::Job::Here => out.push("  the sentinel's background job stops".into()),
             sentinel::Job::Elsewhere => {
                 out.push(
-                    "  kept: the sentinel's background job, which runs for another config".into(),
+                    "  kept: the sentinel's background job, which isn't known to be this config's (another config may \
+                     have set it up). `seat sentinel uninstall` stops it"
+                        .into(),
                 );
             }
         }

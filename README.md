@@ -65,9 +65,11 @@ A seat is named after its folder: `~/.claude-work` becomes `work`, and `~/.claud
 account, becomes `default`. If you have both, look at the proposal: it can leave `default` out as an old one, with a `#`
 in front. The examples here use `work` and `personal`, so put your own names in.
 
-**Add what is missing**, two commands for each account that `seat list` doesn't show:
+**Add what is missing**, two commands for each account that `seat list` doesn't show. On a new computer that is both:
 
 ```sh
+seat add work
+seat login work
 seat add personal
 seat login personal
 ```

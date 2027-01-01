@@ -756,6 +756,22 @@ fn lines(findings: &[Finding]) -> String {
     findings.iter().map(|f| f.line() + "\n").collect()
 }
 
+/// Whether a text is a report as [`lines`] makes it: each finding has a line of its own, and then what to do.
+pub fn is_report(text: &str) -> bool {
+    let mut lines = text.lines();
+    let rule = lines
+        .next()
+        .map(|l| l.strip_prefix('[').and_then(|l| l.split_once("] ")));
+    match rule {
+        None => true,
+        Some(None) => false,
+        Some(Some((rule, _))) => {
+            rule.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                && lines.next().is_some_and(|l| l.starts_with("    → "))
+        }
+    }
+}
+
 /// A run of every seat: its findings are the whole report.
 fn save_report(findings: &[Finding]) {
     let Ok(_lock) = crate::store::lock(&report_file()) else {
@@ -947,11 +963,22 @@ pub fn same_ignore(a: &str, b: &str) -> bool {
 // ---- scheduler ----------------------------------------------------------------------------------------------
 
 const LABEL: &str = "io.github.seatwise.sentinel";
+const TASK: &str = "seatwise-sentinel";
+const TIMER: &str = "seatwise-sentinel.timer";
 
 /// What `seat sentinel install` writes and runs, so `--dry-run` can show it.
 pub struct Schedule {
     pub files: Vec<(PathBuf, String)>,
     pub commands: Vec<Vec<String>>,
+}
+
+/// How the job's definition gives a variable, whole.
+fn setting(k: &str, v: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("    <key>{}</key><string>{}</string>\n", xml(k), xml(v))
+    } else {
+        format!("Environment={}\n", quote::systemd(&format!("{k}={v}")))
+    }
 }
 
 fn xml(s: &str) -> String {
@@ -968,10 +995,7 @@ pub fn schedule(cfg: &Config, exe: &Path) -> Result<Schedule> {
         let plist = home
             .join("Library/LaunchAgents")
             .join(format!("{LABEL}.plist"));
-        let env: String = paths::chosen()
-            .iter()
-            .map(|(k, v)| format!("    <key>{}</key><string>{}</string>\n", xml(k), xml(v)))
-            .collect();
+        let env: String = paths::chosen().iter().map(|(k, v)| setting(k, v)).collect();
         let text = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -1020,17 +1044,14 @@ pub fn schedule(cfg: &Config, exe: &Path) -> Result<Schedule> {
                 "/MO".into(),
                 mo.to_string(),
                 "/TN".into(),
-                "seatwise-sentinel".into(),
+                TASK.into(),
                 "/TR".into(),
                 format!("{} sentinel --notify --quiet", quote::cmd(&exe_s)),
             ]],
         });
     }
     let dir = home.join(".config/systemd/user");
-    let env: String = paths::chosen()
-        .iter()
-        .map(|(k, v)| format!("Environment={}\n", quote::systemd(&format!("{k}={v}"))))
-        .collect();
+    let env: String = paths::chosen().iter().map(|(k, v)| setting(k, v)).collect();
     Ok(Schedule {
         files: vec![
             (
@@ -1041,7 +1062,7 @@ pub fn schedule(cfg: &Config, exe: &Path) -> Result<Schedule> {
                 ),
             ),
             (
-                dir.join("seatwise-sentinel.timer"),
+                dir.join(TIMER),
                 format!(
                     "[Unit]\nDescription=seatwise sentinel every {}\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec={secs}s\n\n[Install]\nWantedBy=timers.target\n",
                     cfg.sentinel.interval
@@ -1055,7 +1076,7 @@ pub fn schedule(cfg: &Config, exe: &Path) -> Result<Schedule> {
                 "--user".into(),
                 "enable".into(),
                 "--now".into(),
-                "seatwise-sentinel.timer".into(),
+                TIMER.into(),
             ],
         ],
     })
@@ -1086,7 +1107,7 @@ pub fn unschedule() -> Schedule {
                 "/Delete".into(),
                 "/F".into(),
                 "/TN".into(),
-                "seatwise-sentinel".into(),
+                TASK.into(),
             ]],
         };
     }
@@ -1097,11 +1118,11 @@ pub fn unschedule() -> Schedule {
             "--user".into(),
             "disable".into(),
             "--now".into(),
-            "seatwise-sentinel.timer".into(),
+            TIMER.into(),
         ]],
         files: vec![
             (dir.join("seatwise-sentinel.service"), String::new()),
-            (dir.join("seatwise-sentinel.timer"), String::new()),
+            (dir.join(TIMER), String::new()),
         ],
     }
 }
@@ -1111,39 +1132,76 @@ pub fn unschedule() -> Schedule {
 pub enum Job {
     None,
     Here,
-    /// It runs for another config or data folder.
+    /// It isn't known to run for this config and data folder.
     Elsewhere,
 }
 
 pub fn job() -> Result<Job> {
-    let s = unschedule();
+    let here = paths::chosen();
     if cfg!(windows) {
-        let there = std::process::Command::new("schtasks")
-            .args(["/Query", "/TN", "seatwise-sentinel"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .context("running schtasks")?
-            .success();
-        return Ok(if there { Job::Here } else { Job::None });
+        // It can't say which config it runs for, so it runs for the usual one, whoever set it up.
+        return Ok(match (there()?, here.is_empty()) {
+            (false, _) => Job::None,
+            (true, true) => Job::Here,
+            (true, false) => Job::Elsewhere,
+        });
     }
     let mut text = String::new();
-    for (file, _) in &s.files {
+    for (file, _) in &unschedule().files {
         text.push_str(&crate::store::read_text(file)?.unwrap_or_default());
     }
     if text.is_empty() {
         return Ok(Job::None);
     }
-    let here = paths::chosen();
-    let elsewhere = ["SEATWISE_CONFIG", "SEATWISE_DATA"].iter().any(|k| {
-        match here.iter().find(|(h, _)| h == k) {
-            None => text.contains(k),
-            Some((_, v)) => ![xml(v), quote::systemd(&format!("{k}={v}"))]
-                .iter()
-                .any(|said| text.contains(said)),
+    // One value can start like another, so each is compared with all that belongs to it.
+    let same = ["SEATWISE_HOME", "SEATWISE_CONFIG", "SEATWISE_DATA"]
+        .iter()
+        .all(|k| match here.iter().find(|(h, _)| h == k) {
+            None => !text.contains(k),
+            Some((_, v)) => text.contains(&setting(k, v)) && text.matches(k).count() == 1,
+        });
+    Ok(if same { Job::Here } else { Job::Elsewhere })
+}
+
+/// Whether the system has the job, by asking it. An answer that says neither is an error.
+fn there() -> Result<bool> {
+    let ask = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .with_context(|| format!("whether the job is there isn't known: running {program}"))
+    };
+    if cfg!(target_os = "macos") {
+        let o = ask("launchctl", &["print", &format!("gui/{}/{LABEL}", uid())])?;
+        return match o.status.code() {
+            Some(0) => Ok(true),
+            // No such job, and nobody is logged in for it to run for.
+            Some(113 | 112) => Ok(false),
+            _ => anyhow::bail!("whether the job is there isn't known: `launchctl print` failed"),
+        };
+    }
+    if cfg!(windows) {
+        if ask("schtasks", &["/Query", "/TN", TASK])?.status.success() {
+            return Ok(true);
         }
-    });
-    Ok(if elsewhere { Job::Elsewhere } else { Job::Here })
+        // That fails for any reason, and says which in the computer's language. The list of all tasks tells.
+        let all = ask("schtasks", &["/Query", "/FO", "CSV", "/NH"])?.stdout;
+        anyhow::ensure!(
+            !all.is_empty(),
+            "whether the job is there isn't known: `schtasks /Query` lists nothing"
+        );
+        return Ok(String::from_utf8_lossy(&all).contains(&format!("\"\\{TASK}\"")));
+    }
+    let show = ["--user", "show", "-p", "ActiveState", "-p", "UnitFileState"];
+    let o = ask("systemctl", &[&show[..], &[TIMER]].concat())?;
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    let value = |k: &str| said.lines().find_map(|l| l.strip_prefix(k));
+    match value("ActiveState=") {
+        Some(active) if o.status.success() => Ok(!["inactive", "failed"].contains(&active)
+            || value("UnitFileState=").is_some_and(|s| s.starts_with("enabled"))),
+        _ => anyhow::bail!("whether the job is there isn't known: `systemctl --user show` failed"),
+    }
 }
 
 fn uid() -> String {
@@ -1156,27 +1214,67 @@ fn uid() -> String {
         .unwrap_or_else(|| "501".into())
 }
 
+fn command(argv: &[String]) -> Result<()> {
+    let done = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|st| st.success());
+    anyhow::ensure!(done, "`{}` failed", argv.join(" "));
+    Ok(())
+}
+
 /// Write the files and run the commands, or run them and remove the files. The first command of an install (unloading
-/// an old job) may fail; the rest may not.
+/// an old job) may fail; the rest may not. The files of a job that isn't seen to be gone stay: the system finds the job
+/// to stop by them.
 pub fn carry_out(s: &Schedule, install: bool) -> Result<()> {
-    for (path, text) in s.files.iter().filter(|_| install) {
-        std::fs::create_dir_all(path.parent().expect("has parent"))?;
-        crate::store::write(path, text)?;
-    }
-    for (i, argv) in s.commands.iter().enumerate() {
-        let ok = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|st| st.success());
-        let may_fail = (install && i == 0 && s.commands.len() > 1) || !install;
-        if !ok && !may_fail {
-            anyhow::bail!("`{}` failed", argv.join(" "));
+    if install {
+        for (path, text) in &s.files {
+            std::fs::create_dir_all(path.parent().expect("has parent"))?;
+            crate::store::write(path, text)?;
         }
+        for (i, argv) in s.commands.iter().enumerate() {
+            let ran = command(argv);
+            if i > 0 || s.commands.len() == 1 {
+                ran?;
+            }
+        }
+        return Ok(());
     }
-    // Last: the system finds the job to stop by its file.
-    for (path, _) in s.files.iter().filter(|_| !install) {
+    let ran = s.commands.iter().try_for_each(|argv| command(argv));
+    let gone = || {
+        // It can take a moment to end.
+        for _ in 0..20 {
+            if !there()? {
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Ok(false)
+    };
+    crate::launch::confirm(ran, gone, || {
+        format!(
+            "`{}` ended well, and the job is still there",
+            s.commands[0].join(" ")
+        )
+    })
+    .map_err(|e| {
+        let files: Vec<String> = s
+            .files
+            .iter()
+            .filter(|(f, _)| f.exists())
+            .map(|(f, _)| paths::contract(f))
+            .collect();
+        match files.is_empty() {
+            true => e,
+            false => anyhow::anyhow!(
+                "{e:#}. If you know that it doesn't run, delete {} yourself and do this again",
+                files.join(" and ")
+            ),
+        }
+    })?;
+    for (path, _) in &s.files {
         match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(e).with_context(|| format!("removing {}", path.display()));

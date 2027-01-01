@@ -773,6 +773,25 @@ fn start_note(id: u32) -> PathBuf {
         .join(format!("start-{id}.txt"))
 }
 
+/// Whether a text is what [`on_start`] gives to keep: what a session runs with, a seat's summary or single checks.
+pub fn is_note(text: &str) -> bool {
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or_default();
+    if let Some(seat) = first.strip_prefix("seat ") {
+        return !seat.contains(' ')
+            || seat.contains(" · ")
+            || lines.next().is_some_and(|l| l.starts_with("project  "));
+    }
+    let mut words = first.split_whitespace();
+    let status = words.next().unwrap_or_default();
+    let kind = words.next().unwrap_or_default().trim_end_matches(':');
+    first.starts_with("what a session here runs with is unknown: ")
+        || [Status::Ok, Status::Warn, Status::Fail, Status::Skipped]
+            .iter()
+            .any(|s| s.as_str() == status)
+            && CheckKind::ALL.iter().any(|k| k.as_str() == kind)
+}
+
 /// Keep what a start's check said for the session to show, under this process's id (the session's, once the agent
 /// replaces it). Notes a day old that no session took are cleared on the way.
 pub fn keep_for_session(lines: &[String]) -> Option<u32> {

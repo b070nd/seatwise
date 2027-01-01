@@ -95,13 +95,12 @@ fn file_name(folder: Option<&str>, name: &str) -> bool {
         }
         "preset" => hex(between("", ".json"), 32),
         "prompts" => hex(between("", ".md"), 16),
-        // `last` and `.secrets.json.tmp` are from 0.16.5 and before.
+        // `last` is from 0.16.5 and before.
         "sentinel" => ["checked.json", "last", "report.txt"].contains(&name),
         "sessions" => name == "moved.json",
         "team" => name == "quickstart.json",
         "term" => digits(between("seat-", ".command")),
         "vault" => [
-            ".secrets.json.tmp",
             "index.json",
             "keychain.json",
             "owners.json",
@@ -114,52 +113,94 @@ fn file_name(folder: Option<&str>, name: &str) -> bool {
     }
 }
 
-/// Whether the file at `path`, of a name [`file_name`] knows, reads like what seatwise writes under it. One that can't be
-/// read doesn't.
-fn reads_like_it(folder: Option<&str>, name: &str, path: &Path) -> bool {
-    let Ok(Some(bytes)) = crate::store::read(path) else {
-        return false;
-    };
-    let json = || serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
-    let has = |key: &str| json().get(key).is_some();
-    let all = |fits: fn(&Value) -> bool| json().as_object().is_some_and(|o| o.values().all(fits));
+/// Whether what a file of a name [`file_name`] knows holds reads like what seatwise writes under it.
+fn reads_like_it(folder: Option<&str>, name: &str, bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let json = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
+    let has = |key: &str| json.get(key).is_some();
+    let all = |fits: fn(&Value) -> bool| json.as_object().is_some_and(|o| o.values().all(fits));
+    let each = |fits: fn(&Value) -> bool| json.as_array().is_some_and(|a| a.iter().all(fits));
+    let logged = || crate::runlog::first_message(&text);
     match (folder, name) {
         (None, "doctor.json") => has("stamp"),
-        (None, "upgrade.json") => json() == Value::Bool(true),
+        (None, "upgrade.json") => json == Value::Bool(true),
         // Files, and the digest of each.
         (None, _) => all(|v| v.as_str().is_some_and(|d| hex(d, 64))),
-        (Some("bin"), _) => String::from_utf8_lossy(&bytes).contains("seatwise shim"),
-        (Some("check"), n) => n.ends_with(".txt") || all(|v| v.get("stamp").is_some()),
+        (Some("bin"), _) => text.contains("seatwise shim"),
+        (Some("check"), n) if n.ends_with(".txt") => crate::check::is_note(&text),
+        (Some("check"), _) => all(|v| v.get("stamp").is_some()),
         (Some("comments"), _) => bytes.is_empty(),
         (Some("compact"), _) => has("file"),
-        (Some("desktop"), _) => json().is_object(),
+        // By name alone up to 0.21.1.
+        (Some("desktop"), _) => each(|v| v.is_string() || v.get("config").is_some()),
         (Some("desktop-login"), _) => has("data"),
-        (Some("locks"), _) => false,
+        (Some("logs"), n) if n.starts_with("operations") => {
+            logged().is_some_and(|m| m.starts_with("seat="))
+        }
+        (Some("logs"), n) if n.starts_with("hooks") => logged().is_some_and(|m| {
+            ["warn ", "block ", "handoff ", "desktop login "]
+                .iter()
+                .any(|kind| m.starts_with(kind))
+        }),
+        (Some("logs"), _) => logged().is_some(),
         (Some("preset"), _) => has("from"),
+        // Called after its content.
+        (Some("prompts"), n) => crate::store::digest(bytes).get(..16) == n.strip_suffix(".md"),
         (Some("sandbox"), _) => has("level"),
         (Some("sentinel"), "checked.json") => all(Value::is_u64),
-        (Some("sentinel"), "last") => digits(String::from_utf8_lossy(&bytes).trim()),
-        (Some("sessions"), _) => json().is_array(),
-        (Some("team"), _) => json().is_object(),
+        (Some("sentinel"), "last") => digits(text.trim()),
+        (Some("sentinel"), _) => crate::sentinel::is_report(&text),
+        (Some("sessions"), _) => each(|v| v.get("id").is_some() && v.get("to").is_some()),
+        (Some("team"), _) => has("schema") && has("added"),
+        (Some("term"), _) => text.starts_with("#!/bin/sh\nrm -f "),
         (Some("usage"), _) => has("at"),
-        // Cut short, it can hold half of one.
-        (Some("vault"), ".secrets.json.tmp") => true,
-        (Some("vault"), _) => !json().is_null(),
-        _ => true,
+        (Some("vault"), "index.json") => each(Value::is_string),
+        (Some("vault"), "keychain.json") => json
+            .as_str()
+            .is_some_and(|s| s.starts_with("seatwise-vault")),
+        (Some("vault"), "owners.json") => all(|v| v.get("rev").is_some()),
+        (Some("vault"), "pulled.json") => all(|v| v.get("digest").is_some()),
+        (Some("vault"), "secrets.json") => all(Value::is_string),
+        // A list in an unreleased version.
+        (Some("vault"), "without.json") => all(Value::is_array) || each(Value::is_string),
+        _ => false,
     }
 }
 
+/// [`reads_like_it`] for a file a write was killed on, which can end anywhere.
+fn starts_like_it(folder: Option<&str>, name: &str, bytes: &[u8]) -> bool {
+    let cut = || {
+        name.ends_with(".json")
+            && matches!(bytes.first(), Some(b'{' | b'['))
+            && serde_json::from_slice::<Value>(bytes).is_err_and(|e| e.is_eof())
+    };
+    bytes.is_empty() || cut() || reads_like_it(folder, name, bytes)
+}
+
+/// Whether the file is known to be seatwise's. One that can't be read isn't.
 fn is_file_of_ours(folder: Option<&str>, name: &str, path: &Path) -> Result<bool> {
-    // Finder's.
-    if name == ".DS_Store" || unfinished(name).is_some_and(|n| file_name(folder, n)) {
-        return Ok(true);
-    }
     if let Some(of) = name.strip_suffix(".lock") {
         // Nothing is ever written into a lock file.
         let known = file_name(folder, of) || (folder.is_none() && FOLDERS.contains(&of));
         return Ok(known && path.metadata()?.len() == 0);
     }
-    Ok(file_name(folder, name) && reads_like_it(folder, name, path))
+    let of = match (folder, name) {
+        // From 0.16.5 and before.
+        (Some("vault"), ".secrets.json.tmp") => Some("secrets.json"),
+        _ => unfinished(name).filter(|n| file_name(folder, n)),
+    };
+    let finder = name == ".DS_Store";
+    if !finder && of.is_none() && !file_name(folder, name) {
+        return Ok(false);
+    }
+    let Ok(Some(bytes)) = crate::store::read(path) else {
+        return Ok(false);
+    };
+    Ok(match of {
+        _ if finder => bytes.starts_with(b"\0\0\0\x01Bud1"),
+        Some(of) => starts_like_it(folder, of, &bytes),
+        None => reads_like_it(folder, name, &bytes),
+    })
 }
 
 /// Whether the folder `name` in seatwise's folder `folder` is seatwise's. Copies of a seat's files are kept by its name

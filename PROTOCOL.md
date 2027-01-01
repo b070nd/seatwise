@@ -112,7 +112,8 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
    the old one and keeps the lock, and only the renaming is left.
 21. **Does the evidence fit only ours?** A folder called `seatwise-plugins`, a manifest of version 0.20.999 (there was
    none), a person's `doctor.json` and a tool server with our name and other arguments all passed for seatwise's. Ask
-   what somebody else's would look like, and test with that.
+   what somebody else's would look like, and test with that. Test ours with what the writer really writes: a test with an
+   `x` in every log hid that any text passed for one, and that a list of ours was expected to be an object.
 
 ### How to look when nobody says where
 
@@ -175,7 +176,8 @@ states, who moves it, and how it gets out of each one.
 | Uninstall | shown → every seat's folder, the project presets and the sentinel's job cleaned (a failure stops here, with the config and the records in place, and running it again goes on) → secrets deleted → the config's copies to the trash → data folder, whose record tells them → config, last; what the trash refuses stops it there. The data folder stays while another config has records in it, or while something lies in it, or directly in a folder of seatwise's there, that isn't known by name and content (`records::strangers`) | `uninstall`, `records`, `remove::detach` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
 | Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install --replace-edited` writes over the third | `skills` |
-| Skills plugin | not there → files written → listed in the settings → registered with Claude Code (if not: `seat skills install` fails, and the next session registers it) → out of both, seen to be gone. Turned off by the person: stays off until `seat skills install`. The marketplace's name taken by another, which is any that doesn't lead to a folder seatwise wrote: nothing is written or removed, and it is named | `skills` |
+| Sentinel's job | none → files written → known to the system → stopped → seen to be gone → its files deleted. Not seen to be gone: its files stay, and it exits with 1. It is this config's when its definition names exactly this config and data folder; any other is left by `seat uninstall` and named | `sentinel::job`, `sentinel::carry_out` |
+| Skills plugin | not there → files written → listed in the settings → registered with Claude Code for the user, not only for a project (if not: `seat skills install` fails, and the next session registers it) → out of both, seen to be gone. Turned off by the person: stays off until `seat skills install`. The marketplace's name taken by another, which is any that doesn't lead to a folder with seatwise's manifest, or to one seatwise wrote that is gone: nothing is written or removed, and it is named | `skills` |
 | Copy of the config | none → on record with its digest (`config-copies.json`) → made by `seat init --force` → to the trash at the uninstall while it is unchanged. Without a record (0.23.1 and before) it stays and is named | `uninstall::note_copy` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
 | Desktop login | no app data → not known → same or different, kept by the prompt hook of the app's sessions and compared with the command line's account of now; not known again once the data folder changes or is made anew, or when two seats have one; the sessions told of a difference are on record; removed with its seat | `desktop::login` |
@@ -257,8 +259,10 @@ Open as of 2027-01-01. Remove a line only with the fix and its test.
   there says any more whose it was: `seat skills install` refuses until that entry is out of the seat's settings.
 - The guard's hooks of a seatwise that runs under another name than `seat`, `seatwise` or the one in use are taken for
   another program's: `seat doctor` names them, and a person deletes them.
-- On Windows the sentinel's background job doesn't say which config it runs for: `seat uninstall` removes it whoever
-  made it.
+- On Windows the sentinel's background job can't be given a config: it runs for the usual one, whichever set it up.
+  `seat uninstall` takes it with the usual config, and with any other leaves it and names it.
+- What `systemctl --user show` and `schtasks` say about the sentinel's job is from their documentation, not seen with a
+  real job. `launchctl print` was seen to tell a missing job and a missing login from one that is there (macOS 27.2).
 - `seat team quickstart` looks for a Codex login in `auth.json` only; Codex can also keep it in the system's credential
   store, and such a seat is called not signed in.
 - That the desktop app's account differs from the command line's is read from what the app sets for its sessions

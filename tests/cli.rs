@@ -18309,29 +18309,111 @@ fn a_removed_seats_folder_keeps_nothing_of_seatwises() {
     assert!(read(&e.home.join(".seat-b/settings.json")).contains("150000"));
 }
 
+/// A stand-in for the system's scheduler that knows whether the job is there (`job` in the home folder) and writes down
+/// what it is told. With `JOB_STAYS` it doesn't stop it; `JOB_ENDS` is the code it gives for stopping. Gives the PATH to
+/// run with, and the job's file.
+#[cfg(unix)]
+fn scheduler(e: &Env) -> (String, PathBuf) {
+    let bin = e.home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let (tool, file) = if cfg!(target_os = "macos") {
+        let plist = "Library/LaunchAgents/io.github.seatwise.sentinel.plist";
+        ("launchctl", plist)
+    } else {
+        let unit = ".config/systemd/user/seatwise-sentinel.timer";
+        ("systemctl", unit)
+    };
+    let file = e.home.join(file);
+    let script = r#"#!/bin/sh
+job='HOME/job'
+case "$*" in
+    "print "*) [ -e "$job" ] || exit 113; exit 0 ;;
+    "--user show "*)
+        [ -e "$job" ] && printf 'ActiveState=active\nUnitFileState=enabled\n' \
+            || printf 'ActiveState=inactive\nUnitFileState=disabled\n'
+        exit 0 ;;
+esac
+[ -e 'FILE' ] && there=yes || there=no
+echo "$* $there" >> 'HOME/calls'
+case "$*" in
+    "bootstrap "* | "--user enable "*) : > "$job" ;;
+    "bootout "* | "--user disable "*)
+        [ "$JOB_STAYS" ] || rm -f "$job"
+        exit "${JOB_ENDS:-0}" ;;
+esac
+"#;
+    executable(
+        &bin.join(tool),
+        script
+            .replace("FILE", &p(&file))
+            .replace("HOME", &p(&e.home)),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    (path, file)
+}
+
+/// The job is gone when the system says so, not when the command that stops it ends well, and what it takes to stop it
+/// stays until then.
+#[cfg(unix)]
+#[test]
+fn the_sentinels_job_is_gone_when_the_system_says_so() {
+    job_gone_when_the_system_says_so(&["sentinel", "uninstall"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_waits_for_the_sentinels_job_to_be_gone() {
+    job_gone_when_the_system_says_so(&["uninstall", "--yes"]);
+}
+
+#[cfg(unix)]
+fn job_gone_when_the_system_says_so(args: &[&str]) {
+    for (stays, ends) in [(false, "0"), (false, "1"), (true, "0"), (true, "1")] {
+        let e = setup_with("");
+        let (path, file) = scheduler(&e);
+        let run = |args: &[&str], more: &[(&str, &str)]| {
+            let mut seat = e.seat("", args);
+            seat.env("PATH", &path).envs(more.iter().copied());
+            seat.output().unwrap()
+        };
+        ok(&run(&["sentinel", "install"], &[]));
+        assert!(e.home.join("job").exists() && file.exists());
+        let mut more = vec![("JOB_ENDS", ends)];
+        if stays {
+            more.push(("JOB_STAYS", "1"));
+        }
+        let o = run(args, &more);
+        let t = format!("{args:?}, stays {stays}, ends {ends}: {}", text(&o));
+        assert_eq!(o.status.code(), Some(i32::from(stays)), "{t}");
+        assert_eq!(file.exists(), stays, "{t}");
+        if !stays {
+            continue;
+        }
+        assert!(e.config.exists(), "{t}");
+        assert!(
+            !t.contains("job is gone") && !t.contains("schedule removed"),
+            "{t}"
+        );
+        assert!(t.contains("seatwise") && t.contains("delete ~/"), "{t}");
+        // Once it can be stopped, the same again finishes it.
+        ok(&run(args, &[]));
+        assert!(!e.home.join("job").exists() && !file.exists());
+    }
+}
+
 /// Both stop the job while its file is still there: afterwards the system doesn't know which one is meant.
 #[cfg(unix)]
 #[test]
 fn the_sentinels_job_is_stopped_before_its_file_goes() {
     for args in [&["sentinel", "uninstall"][..], &["uninstall", "--yes"]] {
         let e = setup_with("");
-        let bin = e.home.join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        let (tool, file, last) = if cfg!(target_os = "macos") {
-            let plist = "Library/LaunchAgents/io.github.seatwise.sentinel.plist";
-            ("launchctl", plist, "bootout")
+        let (path, file) = scheduler(&e);
+        let log = e.home.join("calls");
+        let last = if cfg!(target_os = "macos") {
+            "bootout"
         } else {
-            let unit = ".config/systemd/user/seatwise-sentinel.timer";
-            ("systemctl", unit, "disable")
+            "disable"
         };
-        let (file, log) = (e.home.join(file), e.home.join("calls"));
-        let fake = format!(
-            "#!/bin/sh\n[ -e '{}' ] && there=yes || there=no\necho \"$* $there\" >> '{}'\n",
-            p(&file),
-            p(&log)
-        );
-        executable(&bin.join(tool), fake);
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let run = |args: &[&str]| ok(&e.seat("", args).env("PATH", &path).output().unwrap());
         run(&["sentinel", "install"]);
         assert!(file.exists(), "{}", p(&file));
@@ -18420,17 +18502,10 @@ fn uninstall_goes_on_without_a_project_that_isnt_there() {
 #[test]
 fn uninstall_leaves_another_setups_sentinel_job() {
     let e = setup_with("");
-    let bin = e.home.join("bin");
-    fs::create_dir_all(&bin).unwrap();
+    let (path, _) = scheduler(&e);
     let log = e.home.join("calls");
-    for tool in ["launchctl", "systemctl"] {
-        executable(
-            &bin.join(tool),
-            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", p(&log)),
-        );
-    }
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let other = e.home.join("other.toml");
+    // Its name starts like this one's.
+    let other = e.home.join("config.toml.old");
     fs::copy(&e.config, &other).unwrap();
     let run = |config: &Path, args: &[&str]| {
         let mut seat = e.seat("", args);
@@ -19964,7 +20039,16 @@ fn a_plugin_record_of_another_form_is_unknown() {
     let e = setup();
     ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
     let list = e.home.join(".seat-a/plugins/installed_plugins.json");
-    for odd in ["false", "\"\"", "3", "[false]", "[null]", "{}", "[{}]"] {
+    for odd in [
+        "false",
+        "\"\"",
+        "3",
+        "[false]",
+        "[null]",
+        "{}",
+        "[{}]",
+        "[{\"unrelated\":true}]",
+    ] {
         let text = format!(r#"{{"plugins":{{"seatwise@seatwise":{odd}}}}}"#);
         fs::write(&list, &text).unwrap();
         let (_, t) = run_text(&e, "", &["doctor"]);
@@ -19995,6 +20079,26 @@ fn a_program_that_cant_be_run_isnt_one() {
             .unwrap();
         ok_not(&o);
         assert!(text(&o).contains("SEATWISE_CLAUDE names"), "{}", text(&o));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn whether_a_program_may_be_run_doesnt_hang_on_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = setup();
+    let file = e.home.join("agent-file");
+    fs::write(&file, "#!/bin/sh\nexit 0\n").unwrap();
+    for (mode, runs) in [(0o611, false), (0o744, true)] {
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        let o = e
+            .seat("proj-a", &["run", "--dry-run", "a"])
+            .env("SEATWISE_CLAUDE", &file)
+            .env("PATH", e.home.join("elsewhere"))
+            .output()
+            .unwrap();
+        let t = text(&o);
+        assert_eq!(!t.contains("isn't a program"), runs, "{mode:o}: {t}");
     }
 }
 
@@ -20107,6 +20211,43 @@ fn uninstall_leaves_a_persons_file_under_a_records_name() {
     }
 }
 
+/// Nor is what isn't JSON taken by its name alone.
+#[test]
+fn uninstall_leaves_a_persons_text_where_seatwise_logs() {
+    let e = setup_with("");
+    let names = [
+        "logs/hooks.log",
+        "logs/hooks.log.1",
+        "logs/operations.log",
+        "logs/seat-20261201-101112.000123.log",
+        "check/start-71.txt",
+        "sentinel/report.txt",
+        "prompts/0123456789abcdef.md",
+        "term/seat-1798760695000000000.command",
+        "vault/.secrets.json.tmp",
+        "desktop/update.json",
+        "sessions/moved.json",
+        "team/quickstart.json",
+        ".doctor.json.71.0.tmp",
+        ".DS_Store",
+        "usage/.DS_Store",
+    ];
+    for name in names {
+        let at = e.home.join("data").join(name);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let mine = match name.ends_with(".json") {
+            true => r#"{"mine": "My notes"}"#,
+            false => "My notes from testing the project hooks.\nKeep this file.\n",
+        };
+        fs::write(&at, mine).unwrap();
+    }
+    let (_, t) = run_text(&e, "", &["uninstall", "--dry-run"]);
+    let said = t.lines().find(|l| l.contains("isn't known")).expect(&t);
+    for name in names {
+        assert!(said.contains(name), "{name}: {t}");
+    }
+}
+
 /// The names and forms 0.21.1 and before used are seatwise's too.
 #[cfg(unix)]
 #[test]
@@ -20119,15 +20260,41 @@ fn uninstall_takes_the_records_of_an_earlier_version() {
     };
     put("history/gone/001798760695-000-CLAUDE.md", "zero");
     put("usage/a.json", r#"{"at": 1, "usage": null}"#);
-    put("check/start-71.txt", "x");
+    put(
+        "check/start-71.txt",
+        "seat a · 3 ok · 1 warn\nwarn hooks: old",
+    );
+    put("check/start-72.txt", "seat     a\nproject  ~/proj-a\n");
+    put("check/start-73.txt", "fail identity: another account");
     put("comments/abc.edited", "");
-    put("logs/hooks.log.1", "x");
-    put("logs/seat-20261201-101112.000123.log", "x");
+    put(
+        "logs/hooks.log.1",
+        "2026-12-01 10:11:12 block tool seat=a: no\nmore of it\n",
+    );
+    put(
+        "logs/operations.log",
+        "2026-12-01 10:11:12 seat=a\n  title: x\n",
+    );
+    put(
+        "logs/seat-20261201-101112.000123.log",
+        "2026-12-01 10:11:12 error: no\n",
+    );
     put("locks/0123456789abcdef0123456789abcdef.lock", "");
-    put("prompts/0123456789abcdef.md", "x");
-    put("term/seat-1798760695000000000.command", "x");
+    // Called after the digest of its content.
+    put("prompts/2d711642b726b044.md", "x");
+    put(
+        "term/seat-1798760695000000000.command",
+        "#!/bin/sh\nrm -f 'x'\n",
+    );
+    put("desktop/update.json", r#"["a"]"#);
+    put("sessions/moved.json", r#"[{"id":"1","from":"b","to":"a"}]"#);
+    put(".doctor.json.71.0.tmp", "{\"sta");
+    put(".DS_Store", "\0\0\0\u{1}Bud1\0");
     put("team/tasks/SW-1.json", "{}");
-    put("sentinel/report.txt", "x");
+    put(
+        "sentinel/report.txt",
+        "[allow-list] seat a: 46 rules\n    → take some out\n",
+    );
     put("sentinel/last", "1798760695");
     put("vault/.secrets.json.tmp", "{\"TO");
     let t = ok(&e.seat("", &["uninstall", "--yes"]).output().unwrap());
@@ -20256,6 +20423,116 @@ fn a_marketplace_copied_from_another_seat_is_seatwises() {
             "{recorded}"
         );
     }
+}
+
+/// What lies in the folder now says whose it is, before the record of what seatwise wrote there and before the place.
+#[test]
+fn a_persons_marketplace_where_seatwises_was_is_theirs() {
+    let mine = r#"{"name":"seatwise","owner":{"name":"me"},"plugins":[{"name":"seatwise","source":"./plugins/seatwise"}]}"#;
+    // Another seat's folder, named in settings that were copied from it.
+    let e = setup();
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    let settings = [".seat-a", ".seat-b"].map(|s| e.home.join(s).join("settings.json"));
+    fs::copy(&settings[0], &settings[1]).unwrap();
+    let folder = e.home.join(".seat-a").join("seatwise-plugins");
+    let manifest = folder.join(".claude-plugin").join("marketplace.json");
+    fs::write(&manifest, mine).unwrap();
+    let before = read(&settings[1]);
+    let (code, t) = run_text(&e, "", &["skills", "install", "b"]);
+    assert_eq!(code, Some(1), "{t}");
+    assert!(t.contains("plugin marketplace of its own"), "{t}");
+    assert_eq!(read(&settings[1]), before);
+
+    // In the seat's own folder: on record as seatwise's, never seatwise's, or not readable.
+    for (recorded, registered) in [(true, true), (false, true), (false, false)] {
+        let e = setup();
+        let folder = e.home.join(".seat-a").join("seatwise-plugins");
+        let manifest = folder.join(".claude-plugin").join("marketplace.json");
+        let settings = e.home.join(".seat-a/settings.json");
+        if recorded {
+            ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+        } else if registered {
+            let source = serde_json::json!({"source": {"source": "directory", "path": folder}});
+            let s = serde_json::json!({
+                "extraKnownMarketplaces": {"seatwise": source},
+                "enabledPlugins": {"seatwise@seatwise": true},
+            });
+            fs::write(&settings, s.to_string()).unwrap();
+        }
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        for text in [mine, "{ cut"] {
+            fs::write(&manifest, text).unwrap();
+            let (files, was) = (tree_of(&folder, &[]), fs::read(&settings).ok());
+            for more in [&[][..], &["--replace-edited"]] {
+                let (code, t) = run_text(&e, "", &[&["skills", "install", "a"], more].concat());
+                assert_eq!(code, Some(1), "{t}");
+                assert!(t.contains("marketplace"), "{t}");
+            }
+            assert!(tree_of(&folder, &[]) == files && fs::read(&settings).ok() == was);
+        }
+        let plugins = |e: &Env| -> [serde_json::Value; 2] {
+            let s = fs::read_to_string(&settings).unwrap_or("{}".into());
+            let s: serde_json::Value = serde_json::from_str(&s).unwrap();
+            assert!(e.home.exists());
+            ["extraKnownMarketplaces", "enabledPlugins"].map(|k| s[k].clone())
+        };
+        let (files, was) = (tree_of(&folder, &[]), plugins(&e));
+        let (code, t) = run_text(&e, "", &["remove", "a", "--yes"]);
+        assert_eq!(code, Some(0), "{t}");
+        assert!(t.contains("kept: the seat's plugin marketplace"), "{t}");
+        assert!(tree_of(&folder, &[]) == files, "{t}");
+        assert_eq!(plugins(&e), was, "{t}");
+    }
+}
+
+/// One edited in place is still seatwise's: left as it is, and replaced when asked.
+#[test]
+fn an_edited_marketplace_of_seatwises_can_be_replaced() {
+    let e = setup();
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    let manifest = e
+        .home
+        .join(".seat-a/seatwise-plugins/.claude-plugin/marketplace.json");
+    let shipped = read(&manifest);
+    let edited = shipped.replace("hybrid desktop", "my own words: hybrid desktop");
+    assert_ne!(edited, shipped);
+    fs::write(&manifest, &edited).unwrap();
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    assert_eq!(read(&manifest), edited);
+    let args = ["skills", "install", "a", "--replace-edited"];
+    ok(&e.seat("", &args).output().unwrap());
+    assert_eq!(read(&manifest), shipped);
+}
+
+/// The records are Claude Code's own (2.1.358): one entry per scope, and a project's has its folder.
+#[test]
+fn a_plugin_installed_for_one_project_isnt_installed_for_the_seat() {
+    let e = setup();
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    let list = e.home.join(".seat-a/plugins/installed_plugins.json");
+    let installs = || {
+        let v: serde_json::Value = serde_json::from_str(&read(&list)).unwrap();
+        v["plugins"]["seatwise@seatwise"].clone()
+    };
+    for scope in ["project", "local"] {
+        let one = serde_json::json!({
+            "scope": scope, "projectPath": e.home.join("proj-a"), "installPath": "x", "version": "0.23.3",
+        });
+        let record = serde_json::json!({"version": 2, "plugins": {"seatwise@seatwise": [one]}});
+        fs::write(&list, record.to_string()).unwrap();
+        let (_, t) = run_text(&e, "", &["doctor"]);
+        assert!(t.contains("plugin not registered"), "{t}");
+        ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+        let now = installs();
+        assert_eq!(now.as_array().unwrap().len(), 2, "{now}");
+        assert_eq!(
+            (&now[0]["scope"], &now[1]["scope"]),
+            (&scope.into(), &"user".into())
+        );
+    }
+    // What the project has doesn't hold up the seat's removal.
+    ok(&e.seat("", &["remove", "a", "--yes"]).output().unwrap());
+    assert!(installs().is_null());
 }
 
 /// Only versions there were wrote a manifest without a record of it.
@@ -20554,6 +20831,12 @@ fn a_release_candidate_is_not_the_latest_release() {
     };
     let t = install("latest");
     assert!(t.contains("the latest release, v0.9.0"), "{t}");
+    // What the workflow publishes as the latest is the latest here.
+    for tag in ["v0.9.1+build-7", "v1.0.0-rc.2+build-7"] {
+        git(&repo, &["tag", tag]);
+    }
+    let t = install("latest");
+    assert!(t.contains("the latest release, v0.9.1+build-7"), "{t}");
     // By name it can be had.
     let t = install("1.0.0-rc.1");
     assert!(t.contains("release v1.0.0-rc.1"), "{t}");

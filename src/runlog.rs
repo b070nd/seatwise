@@ -73,6 +73,19 @@ pub fn stamp() -> String {
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
 
+/// What the first line of a log says after its [`stamp`]. None: no log of seatwise's starts like this.
+pub fn first_message(log: &str) -> Option<&str> {
+    let (when, message) = log.lines().next()?.split_at_checked(20)?;
+    let fits = |(c, form): (char, char)| match form {
+        '0' => c.is_ascii_digit(),
+        _ => c == form,
+    };
+    when.chars()
+        .zip("0000-00-00 00:00:00 ".chars())
+        .all(fits)
+        .then_some(message)
+}
+
 /// Remove the oldest `seat-*.log` files in `dir` until `keep` are left.
 fn rotate(dir: &Path, keep: usize) {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)

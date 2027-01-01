@@ -7,6 +7,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+What can't be shown to be seatwise's stays, and a background job counts as stopped once the system says so.
+
+### After updating
+
+- `seat uninstall` leaves the sentinel's background job when it isn't known to be this config's, and names it.
+  `seat sentinel uninstall` stops it.
+
+### Fixed
+
+- `seat uninstall` and `seat sentinel uninstall` said the background job was gone when stopping it had failed, and deleted
+  the file the system needs to stop it. They now ask the system, and exit with 1 and keep the file while the job is there.
+- `seat uninstall` stopped the background job of another config whose path starts like this one's (`config.toml.old`).
+- `seat uninstall` took text of yours in its data folder under the name of one of its logs, reports or unfinished files. Their
+  content has to read like seatwise's too. Its own record of an interrupted desktop update counted as somebody else's.
+- A plugin marketplace of your own in a folder that seatwise wrote to before, or where it would put its own
+  (`seatwise-plugins` in the seat's folder), was taken for seatwise's.
+- `seat skills install` exited with 0 when the plugin was installed for one project only, or when Claude Code's entry for it
+  says nothing seatwise knows. `seat remove` couldn't finish while a project had the plugin.
+- `seat run --dry-run` called a program one that can be run when it couldn't find out.
+- The copy of the config that `seat init --force` makes could be readable by others on a drive without hard links.
+- `./build.sh` passed over a release with build metadata (`1.0.0+build-7`) as the latest.
+
+### Changed
+
+- The README's first hour shows the commands for both example accounts.
+- The [stability page](docs/stability.md) says how deep `seat uninstall` looks for files of yours in its data folder.
+
 ## [0.23.3] - 2027-01-01
 
 seatwise takes less for its own, and checks more of what it did.
