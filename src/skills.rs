@@ -550,6 +550,7 @@ pub fn repairable(seat: &Seat, exe: &Path, state: &State) -> Result<bool> {
         match crate::store::read(&path)? {
             Some(now) if now == text.as_bytes() => {}
             Some(now) if !ours(&written, &path, &now, &text) => {}
+            None if paths::is_link(&path) => {}
             _ => return Ok(true),
         }
     }
@@ -587,12 +588,18 @@ fn write_files(
         let key = path.display().to_string();
         let now = crate::store::read(&path)?;
         if now.as_deref() != Some(text.as_bytes()) {
+            // A link to nothing is somebody's too: written through, it would make a file elsewhere.
+            let astray = now.is_none() && paths::is_link(&path);
             let ours = now
                 .as_deref()
-                .is_none_or(|now| ours(&written, &path, now, &text));
+                .map_or(!astray, |now| ours(&written, &path, now, &text));
             if !ours && edited == Edited::Keep {
                 kept.push(path);
                 continue;
+            }
+            if astray {
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("removing {}", path.display()))?;
             }
             crate::store::write(&path, &text)?;
         }
@@ -916,6 +923,9 @@ fn remove_files(record: &Path, files: Vec<(PathBuf, String)>) -> Result<(bool, V
     let (mut removed, mut kept) = (false, Vec::new());
     for (path, text) in files {
         let Some(now) = crate::store::read(&path)? else {
+            if paths::is_link(&path) {
+                kept.push(path);
+            }
             continue;
         };
         let key = path.display().to_string();

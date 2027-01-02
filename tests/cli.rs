@@ -297,6 +297,34 @@ fn statusline_then_appends_the_previous_status_line() {
     assert_eq!(run("echo me@example.com"), "a · me@example.com");
 }
 
+/// A status line of your own that ends in a `seat`, or goes on after it, isn't seatwise's alone.
+#[test]
+fn a_status_line_of_yours_around_seat_stays() {
+    let e = setup();
+    let file = e.home.join(".seat-a/settings.json");
+    for mine in [
+        "my-line; /opt/bin/seat statusline --seat a",
+        "/opt/bin/seat statusline --seat a|tr a-z A-Z",
+        "/opt/bin/seat statusline --seat a --then 'x' | my-line 'y'",
+    ] {
+        let before = serde_json::json!({ "statusLine": { "type": "command", "command": mine } });
+        fs::write(&file, before.to_string()).unwrap();
+        let (_, t) = run_text(&e, "", &["statusline", "uninstall", "a"]);
+        let now: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+        assert_eq!(now, before, "{t}");
+        ok(&e
+            .seat("", &["statusline", "install", "a"])
+            .output()
+            .unwrap());
+        ok(&e
+            .seat("", &["statusline", "uninstall", "a"])
+            .output()
+            .unwrap());
+        let now: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+        assert_eq!(now, before);
+    }
+}
+
 #[test]
 fn statusline_install_keeps_the_previous_command_and_uninstall_restores_it() {
     let e = setup();
@@ -20878,7 +20906,17 @@ fn a_claude_of_yours_in_the_shims_folder_stays() {
         "#!/bin/sh\n# instead of the seatwise shim\nexec my-claude \"$@\"\n".into(),
         format!("{shipped}echo mine\n"),
         shipped.replace("run auto", "run work"),
+        shipped.replace(env!("CARGO_BIN_EXE_seat"), "/opt/my-wrapper"),
+        shipped.replacen("run auto", "x", 1).replace(
+            " x",
+            if cfg!(windows) {
+                " \"C:\\seat.exe\" run auto"
+            } else {
+                " '/opt/seat' run auto"
+            },
+        ),
     ] {
+        assert_ne!(mine, shipped);
         fs::write(&shim, &mine).unwrap();
         for args in [["shim", "install"], ["shim", "uninstall"]] {
             let (code, t) = run_text(&e, "", &args);
@@ -20957,6 +20995,15 @@ fn a_background_job_of_yours_under_the_sentinels_name_stays() {
     let seat = env!("CARGO_BIN_EXE_seat");
     for mine in [
         ours.replace(seat, "/opt/mine/backup"),
+        // One of yours that gets `seat` to run.
+        ours.replace(
+            seat,
+            &if cfg!(target_os = "macos") {
+                format!("/opt/mine/log</string><string>{seat}")
+            } else {
+                format!("/opt/mine/log\" \"{seat}")
+            },
+        ),
         ours.replace(line, &format!("# mine\n{line}")),
         "mine, and nothing else\n".into(),
         "bplist00\u{0}".into(),
@@ -20987,6 +21034,84 @@ fn a_background_job_of_yours_under_the_sentinels_name_stays() {
     let (code, t) = run(&["uninstall", "--yes"]);
     assert_eq!(code, Some(0), "{t}");
     assert!(file.exists() && e.home.join("job").exists() && !log.exists());
+}
+
+/// A link in the place of the job's file is somebody's, also one that leads nowhere: it isn't written through, and stays.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_the_sentinels_job_stays() {
+    let e = setup_with("");
+    let (path, file) = scheduler(&e);
+    let mine = e.home.join("my-job");
+    let run = |args: &[&str]| {
+        let o = e.seat("", args).env("PATH", &path).output().unwrap();
+        (o.status.code(), text(&o))
+    };
+    assert_eq!(run(&["sentinel", "install"]).0, Some(0));
+    let ours = read(&file);
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&mine, &file).unwrap();
+    // To nowhere, and to a file that reads as seatwise writes it.
+    for there in [None, Some(&ours)] {
+        if let Some(t) = there {
+            fs::write(&mine, t).unwrap();
+        }
+        for args in [["sentinel", "install"], ["sentinel", "uninstall"]] {
+            let (code, t) = run(&args);
+            let name = p(Path::new(file.file_name().unwrap()));
+            assert!(
+                code == Some(1) && t.contains("isn't seatwise's") && t.contains(&name),
+                "{args:?}: {t}"
+            );
+            assert!(file.is_symlink(), "{args:?}");
+            assert_eq!(fs::read_to_string(&mine).ok().as_ref(), there, "{args:?}");
+        }
+    }
+    fs::remove_file(&mine).unwrap();
+    let (code, t) = run(&["uninstall", "--yes"]);
+    assert!(
+        code == Some(0) && t.contains("isn't seatwise's") && file.is_symlink(),
+        "{t}"
+    );
+}
+
+/// A skill's file or one of the home repo's that is a link to nowhere: nothing is made where it leads.
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_nowhere_is_not_written_through() {
+    use std::os::unix::fs::symlink;
+    let e = setup();
+    ok(&e.seat("", &["skills", "install", "a"]).output().unwrap());
+    let (mine, skill) = (
+        e.home.join("my-skill.md"),
+        e.home
+            .join(".seat-a/seatwise-plugins/plugins/seatwise/skills/status/SKILL.md"),
+    );
+    fs::remove_file(&skill).unwrap();
+    symlink(&mine, &skill).unwrap();
+    for args in [&["skills", "install", "a"][..], &["doctor", "--fix"]] {
+        let (_, t) = run_text(&e, "", args);
+        assert!(!mine.exists() && skill.is_symlink(), "{args:?}: {t}");
+        assert!(t.contains("--replace-edited"), "{args:?}: {t}");
+    }
+    ok(&e
+        .seat("", &["skills", "install", "a", "--replace-edited"])
+        .output()
+        .unwrap());
+    assert!(!mine.exists() && !skill.is_symlink() && skill.is_file());
+    fs::remove_file(&skill).unwrap();
+    symlink(&mine, &skill).unwrap();
+    let t = ok(&e.seat("", &["remove", "a", "--yes"]).output().unwrap());
+    assert!(
+        skill.is_symlink() && t.contains("status/SKILL.md"),
+        "named: {t}"
+    );
+
+    let (mine, home) = (e.home.join("my-agents.md"), e.home.join("b-home"));
+    fs::create_dir_all(&home).unwrap();
+    symlink(&mine, home.join("CLAUDE.md")).unwrap();
+    let (_, t) = run_text(&e, "", &["home", "init", "b"]);
+    assert!(!mine.exists() && home.join("CLAUDE.md").is_symlink(), "{t}");
 }
 
 /// With everything at its usual place the job names no config: that alone doesn't make it this one's.

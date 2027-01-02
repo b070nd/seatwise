@@ -95,11 +95,11 @@ What a person, or the real program, has shown beyond that:
 
 | Part | Seen | If it changes in Claude Code |
 |---|---|---|
-| A session runs in its seat's folder, signed in | before each release, on macOS (0.23.4: 2027-01-01) | a session can be on the wrong account |
+| A session runs in its seat's folder, signed in | before each release, on macOS (0.23.5: 2027-01-02) | a session can be on the wrong account |
 | The guard refuses a file of another seat's folder, and an agent started past it | in the same sessions | mistakes aren't caught |
 | Its other checks | partly; each that hasn't been says so in [Good to know](limits.md) | some mistakes aren't caught |
 | A login that has ended, or is for another organization | in tests only | `seat list` can call it fine; `seat check --login` asks Claude Code |
-| The plugin with the skills, and `seat uninstall` | the real Claude Code in a temporary folder, 2027-01-01; not on a setup in use. The sentinel's real background job was recognized and stopped on macOS the same day, outside an uninstall | the skills are missing, or an entry stays |
+| The plugin with the skills, and `seat uninstall` | the real Claude Code in a temporary folder, 2027-01-01; not on a setup in use. On a temporary setup with a real background job, on macOS, 2027-01-02: the job, the config and the data folder were gone, and the seat's settings and chats as before | the skills are missing, or an entry stays |
 | The vault in the macOS keychain | by hand, 2026-12-31; not with a locked keychain | not affected |
 | The desktop app on a seat | it opened with the hooks in place, 2026-12-31; not the hooks at work | the app may open on another account |
 | Updating Claude Code with `seat update` | with stand-ins for the installers only | an update isn't made, or isn't noticed |

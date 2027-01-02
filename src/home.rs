@@ -28,14 +28,7 @@ pub fn default_path(seat: &Seat) -> PathBuf {
 }
 
 fn write_new(path: &Path, text: &str) -> Result<bool> {
-    if path.exists() {
-        return Ok(false);
-    }
-    if let Some(d) = path.parent() {
-        fs::create_dir_all(d)?;
-    }
-    crate::store::write(path, text)?;
-    Ok(true)
+    Ok(!crate::store::there(path)? && crate::store::write_new(path, text)?)
 }
 
 /// Create the home repo's files (never overwriting) and `git init` it if git is there. Returns what was created.

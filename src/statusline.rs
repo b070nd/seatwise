@@ -92,9 +92,10 @@ fn previous(command: &str, input: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-fn unquote(s: &str) -> Option<String> {
-    let inner = s.strip_prefix('\'')?.strip_suffix('\'')?;
-    Some(inner.replace(r"'\''", "'"))
+/// Whether a shell takes it as it is, without quotes.
+fn plain(s: &str) -> bool {
+    s.chars()
+        .all(|c| c.is_alphanumeric() || "/._-:~".contains(c))
 }
 
 /// The status-line command for a seat. Forward slashes, and quotes only where needed: on Windows it runs in Git Bash
@@ -105,8 +106,7 @@ fn command(exe: &str, seat: &str, then: Option<&str>) -> String {
     } else {
         exe.to_string()
     };
-    let plain = |c: char| c.is_alphanumeric() || "/._-:~".contains(c);
-    let exe = if exe.chars().all(plain) {
+    let exe = if plain(&exe) {
         exe
     } else {
         quote::program(&exe)
@@ -119,17 +119,29 @@ fn command(exe: &str, seat: &str, then: Option<&str>) -> String {
 fn parse(command: &str) -> Option<Option<String>> {
     const SEP: &str = " statusline --seat ";
     let (exe, rest) = if command.starts_with(['"', '\'']) {
-        quote::split_program(command, SEP)?
+        let (exe, rest) = quote::split_program(command, SEP)?;
+        // With one in it, more than a program was quoted: `"my line" | "seat"`.
+        (
+            (!command.starts_with('"') || !exe.contains('"')).then_some(exe)?,
+            rest,
+        )
     } else {
         let (exe, rest) = command.split_once(SEP)?;
-        (exe.to_string(), rest)
+        (plain(exe).then(|| exe.to_string())?, rest)
     };
-    if Path::new(&exe).file_stem()? != "seat" {
+    let (seat, tail) = match rest.split_once(' ') {
+        None => (rest, None),
+        Some((seat, tail)) => (seat, Some(tail)),
+    };
+    if !crate::claude::is_seatwise(&exe) || !plain(seat) {
         return None;
     }
-    match rest.split_once(' ') {
-        None => Some(None),
-        Some((_, tail)) => Some(Some(unquote(tail.strip_prefix("--then ")?)?)),
+    let Some(tail) = tail else {
+        return Some(None);
+    };
+    match quote::split_program(tail.strip_prefix("--then ")?, "")? {
+        (then, "") => Some(Some(then)),
+        _ => None,
     }
 }
 

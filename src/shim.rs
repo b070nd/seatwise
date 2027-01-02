@@ -57,16 +57,32 @@ pub fn there() -> Shim {
 
 /// Whether it reads as [`script`] writes it, for a `seat` anywhere.
 pub fn is_ours(text: &str) -> bool {
-    parts().is_some_and(|(start, end)| {
-        text.strip_prefix(start.as_str())
-            .and_then(|t| t.strip_suffix(end.as_str()))
-            .is_some_and(|program| !program.is_empty() && !program.contains('\n'))
-    })
+    program(text).is_some_and(|p| crate::claude::is_seatwise(&p))
 }
 
-/// Whether it is the start of one.
+/// The one program a text in the form of [`script`] runs.
+fn program(text: &str) -> Option<String> {
+    let (start, end) = parts()?;
+    let quoted = text
+        .strip_prefix(start.as_str())?
+        .strip_suffix(end.as_str())?;
+    if quoted.contains('\n') {
+        return None;
+    }
+    if cfg!(windows) {
+        return (!quoted.contains('"')).then(|| quoted.into());
+    }
+    match quote::split_program(&format!("'{quoted}'"), "")? {
+        (program, "") => Some(program),
+        _ => None,
+    }
+}
+
+/// Whether it is the start of one, cut off at the latest in the line with the program.
 pub fn is_start(text: &str) -> bool {
-    parts().is_some_and(|(start, _)| start.starts_with(text) || text.starts_with(&start))
+    parts().is_some_and(|(start, _)| {
+        start.starts_with(text) || text.strip_prefix(&start).is_some_and(|t| !t.contains('\n'))
+    })
 }
 
 /// What [`script`] writes before and after the program.

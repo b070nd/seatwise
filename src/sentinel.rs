@@ -1094,7 +1094,13 @@ const ANY: &str = "\u{1}";
 /// What `line` has in the place of [`ANY`] in `form`; nothing when it reads otherwise.
 fn filled<'a>(line: &'a str, form: &str) -> Option<&'a str> {
     match form.split_once(ANY) {
-        Some((start, end)) => line.strip_prefix(start)?.strip_suffix(end),
+        Some((start, end)) => {
+            let value = line.strip_prefix(start)?.strip_suffix(end)?;
+            // One value: a second one on the line, such as a program that gets `seat` to run, ends the first.
+            let bare = value.replace(r"\\", "").replace(r#"\""#, "");
+            let ends = if cfg!(target_os = "macos") { '<' } else { '"' };
+            (!bare.contains(ends)).then_some(value)
+        }
         None => (line == form).then_some(""),
     }
 }
@@ -1182,7 +1188,7 @@ pub fn foreign() -> String {
     let files: Vec<String> = unschedule()
         .files
         .iter()
-        .filter(|(f, _)| f.exists())
+        .filter(|(f, _)| f.exists() || paths::is_link(f))
         .map(|(f, _)| paths::contract(f))
         .collect();
     let what = match files.is_empty() {
@@ -1216,6 +1222,10 @@ pub fn job() -> Result<Job> {
     }
     let mut text = String::new();
     for (file, form) in definitions(ANY, ANY, ANY, "") {
+        // seatwise makes no link there, and where one leads, even to nothing, isn't its to write.
+        if paths::is_link(&file) {
+            return Ok(Job::Foreign);
+        }
         let Some(have) = crate::store::read(&file)? else {
             continue;
         };

@@ -7,6 +7,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### After updating
+
+- `seat sentinel install` and `uninstall` exit with 1 when the background job's file is a link. It stays, and is named.
+
+### Fixed
+
+- `seat shim`, `seat uninstall` and `seat doctor --fix` took a `claude` in the shim's folder for seatwise's when only the
+  program in it was yours. It has to run `seat`, and nothing else.
+- `seat sentinel install` wrote through a link in the place of its background job, also one that leads nowhere, and
+  `uninstall` deleted the link.
+- A background job of yours that starts `seat` itself counted as the sentinel's.
+- `seat skills install`, `seat doctor --fix` and `seat home init` made a file where a link to nothing led. The link stays;
+  `seat skills install --replace-edited` puts a file in its place.
+- `seat statusline uninstall`, `seat remove` and `seat uninstall` deleted a status line of yours that runs `seat` among
+  other commands.
+
 ## [0.23.5] - 2027-01-02
 
 A file or job that only has the name of seatwise's is left alone.

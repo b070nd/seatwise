@@ -113,7 +113,8 @@ Ask these of each file, process list, timestamp or cached answer the code reads:
 21. **Does the evidence fit only ours?** A folder called `seatwise-plugins`, a manifest of version 0.20.999 (there was
    none), a person's `doctor.json` and a tool server with our name and other arguments all passed for seatwise's. Ask
    what somebody else's would look like, and test with that. Test ours with what the writer really writes: a test with an
-   `x` in every log hid that any text passed for one, and that a list of ours was expected to be an object.
+   `x` in every log hid that any text passed for one, and that a list of ours was expected to be an object. Change each
+   part in turn, the program it runs too: the shim's check compared every word but that one.
 
 ### How to look when nobody says where
 
@@ -175,21 +176,21 @@ states, who moves it, and how it gets out of each one.
 | Update from 0.21.1 or before | nothing left from it, or something to do (named by `seat doctor`) → told once at a start (`upgrade.json`) → done, when what it left is gone. It goes by the records, not by a version on record | `upgrade` |
 | Uninstall | shown → every seat's folder, the project presets and the sentinel's job cleaned (a failure stops here, with the config and the records in place, and running it again goes on) → secrets deleted → the config's copies to the trash → data folder, whose record tells them → config, last; what the trash refuses stops it there. The data folder stays while another config has records in it, or while something lies in it, or directly in a folder of seatwise's there, that isn't known by name and content (`records::strangers`) | `uninstall`, `records`, `remove::detach` |
 | First setup | init → quickstart record → teardown | `init`, `quickstart` |
-| Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin; only the first two are written without being asked, `seat skills install --replace-edited` writes over the third | `skills` |
-| Sentinel's job | none → files written → known to the system → stopped → seen to be gone → its files deleted. Not seen to be gone: its files stay, and it exits with 1. It is seatwise's when its definition runs `seat` and reads as seatwise writes it; any other is never replaced, stopped or removed, and is named. It is this config's when it also names exactly this config and data folder; any other is left by `seat uninstall` and named | `sentinel::job`, `sentinel::carry_out` |
+| Skill file | missing, as seatwise last wrote it (on record), or edited or of unknown origin, a link to nothing included; only the first two are written without being asked, `seat skills install --replace-edited` writes over the third | `skills` |
+| Sentinel's job | none → files written → known to the system → stopped → seen to be gone → its files deleted. Not seen to be gone: its files stay, and it exits with 1. It is seatwise's when its definition is a plain file, runs `seat` and reads as seatwise writes it; any other, a link included, is never replaced, stopped or removed, and is named. It is this config's when it also names exactly this config and data folder; any other is left by `seat uninstall` and named | `sentinel::job`, `sentinel::carry_out` |
 | Skills plugin | not there → files written → listed in the settings → registered with Claude Code for the user, not only for a project (if not: `seat skills install` fails, and the next session registers it) → out of both, seen to be gone. Turned off by the person: stays off until `seat skills install`. The marketplace's name taken by another, which is any that doesn't lead to a folder with seatwise's manifest, or to one seatwise wrote that is gone: nothing is written or removed, and it is named | `skills` |
 | Copy of the config | none → on record with its digest (`config-copies.json`) → made by `seat init --force` → to the trash at the uninstall while it is unchanged. Without a record (0.23.1 and before) it stays and is named | `uninstall::note_copy` |
 | Desktop instance | stopped, on a seat, without one (maybe on a seat's data), adopted | `desktop` |
 | Desktop login | no app data → not known → same or different, kept by the prompt hook of the app's sessions and compared with the command line's account of now; not known again once the data folder changes or is made anew, or when two seats have one; the sessions told of a difference are on record; removed with its seat | `desktop::login` |
 | Desktop update | staged → noted → all quit → one runs alone → updated → others restarted, note removed. Killed on the way: the note (app data folder and config) stays until `--update --yes` with that config has started what is closed; another config leaves it, also on the same app data. What nobody can start (its config gone, no such seat, a name from 0.21.1) is named, then dropped. What the updater wrote and can't be read is unknown, and nothing is quit | `desktop::update` |
 | Shared copies | absent, current or out of date | `share` |
-| Shim | absent, current, for a `seat` elsewhere, or not known to be seatwise's: a file that reads otherwise, a link. That one is never written over or removed, and is named | `shim` |
+| Shim | absent, current, for a `seat` elsewhere, or not known to be seatwise's: a file that reads otherwise or runs something else, a link. That one is never written over or removed, and is named | `shim` |
 | Start check and sentinel | result cached or stamped → fresh → due | `check`, `sentinel` |
 | TUI | stacked input modes; a draft that differs from the file | `tui` |
 
 ### Known holes
 
-Open as of 2027-01-01. Remove a line only with the fix and its test.
+Open as of 2027-01-02. Remove a line only with the fix and its test.
 
 - A claim stays with a session that is open but forgot it. It is reminded on every call (inbox and footer), but that it
   then acts on it has not been seen in a live session; nothing else can tell a forgetful session from a busy one. A claim with no record of its processes stays while any tool
@@ -250,17 +251,17 @@ Open as of 2027-01-01. Remove a line only with the fix and its test.
   seat can't be named any more: `seat add <name> --config-dir <folder>` takes it back, to remove it again.
 - `seat uninstall` knows another config on the same data folder by the secrets and project presets it has on record
   there, or when it is the usual one. One without either isn't noticed, and its tasks and mail go to the trash too.
-- `seat uninstall` has run against the real Claude Code in a temporary folder (2027-01-01), not on a setup in use, nor
-  with a real keychain. A real background job was set up, recognized by its preview and stopped by
-  `seat sentinel uninstall` on the same day (macOS), not by an uninstall itself.
+- `seat uninstall` has run against the real Claude Code in a temporary folder (2027-01-01), and on a temporary setup with
+  the guard's hooks, the shim and a real background job (2027-01-02, macOS), not on a setup in use, nor with a real
+  keychain.
 - `seat uninstall` knows a person's file in the data folder and directly in seatwise's folders there, no deeper: one in
   `data/snapshots/<seat>/` or `data/team/tasks/` goes to the trash with them.
 - Copies that 0.21.1 and before made of a seat's files are known as seatwise's while the seat is in the config or has a
   history. Others keep the data folder at `seat uninstall`; `seat clean --apply` before it takes them.
 - A seat whose folder was moved by hand, with skills from 0.21.1 or before, names its old marketplace folder, and nothing
   there says any more whose it was: `seat skills install` refuses until that entry is out of the seat's settings.
-- The guard's hooks of a seatwise that runs under another name than `seat`, `seatwise` or the one in use are taken for
-  another program's: `seat doctor` names them, and a person deletes them.
+- The guard's hooks and the shim of a seatwise that runs under another name than `seat`, `seatwise` or the one in use are
+  taken for another program's: `seat doctor` names them, and a person deletes them.
 - On Windows the sentinel's background job can't be given a config: it runs for the usual one, whichever set it up.
   `seat uninstall` takes it with the usual config, and with any other leaves it and names it.
 - A background job that a person edited, or for a `seat` that ran under another name, counts as somebody else's: it is
