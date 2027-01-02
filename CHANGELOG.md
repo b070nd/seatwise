@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.5] - 2027-01-02
+
+A file or job that only has the name of seatwise's is left alone.
+
 ### After updating
 
 - `seat shim install` and `uninstall`, and `seat sentinel install` and `uninstall`, exit with 1 when a file or job of
@@ -15,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - `seat uninstall`, `seat shim` and `seat doctor --fix` deleted or replaced a program of yours called `claude` in the
-  shim's folder. Only a shim that reads as seatwise writes it is theirs to change.
+  shim's folder. They now change a shim only when it reads as seatwise writes it.
 - `seat uninstall` and `seat sentinel` took any background job under the sentinel's name for seatwise's. It has to run
   `seat` and read as seatwise writes it.
 - On Windows a list of tasks that came only in part counted as proof that the background job was gone.
@@ -1262,7 +1266,8 @@ First release.
   agent runs seatwise or its output is piped; hook messages never contain them, and a seat's token is only ever sent to
   Anthropic's usage endpoint.
 
-[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.23.4...HEAD
+[Unreleased]: https://github.com/b070nd/seatwise/compare/v0.23.5...HEAD
+[0.23.5]: https://github.com/b070nd/seatwise/compare/v0.23.4...v0.23.5
 [0.23.4]: https://github.com/b070nd/seatwise/compare/v0.23.3...v0.23.4
 [0.23.3]: https://github.com/b070nd/seatwise/compare/v0.23.2...v0.23.3
 [0.23.2]: https://github.com/b070nd/seatwise/compare/v0.23.1...v0.23.2
